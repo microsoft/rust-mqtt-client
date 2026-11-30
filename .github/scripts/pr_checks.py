@@ -37,14 +37,10 @@ def select_checks(paths):
         if (
             path in ROUTING_INPUTS
             or build_input
-            or path == ".github/workflows/interop.yaml"
-            or path.startswith("tests/network/")
+            or path in {"Makefile", ".github/workflows/interop.yaml"}
+            or path.startswith(("src/", "tests/"))
         ):
             interop = "all"
-        elif interop == "none" and (
-            path == "Makefile" or path.startswith(("src/", "tests/"))
-        ):
-            interop = "mosquitto"
     return source, interop
 
 
@@ -80,7 +76,7 @@ def verify_checks(selection_result, source, interop, source_result, interop_resu
         raise ValueError(
             f"Source validation did not match its selection: selected={source}, result={source_result}"
         )
-    expected_interop = {"none": "skipped", "mosquitto": "success", "all": "success"}.get(interop)
+    expected_interop = {"none": "skipped", "all": "success"}.get(interop)
     if expected_interop is None or interop_result != expected_interop:
         raise ValueError(f"Interop did not match its selection: brokers={interop}, result={interop_result}")
 

@@ -29,7 +29,7 @@ updates:
   # doesn't apply -- nothing here reaches consumers.
   #
   # Broker image bumps run the full `Interop` matrix before merge. The PR coordinator
-  # selects its Mosquitto check for source changes and all brokers for interop changes.
+  # also selects all brokers for relevant source, test, and build-input changes.
   #
   # NOT covered, and needing a manual bump: the AIO MQ chart version in
   # tests/network/fixtures/brokers/aio-mq/up.sh (a shell variable pulled from an OCI registry, which
