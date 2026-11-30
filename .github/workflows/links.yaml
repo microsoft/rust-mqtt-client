@@ -1,0 +1,44 @@
+# Local files and heading anchors are deterministic; external URLs are
+# checked separately by the nightly workflow.
+name: 'Documentation links'
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/**'
+      - '**/*.md'
+      - 'doc/**'
+      # Include local link targets so renames and deletions are checked.
+      - 'src/**'
+      - 'examples/**'
+      - 'Cargo.toml'
+      - 'deny.toml'
+      - 'LICENSE'
+  push:
+    branches: [main]
+    paths: *inputs
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: Documentation links (local)
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Check local Markdown links
+      uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+      with:
+        args: --offline --include-fragments --no-progress '**/*.md'
+        fail: true

@@ -29,7 +29,7 @@ The [Dependency advisories workflow](../.github/workflows/advisories.yaml) scans
 both resolutions with cargo-deny against RustSec. It runs on a schedule because
 advisory data can change even when our code does not. It also validates PRs that
 change [Cargo.toml](../Cargo.toml), [deny.toml](../deny.toml), or the scan's
-workflow, toolchain, or reporting script.
+workflow, toolchain, reporting script, or Cargo configuration.
 
 These are two useful samples, not exhaustive coverage of every permitted version,
 feature, target, or consumer dependency graph. We rely on SemVer compatibility for
@@ -38,14 +38,13 @@ should also audit their final resolved dependencies.
 
 ## Pull-request advisory validation
 
-Every PR receives a **Dependency advisory validation** check. The workflow compares
-the PR's merge base and head using Git. Any change to the root `Cargo.toml` or
-`deny.toml` requires the full latest/minimum-direct matrix, including comments,
+PRs changing the root `Cargo.toml`, `Cargo.lock`, `.cargo/` configuration, or
+`deny.toml` run the full latest/minimum-direct matrix and receive a
+**Dependency advisory validation** check, including changes to comments,
 formatting, additions, and deletions. Changes to the advisory workflow, pinned
 Rust toolchain, or reporting script also run the matrix.
-There is no TOML parsing or section filtering.
-Other PRs do not run the advisory matrix. Unavailable Git revisions or failed
-change detection fail validation rather than silently skipping it.
+GitHub path filters select these PRs; there is no TOML parsing or section filtering.
+Other PRs do not run the advisory workflow.
 
 The matrix scans the exact PR head using the same pinned tool and resolution
 commands as scheduled runs. PR runs use `non_publishing: true` to validate and
@@ -55,9 +54,8 @@ scan both resolutions. Dry runs write the report to the Actions summary; finding
 and scan failures still fail validation. Only publishing runs start the normal
 risk review, and publishing is restricted to the default branch.
 
-The final check always runs on PRs. When no scan input changed, it succeeds
-without running the matrix. Otherwise, detection and both matrix legs must
-succeed. Each scan verifies its report with the existing completeness checks
+The final check requires both matrix legs to succeed.
+Each scan verifies its report with the existing completeness checks
 before uploading artifacts. The final check also reads both reports and rejects
 any advisory ignore that cargo-deny reports as unused in **both** resolutions,
 listing the advisory IDs to remove from [deny.toml](../deny.toml). An ignore needed

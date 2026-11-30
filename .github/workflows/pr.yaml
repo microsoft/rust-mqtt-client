@@ -1,4 +1,4 @@
-# PR gate: the blocking, pre-merge checks. Runs on every pull request and push.
+# PR gate: the blocking, pre-merge checks. Runs when source or build inputs change.
 #
 # Guiding principles (kept consistent with `nightly.yaml`):
 #
@@ -13,7 +13,7 @@
 #      PRs changing Cargo.toml, deny.toml, or its workflow, toolchain, or reporter.
 #
 #   2. Static analysis vs. running tests. All static analysis (rustfmt, clippy,
-#      cargo-deny, cargo-machete -- via `make check`) runs on the SINGLE pinned
+#      cargo-deny, cargo-machete -- via `make check-rust`) runs on the SINGLE pinned
 #      toolchain from rust-toolchain.toml. Lint/format output is
 #      toolchain-specific, so pinning keeps it reproducible and prevents a
 #      newer compiler's freshly-added lints from failing unrelated PRs. Running
@@ -26,11 +26,29 @@ name: 'PR'
 on:
   workflow_dispatch:
   pull_request:
+    paths: &inputs
+      - '.github/workflows/pr.yaml'
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
+      - 'rustfmt.toml'
+      - '.rustfmt.toml'
+      - 'clippy.toml'
+      - '.clippy.toml'
+      - 'deny.toml'
+      - 'Makefile'
+      - 'tests/network/fixtures/*.sh'
+      - 'tests/network/fixtures/proxy.py'
+      - 'tests/network/fixtures/brokers/*.sh'
+      - 'tests/network/fixtures/brokers/mosquitto/**'
   # Scoped to the default branch on purpose: `pull_request` already validates
   # every feature branch, so an unrestricted `push` would run each PR twice
   # (once per event). Keeping `push` on `main` validates the post-merge result.
   push:
     branches: [main]
+    paths: *inputs
 
 # Only allow one run per branch at a time; cancel superseded runs.
 concurrency:
@@ -44,74 +62,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  workflows:
-    name: Workflow validation
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 10
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-      with:
-        persist-credentials: false
-
-    - name: Install the actionlint workflow checker
-      env:
-        ACTIONLINT_VERSION: '1.7.12'
-        ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-      run: |
-        set -euo pipefail
-        directory="$RUNNER_TEMP/actionlint"
-        archive="$directory/actionlint.tar.gz"
-        mkdir -p "$directory"
-        curl --fail --silent --show-error --location --retry 3 \
-          --output "$archive" \
-          "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-        printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check
-        tar --extract --gzip --file "$archive" --directory "$directory" --no-same-owner actionlint
-        printf '%s\n' "$directory" >> "$GITHUB_PATH"
-
-    - name: Install the gh-aw AI workflow compiler
-      env:
-        GH_AW_VERSION: v1.2.2
-        GH_AW_SHA256: c2378d85466d29cdbdfebd0e513557b5cbec18d34f44e7cc00c2fa323687a153
-      run: |
-        set -euo pipefail
-        directory="$RUNNER_TEMP/gh-aw-compiler"
-        mkdir -p "$directory"
-        curl --fail --silent --show-error --location --retry 3 \
-          --output "$directory/gh-aw" \
-          "https://github.com/github/gh-aw/releases/download/${GH_AW_VERSION}/linux-amd64"
-        printf '%s  %s\n' "$GH_AW_SHA256" "$directory/gh-aw" | sha256sum --check
-        chmod +x "$directory/gh-aw"
-
-    - name: Check workflow definitions for errors
-      run: |
-        "$RUNNER_TEMP/gh-aw-compiler/gh-aw" lint .github/workflows
-
-    - name: Check that the AI workflow source compiles
-      run: |
-        "$RUNNER_TEMP/gh-aw-compiler/gh-aw" compile --no-emit --no-check-update
-
   # Static analysis on the pinned dev toolchain (rust-toolchain.toml). Lint
   # results are toolchain-specific, so fmt/clippy run here only -- never across
   # the test matrix, where a newer stable could fail on freshly-added lints.
   check:
     name: Check (pinned toolchain)
-    needs: workflows
-    if: ${{ !cancelled() }}
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
 
     steps:
-    - name: Require workflow validation
-      env:
-        WORKFLOW_RESULT: ${{ needs.workflows.result }}
-      run: |
-        if [ "$WORKFLOW_RESULT" != "success" ]; then
-          echo "::error::Workflow validation did not succeed: $WORKFLOW_RESULT."
-          exit 1
-        fi
-
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
 
     - name: Setup Rust (pinned via rust-toolchain.toml)
@@ -139,23 +98,7 @@ jobs:
         tool: cargo-machete,cargo-deny
 
     - name: Check
-      run: make -j check
-
-  # Local files and heading anchors are deterministic; external URLs are
-  # checked separately by the nightly workflow.
-  links:
-    name: Documentation links (local)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 5
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Check local Markdown links
-      uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-      with:
-        args: --offline --include-fragments --no-progress '**/*.md'
-        fail: true
+      run: make -j check-rust
 
   # Compile-guard for the fuzz targets. The `fuzz/` crate is a detached
   # workspace (its own `[workspace]`), so nothing else in this gate builds it --

@@ -29,6 +29,8 @@ on:
     paths:
       - '.github/workflows/network.yaml'
       - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
       - 'rust-toolchain.toml'
       - 'tests/network/fixtures/**'
   schedule:
