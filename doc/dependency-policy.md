@@ -15,7 +15,7 @@ known issues.
 
 ## Dependency coverage
 
-The [PR test matrix](../.github/workflows/pr.yaml) checks two resolutions on both
+The [PR test matrix](../.github/workflows/source.yaml) checks two resolutions on both
 the minimum supported Rust version (MSRV) and the current stable compiler:
 
 - **Latest compatible:** the newest versions allowed by our requirements.

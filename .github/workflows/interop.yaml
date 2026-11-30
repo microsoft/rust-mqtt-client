@@ -1,9 +1,9 @@
-# Network: scheduled live tests against the full matrix of real MQTT brokers.
+# Interop: scheduled live tests against the full matrix of real MQTT brokers.
 #
-# Guiding principles (kept consistent with `pr.yaml`, `nightly.yaml`, `fuzz.yaml`):
+# Guiding principles (kept consistent with `source.yaml`, `nightly.yaml`, `fuzz.yaml`):
 #
 #   1. Gate vs. scheduled. The PR gate already tests against Mosquitto (the
-#      `network-mosquitto` job in pr.yaml), which is what proves a change didn't break
+#      `network-mosquitto` job in source.yaml), which is what proves a change didn't break
 #      talking to a real server. This workflow adds the BREADTH the gate can't hold
 #      stable: other implementations. A red scheduled run here often means the outside
 #      world moved, so -- like `nightly.yaml` -- a `notify` job files the failure
@@ -22,12 +22,12 @@
 #      GitHub withholds from fork pull requests. Such entries must not run on PRs
 #      and belong behind an `environment:` gate.
 
-name: 'Network'
+name: 'Interop'
 
 on:
   pull_request:
     paths:
-      - '.github/workflows/network.yaml'
+      - '.github/workflows/interop.yaml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
@@ -100,7 +100,7 @@ jobs:
         # Swatinem/rust-cache (below) handles caching, including target/.
         cache: false
         # Disable action-level warning-denial; only pinned-toolchain Clippy
-        # (`make check`) should deny warnings (see pr.yaml).
+        # (`make check`) should deny warnings (see source.yaml).
         rustflags: ''
         build-warnings: ''
 

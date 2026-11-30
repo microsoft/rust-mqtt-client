@@ -1,6 +1,6 @@
-# Nightly: scheduled, non-blocking checks. Complements the `pr.yaml` gate.
+# Nightly: scheduled, non-blocking checks. Complements the `source.yaml` gate.
 #
-# Guiding principles (kept consistent with `pr.yaml`):
+# Guiding principles (kept consistent with `source.yaml`):
 #
 #   1. Gate vs. nightly. This workflow owns everything that can go red because
 #      the *outside world moved* rather than because our code changed -- so it

@@ -28,14 +28,14 @@ updates:
   # Broker images for the live network suite. Test infrastructure, so the exclusion above
   # doesn't apply -- nothing here reaches consumers.
   #
-  # Broker image bumps run the full `Network` matrix before merge. The PR gate's
+  # Broker image bumps run the full `Interop` matrix before merge. The PR gate's
   # `network-mosquitto` job runs for source, build-input, workflow, and
   # Mosquitto/shared-fixture changes.
   #
   # NOT covered, and needing a manual bump: the AIO MQ chart version in
   # tests/network/fixtures/brokers/aio-mq/up.sh (a shell variable pulled from an OCI registry, which
   # Dependabot's helm support doesn't handle), and the pinned k3d and Helm versions in
-  # .github/workflows/network.yaml.
+  # .github/workflows/interop.yaml.
   - package-ecosystem: "docker-compose"
     directories:
       - "/tests/network/fixtures/brokers/*"
