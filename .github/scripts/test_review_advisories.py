@@ -72,7 +72,7 @@ class ReviewAdvisoriesTests(unittest.TestCase):
                 f"<!-- dependency-advisory:{state['advisory_key']} -->\n"
                 f"{REPORT_START}\n"
                 f"<!-- dependency-advisory-review:{json.dumps(state)} -->\n"
-                f"Saved scan data.\n{REPORT_END}"
+                f"Captured scan evidence.\n{REPORT_END}"
             ),
         }
         self.comments[number] = []

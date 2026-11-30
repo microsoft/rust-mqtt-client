@@ -15,9 +15,8 @@ known issues.
 
 ## Dependency coverage
 
-The [PR test matrix](../.github/workflows/pr.yaml) checks two dependency sets
-(called resolutions by Cargo) on both the minimum supported Rust version (MSRV)
-and the current stable compiler:
+The [PR test matrix](../.github/workflows/pr.yaml) checks two resolutions on both
+the minimum supported Rust version (MSRV) and the current stable compiler:
 
 - **Latest compatible:** the newest versions allowed by our requirements.
 - **Minimum direct:** our direct dependencies at the lowest versions their
@@ -27,7 +26,7 @@ and the current stable compiler:
   throughout the entire graph.
 
 The [Dependency advisories workflow](../.github/workflows/advisories.yaml) scans
-both dependency sets with cargo-deny against RustSec. It runs on a schedule because
+both resolutions with cargo-deny against RustSec. It runs on a schedule because
 advisory data can change even when our code does not. It also validates PRs that
 change [Cargo.toml](../Cargo.toml), [deny.toml](../deny.toml), or the scan's
 workflow, toolchain, or reporting script.
@@ -41,40 +40,30 @@ should also audit their final resolved dependencies.
 
 Every PR receives a **Dependency advisory validation** check. The workflow compares
 the PR's merge base and head using Git. Any change to the root `Cargo.toml` or
-`deny.toml` requires both dependency scans, including changes to comments,
+`deny.toml` requires the full latest/minimum-direct matrix, including comments,
 formatting, additions, and deletions. Changes to the advisory workflow, pinned
-Rust toolchain, or reporting script also trigger both scans.
+Rust toolchain, or reporting script also run the matrix.
 There is no TOML parsing or section filtering.
-Other PRs do not run the advisory scans. Unavailable Git revisions or failed
+Other PRs do not run the advisory matrix. Unavailable Git revisions or failed
 change detection fail validation rather than silently skipping it.
 
-The scans use the exact PR head, with the same pinned tool and dependency-selection
-commands as scheduled runs. The scan workflow sets `NON_PUBLISHING` to `true` for
-PRs, follows the **Dry run** (`non_publishing`) option for manual runs, and uses
-`false` for scheduled runs. The manual option defaults to `false`. Both modes use
-the same [reporter](../.github/scripts/report_advisories.py). In non-publishing mode, it
-parses the reports and writes the Actions summary without calling GitHub.
-Scan files are still saved as Actions artifacts, and findings or scan failures
-still fail PR validation. No issues, comments, or review labels are changed.
-Neither PR scans nor manual dry runs start a normal AI review.
-The separate AI review workflow can run a test assessment on its own relevant PRs.
-Manual runs always scan both resolutions, including dry runs. Publishing runs
-must use the default branch; a publishing request on another branch or a tag
-fails before any issue updates. Dry runs may use a topic branch or tag.
+The matrix scans the exact PR head using the same pinned tool and resolution
+commands as scheduled runs. PR runs use `non_publishing: true` to validate and
+retain artifacts without updating issues or starting normal Copilot assessments.
+Manual runs can select the same **Dry run** option (default `false`) and always
+scan both resolutions. Dry runs write the report to the Actions summary; findings
+and scan failures still fail validation. Only publishing runs start the normal
+risk review, and publishing is restricted to the default branch.
 
-The publishing job explicitly starts the risk-review workflow after reporting.
-It passes the same mode flag, rather than relying on a workflow-completion event
-that could accidentally start a publishing review after a dry run.
-
-The final check always runs on PRs. When none of those inputs changed, it succeeds
-without running the scans. Otherwise, change detection and both scans must
+The final check always runs on PRs. When no scan input changed, it succeeds
+without running the matrix. Otherwise, detection and both matrix legs must
 succeed. Each scan verifies its report with the existing completeness checks
 before uploading artifacts. The final check also reads both reports and rejects
 any advisory ignore that cargo-deny reports as unused in **both** resolutions,
 listing the advisory IDs to remove from [deny.toml](../deny.toml). An ignore needed
 by either resolution remains valid, even if the other graph is already patched.
-This checks the two saved dependency sets, not every dependency graph a consumer
-could resolve.
+This is deterministic for the two captured graphs, not exhaustive validation of
+every version a consumer could select.
 Skipped, cancelled, failed, or incomplete required scans do not pass validation.
 Before closing an advisory through a remediation or exception PR, link a passing
 run at its latest head; ordinary PR tests or a local latest-only scan are not a
@@ -108,7 +97,7 @@ supported use of this library is exploitable. Assess:
 
 Dependencies that expose a vulnerability through supported library usage remain
 our responsibility. Fix or mitigate applicable findings, including raising a
-minimum dependency version when necessary for safe library operation. Do not raise it
+dependency floor when necessary for safe library operation. Do not raise a floor
 merely to make a version-based scan pass when the finding does not apply.
 
 A reviewed non-applicability exception in [deny.toml](../deny.toml) requires a
@@ -134,92 +123,48 @@ The [automated Copilot assessment](../.github/workflows/advisory-risk-review.md)
 provides evidence and recommendations in an issue comment. It does not decide
 exceptions, change dependencies, or replace maintainer review.
 
-There are two review modes:
-
-- **Normal review:** assess pending findings and post assessment comments. Issues
-  must have both `dependency-advisory` and `copilot-risk-review` labels. The latter
-  is the **pending-review label**; removing it marks the automated review complete,
-  not the dependency problem resolved.
-- **Test review / dry run** (`non_publishing: true`): validate the review workflow
-  using one existing, complete scan report. Generate a new AI assessment without posting or
-  editing comments, changing issue labels, or marking the finding reviewed. The
-  finding can be closed or already reviewed, so the test still runs when no new
-  reviews are pending. It uses the versions and code revision in that saved
-  report; it does not reuse an old AI response or scan today's dependencies again.
-
 Same-repository PRs changing the review workflow, action pin cache, or advisory
-scripts automatically use test mode. Manual runs can enable `non_publishing`,
-including on a topic branch, and use `issue_number` to select an existing report.
-Publishing is allowed only on the default branch; a manual publishing request
-on another branch or a tag fails before any issue reads or updates.
-The workflow computes one effective `NON_PUBLISHING` flag: it is always true for
-PRs, and otherwise follows the manual input, which defaults to false. It passes
-that flag as `--non-publishing` to both `prepare` and `finalize` in
-[review_advisories.py](../.github/scripts/review_advisories.py). Comment processing,
-safety checks, and test-result downloads use the same flag. Separate trigger
-checks still control which branches may start a run.
-Test findings need only the `dependency-advisory` label, not the pending-review
-label. Tests still call the real AI service and consume credits within the
-workflow's limits.
-
-Test assessments are saved with the Actions run, not posted to issues. They remain
-visible in that run's logs and artifacts; test mode is not a privacy feature.
-The workflow framework calls these saved, unposted results **staged outputs**.
-Generated artifact names and JSON status values keep that terminology.
-Verification fails if an assessment is missing, failed, skipped, posted, or does
-not match the selected issue and saved advisory details. Test runs never start
-another batch of reviews.
-
-The Actions UI uses these job names:
-
-| Job | Purpose |
-| --- | --- |
-| `prepare` | Select pending findings for normal reviews, or one saved report for a test. |
-| `activation` | Prepare the AI instructions, configuration, and run metadata. |
-| `agent` | Generate an AI assessment. |
-| `detection` | Run safety checks on the generated assessment. |
-| `safe_outputs` | Process the comment: post it in normal mode, or save it in test mode. |
-| `finalize` | Verify a posted comment and clear its pending-review label, or verify test results without changing issues. |
-| `conclusion` | Summarize the workflow results and AI usage. |
-
-### Normal review behavior
+scripts use a test review (`non_publishing: true`) to validate the workflow.
+Manual runs can select the same option and use `issue_number` to choose a report.
+Test reviews generate and verify a new AI assessment from one complete saved scan
+report, including a closed or already reviewed finding. They consume AI credits
+and save results with the Actions run, but do not update comments or labels or
+start another batch. Publishing reviews must use the default branch.
 
 - The initial issue description contains the full advisory report and space for
   maintainer reasoning. Copilot adds a separate analysis comment; the scanner does
   not add a comment duplicating the initial report or rewrite existing descriptions.
-- A changed finding adds a follow-up scan comment and reapplies the
+- A materially changed finding adds a follow-up scan comment and reapplies the
   `copilot-risk-review` label. The scan's publishing job starts the follow-up review,
   because labels applied with `GITHUB_TOKEN` do not themselves trigger Actions.
-- Use the selected report URL: the initial issue description, or the latest follow-up
+- Use the queued report URL: the initial issue description, or the latest follow-up
   when the findings have changed. Inspect library source at that report's scanned
   revision, which may precede the latest run if the relevant inputs are unchanged.
-  Consider each version of the advisory data saved by the two dependency scans;
-  the current upstream advisory may differ from what the scan saved.
+  Consider every distinct advisory snapshot captured by the two resolutions;
+  current upstream advisory text may differ from the captured evidence.
 - Unchanged library source, resolved findings, and advisory data reuse the existing
   assessment. A new scan date or run link alone does not trigger reassessment.
   When those inputs meaningfully change, the assessment comment is replaced rather
   than adding another assessment. Historical scan-update comments remain intact.
 - Each run reviews at most five findings within its existing time and AI-credit
   budgets. If eligible findings remain beyond that batch, successful finalization
-  automatically starts the next run on the default branch. Within the review
-  workflow, only the finalization job receives `actions: write` to start another
-  batch. The scan's publishing job has that permission to start the initial review.
-  The AI job reads repository and issue data; the separate comment-processing
-  job posts its assessment.
+  automatically dispatches the next run on the default branch. The deterministic
+  finalizer alone receives `actions: write` for this dispatch; Copilot stays
+  read-only apart from its assessment comments.
 - Automatic continuation requires every selected assessment to be verified and
-  marked reviewed by removing its pending-review label. Failed, missing, unsafe,
-  or changed findings stop automatic follow-up runs. Remaining findings retain
-  their pending-review labels for a later scan or manual workflow run. A run
-  targeting one issue does not select other issues.
-- Only reports containing all saved scan evidence are eligible for automated review.
+  cleared from the queue. Failed, missing, unsafe, or changed findings stop the
+  chain rather than causing automatic retries. Remaining findings retain their
+  queue labels for a later scan or manual workflow run. Runs targeting a specific
+  issue remain scoped to that issue.
+- Only reports with complete captured evidence are eligible for automated review.
   If evidence exceeds the report size limit, assess the full scan artifacts
   manually rather than accepting an assessment based on truncated evidence.
 - Missing generated reports remain pending for a scanner retry or manual review.
   Missing and oversized reports do not prevent other reviewable findings from
   being assessed.
-- Remove the pending-review label only after the trusted workflow posts a matching
-  assessment. Missing or outdated assessments and safety-check warnings or errors
-  do not mark a review complete.
+- Clear pending work only after a matching assessment from the trusted workflow
+  is published. Missing, stale, or framework-flagged assessments, including threat
+  detections and detection-engine errors, do not complete the request.
 
 Report newly discovered, non-public vulnerabilities according to the
 [security reporting policy](../SECURITY.md), not in public tracking issues.

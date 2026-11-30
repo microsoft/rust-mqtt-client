@@ -1,8 +1,21 @@
-# Daily tests against additional Rust versions and external documentation links.
-# These detect upstream changes even when this repository has not changed.
-# PRs changing the listed workflow inputs also run these jobs, but check links
-# offline so external website outages do not block those PRs.
-# Dependency advisory scanning is handled separately by advisories.yaml.
+# Nightly: scheduled, non-blocking checks. Complements the `pr.yaml` gate.
+#
+# Guiding principles (kept consistent with `pr.yaml`):
+#
+#   1. Gate vs. nightly. This workflow owns everything that can go red because
+#      the *outside world moved* rather than because our code changed -- so it
+#      must not gate unrelated PRs. That includes: toolchains beyond MSRV+stable (beta and
+#      nightly, to get early warning of future breakage) and external documentation
+#      links (third-party sites can change or go down). Dependency advisories have
+#      their own workflow (`advisories.yaml`) so triage cannot obscure test failures.
+#      Since a scheduled run has no PR to turn red, the `notify` job opens a tracking
+#      issue on failure. Deterministic, code-caused checks belong in the gate.
+#      PRs changing this workflow or its inputs also run these jobs, with offline links.
+#
+#   2. Static analysis vs. running tests. Same split as the gate: static
+#      analysis is a single-toolchain concern and is NOT re-run per toolchain
+#      here. What this workflow adds is running the tests against *more*
+#      versions than the gate can hold stable -- extra toolchains.
 
 name: 'Nightly'
 
@@ -14,7 +27,7 @@ on:
       - 'rust-toolchain.toml'
       - 'Makefile'
   schedule:
-    - cron: '0 11 * * *'   # 11:00 UTC daily, on the default branch only.
+    - cron: '0 11 * * *'   # 11:00 UTC (04:00 PT) daily. Scheduled runs fire on the default branch only.
   workflow_dispatch:
 
 # PR validation must not cancel the scheduled run.
@@ -29,9 +42,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Cargo.lock is not committed, so newly resolved dependencies can break an
-  # older Rust build without a library change. Check the minimum version daily.
-  # Nightly Rust failures are allowed and do not trigger failure issues.
+  # Test across the moving toolchains the PR gate can't hold stable. The MSRV
+  # (1.88) is included because dependency versions float (Cargo.lock is not
+  # committed): a dependency can raise its own MSRV and break our 1.88 build
+  # with no code change on our side -- something the PR gate only catches when
+  # a PR happens to run. `nightly` is allowed to fail (continue-on-error) --
+  # it's an early-warning signal, not a gate -- so a broken nightly compiler
+  # won't trip the failure notification.
   test:
     name: Test (rust ${{ matrix.rust }})
     runs-on: 'ubuntu-24.04'
@@ -51,7 +68,8 @@ jobs:
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: false
-        # New compiler warnings must not fail tests; only the pinned Clippy check denies warnings.
+        # No global warning-denial: tests also run across moving toolchains,
+        # and a newer compiler's freshly-added warnings must not fail the run.
         rustflags: ''
         build-warnings: ''
 
@@ -85,8 +103,9 @@ jobs:
         args: ${{ github.event_name == 'pull_request' && '--offline --include-fragments --no-progress' || '--include-fragments --no-progress --timeout 30 --max-retries 2' }} '**/*.md'
         fail: true
 
-  # Only scheduled and manual runs create failure issues. Allowed nightly-Rust
-  # failures do not count as workflow failures.
+  # Scheduled and manual runs have no PR to turn red and no author watching, so surface
+  # failures by opening (or updating) a tracking issue. nightly-toolchain
+  # failures are neutralized by continue-on-error above and won't reach here.
   notify:
     name: Report failure
     needs: [test, links]
@@ -105,7 +124,7 @@ jobs:
       run: |
         set -euo pipefail
         title="Nightly workflow failed"
-        body="The Nightly workflow failed. See the failing jobs and logs: ${RUN_URL}"
+        body="The scheduled nightly workflow failed. Run: ${RUN_URL}"
         labels="$(
           gh api --paginate "repos/${GITHUB_REPOSITORY}/labels?per_page=100" \
             --jq '.[].name'

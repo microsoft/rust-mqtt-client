@@ -115,7 +115,7 @@ class ReportAdvisoriesTests(unittest.TestCase):
         self.write_scan("minimal")
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
             self.assertEqual(self.run_report(non_publishing=True), 0)
-        self.assertIn("Both dependency scans completed", self.summary.read_text())
+        self.assertIn("Both dependency resolutions completed", self.summary.read_text())
 
     def test_non_publishing_reports_findings_without_github_calls(self):
         self.write_scan("latest", unhandled=(FIRST,))

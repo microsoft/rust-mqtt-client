@@ -69,11 +69,11 @@ def prepare(repository, output, issue_number="", non_publishing=False):
             continue
         if not non_publishing and completed_review(comments, state):
             clear_queue(repository, issue["number"])
-            print(f"Issue #{issue['number']} already has a matching assessment; removed its pending-review label.")
+            print(f"Reusing completed assessment for issue #{issue['number']}.")
             continue
         if len(queue) == MAX_REVIEWS:
             has_more_reviews = True
-            print(f"Leaving issue #{issue['number']} for a later run: this run can review at most {MAX_REVIEWS} findings.")
+            print(f"Deferring issue #{issue['number']}: the per-run review limit is {MAX_REVIEWS}.")
             continue
         queue.append({"issue_number": issue["number"], "report_url": published["html_url"], **state})
         if non_publishing:
@@ -87,7 +87,7 @@ def prepare(repository, output, issue_number="", non_publishing=False):
     if non_publishing:
         print(f"Selected {len(queue)} finding(s) for a test review; issue labels are unchanged.")
     else:
-        print(f"Selected {len(queue)} pending finding(s) for AI assessment.")
+        print(f"Queued {len(queue)} dependency risk assessment(s).")
 
 
 def finalize(
@@ -155,40 +155,32 @@ def finalize(
             current["advisory_key"] != request["advisory_key"]
             or current["fingerprint"] != request["fingerprint"]
         ):
-            print(f"Keeping issue #{number} pending: the dependency finding changed during review.")
+            print(f"Keeping issue #{number} queued: the dependency finding changed during review.")
             continue
         if not current["report_complete"] or not completed_review(comments, request):
             incomplete.append(str(number))
             continue
         clear_queue(repository, number)
         completed += 1
-        print(f"Verified the posted assessment for issue #{number}; removed its pending-review label.")
+        print(f"Completed dependency risk assessment for issue #{number}.")
     if incomplete:
         raise ValueError(
-            "No matching Copilot assessment comment was found for issue(s): " + ", ".join(incomplete)
+            "No matching Copilot assessment was published for issue(s): " + ", ".join(incomplete)
         )
     if continuation_ref and queue and completed == len(queue):
         gh(
             "workflow", "run", f"{REVIEW_WORKFLOW_ID}.lock.yml",
             "--repo", repository, "--ref", continuation_ref,
         )
-        print("Started another workflow run to assess the next pending findings.")
+        print("Dispatched the next batch of queued dependency risk assessments.")
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Select scan findings and verify normal or test AI assessments.",
-    )
-    parser.add_argument(
-        "operation", choices=["prepare", "finalize"],
-        help="prepare selects findings; finalize verifies assessments and marks normal reviews complete",
-    )
-    parser.add_argument("--repository", required=True, help="GitHub repository in owner/name form")
-    parser.add_argument("--output", type=Path, help="File for the selected findings and workflow outputs")
-    parser.add_argument(
-        "--issue-number", default="",
-        help="Optional issue to review; tests can use closed or already reviewed issues",
-    )
+    parser = argparse.ArgumentParser(description="Prepare and finalize comment-only Copilot reviews.")
+    parser.add_argument("operation", choices=["prepare", "finalize"])
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--issue-number", default="")
     parser.add_argument(
         "--non-publishing", choices=["true", "false"], default="false",
         help="Use test review mode to validate the workflow without changing pending-review labels",
