@@ -60,87 +60,54 @@ jobs:
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     outputs:
-      brokers: ${{ steps.select.outputs.brokers }}
+      matrix: ${{ steps.select.outputs.matrix }}
     steps:
-    - name: Validate broker selection
+    - name: Build broker matrix
       id: select
       env:
         EVENT_NAME: ${{ github.event_name }}
         BROKERS: ${{ inputs.brokers }}
       run: |
-        if [ "$EVENT_NAME" = "schedule" ]; then
-          BROKERS=all
-        fi
-        case "$BROKERS" in
-          mosquitto|all) echo "brokers=$BROKERS" >> "$GITHUB_OUTPUT" ;;
-          *)
-            echo "::error::Unsupported broker selection: $BROKERS."
-            exit 1
-            ;;
-        esac
+        python3 - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+        import sys
 
-  # Both modes include Mosquitto; the matrix below contains only the other brokers.
-  network-mosquitto:
-    name: Network (mosquitto)
-    needs: selection
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 15
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # No global warning-denial here either (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # The `__network` feature builds a target the other jobs don't, so keep
-        # its target/ separate from theirs.
-        shared-key: network
-
-    - name: Start fixtures
-      run: tests/network/fixtures/up.sh mosquitto
-
-    - name: Test
-      env:
-        MQTT_SERVER: mosquitto
-      run: cargo test --features __network,websockets --test network
-
-    - name: Stop fixtures
-      if: always()
-      run: tests/network/fixtures/down.sh mosquitto
+        brokers = "all" if os.environ["EVENT_NAME"] == "schedule" else os.environ["BROKERS"]
+        if brokers not in {"mosquitto", "all"}:
+            print(f"::error::Unsupported broker selection: {brokers!r}.")
+            sys.exit(1)
+        entries = [
+            {"broker": "mosquitto"},
+            {"broker": "emqx"},
+            {"broker": "hivemq-ce"},
+            {"broker": "aio-mq", "kubernetes": True},
+            # TEMPORARY (remove by 2027-03 with the feature): AIO MQ before 1.6.2 omits the
+            # Authentication Method, which only `__allow_omitted_auth_method` accepts.
+            {"broker": "aio-mq-1.6.1", "kubernetes": True, "features": "__allow_omitted_auth_method"},
+        ]
+        if brokers == "mosquitto":
+            entries = [entry for entry in entries if entry["broker"] == "mosquitto"]
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write("matrix=" + json.dumps({"include": entries}, separators=(",", ":")) + "\n")
+        print("Selected brokers: " + ", ".join(entry["broker"] for entry in entries))
+        PY
 
   network:
-    name: ${{ github.event_name == 'pull_request' && 'Broker dependency validation' || 'Network' }} (${{ matrix.broker }})
+    name: Test (${{ matrix.broker }})
     needs: selection
-    if: needs.selection.outputs.brokers == 'all'
     runs-on: 'ubuntu-24.04'
     # Generous because the AIO MQ leg stands up a k3d cluster and Helm-installs an
     # operator before a single test runs; Mosquitto starts in seconds.
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.broker == 'mosquitto' && 15 || 25 }}
     # Scheduled/manual AIO MQ failures are allowed. PR setup failures are not;
     # only its protocol test failures are optional on PRs.
     continue-on-error: ${{ github.event_name != 'pull_request' && startsWith(matrix.broker, 'aio-mq') }}
 
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - broker: emqx
-          - broker: hivemq-ce
-          - broker: aio-mq
-            kubernetes: true
-          # TEMPORARY (remove by 2027-03 with the feature): AIO MQ before 1.6.2 omits the
-          # Authentication Method, which only `__allow_omitted_auth_method` accepts.
-          - broker: aio-mq-1.6.1
-            kubernetes: true
-            features: __allow_omitted_auth_method
+      matrix: ${{ fromJSON(needs.selection.outputs.matrix) }}
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -239,7 +206,7 @@ jobs:
   # neutralized by continue-on-error above and won't reach here.
   notify:
     name: Report failure
-    needs: [selection, network-mosquitto, network, coverage]
+    needs: [selection, network, coverage]
     if: failure() && github.event_name != 'pull_request'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
