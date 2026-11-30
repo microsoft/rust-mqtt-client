@@ -30,4 +30,4 @@ jobs:
         persist-credentials: false
 
     - name: Test advisory scripts
-      run: make check-scripts
+      run: make test-infra

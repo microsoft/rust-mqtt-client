@@ -69,11 +69,11 @@ network-coverage:
 
 
 .PHONY: check
-check: check-scripts check-source
+check: check-source
 
 
-.PHONY: check-scripts
-check-scripts:
+.PHONY: test-infra
+test-infra:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 
 
