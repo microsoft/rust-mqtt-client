@@ -15,10 +15,10 @@ SCRIPT = Path(__file__).with_name("pr_checks.py").resolve()
 
 
 class PRSelectionTests(unittest.TestCase):
-    def test_source_changes_select_mosquitto(self):
+    def test_source_changes_select_all_brokers(self):
         for path in ("src/client.rs", "tests/simple.rs", "Makefile"):
             with self.subTest(path=path):
-                self.assertEqual(select_checks([path]), (True, "mosquitto"))
+                self.assertEqual(select_checks([path]), (True, "all"))
 
     def test_interop_inputs_select_all_brokers(self):
         for path, source in (
@@ -63,7 +63,7 @@ class PRResultTests(unittest.TestCase):
     def test_accepts_successful_selected_and_intentionally_skipped_workflows(self):
         for source, source_result in (("true", "success"), ("false", "skipped")):
             for interop, interop_result in (
-                ("none", "skipped"), ("mosquitto", "success"), ("all", "success"),
+                ("none", "skipped"), ("all", "success"),
             ):
                 with self.subTest(source=source, interop=interop):
                     verify_checks("success", source, interop, source_result, interop_result)
@@ -72,16 +72,18 @@ class PRResultTests(unittest.TestCase):
         for result in ("failure", "cancelled", "skipped", ""):
             with self.subTest(result=result), self.assertRaisesRegex(ValueError, "Input selection"):
                 verify_checks(result, "false", "none", "skipped", "skipped")
-        for source, interop in (("", "none"), ("false", ""), ("true", "invalid")):
+        for source, interop in (
+            ("", "none"), ("false", ""), ("true", "invalid"), ("true", "mosquitto"),
+        ):
             with self.subTest(source=source, interop=interop), self.assertRaises(ValueError):
                 verify_checks("success", source, interop, "success", "success")
 
     def test_rejects_failed_cancelled_or_unexpectedly_skipped_workflows(self):
         for result in ("failure", "cancelled", "skipped", ""):
             with self.subTest(source=result), self.assertRaisesRegex(ValueError, "Source validation"):
-                verify_checks("success", "true", "mosquitto", result, "success")
+                verify_checks("success", "true", "all", result, "success")
             with self.subTest(interop=result), self.assertRaisesRegex(ValueError, "Interop"):
-                verify_checks("success", "true", "mosquitto", "success", result)
+                verify_checks("success", "true", "all", "success", result)
         with self.assertRaisesRegex(ValueError, "Source validation"):
             verify_checks("success", "false", "none", "success", "skipped")
         with self.assertRaisesRegex(ValueError, "Interop"):
@@ -142,7 +144,7 @@ class PRRevisionTests(unittest.TestCase):
         base = self.commit("Cargo.toml", "Dependency change on main.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=mosquitto\n")
+        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
         result = self.select("push", self.initial, base)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")

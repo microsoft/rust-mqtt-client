@@ -55,7 +55,7 @@ jobs:
   interop:
     name: Interop
     needs: changes
-    if: needs.changes.outputs.interop == 'mosquitto' || needs.changes.outputs.interop == 'all'
+    if: needs.changes.outputs.interop == 'all'
     # The callee's scheduled/manual notifier needs this allowance; its test jobs remain read-only.
     permissions:
       contents: read
