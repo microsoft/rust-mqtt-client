@@ -69,7 +69,7 @@ network-coverage:
 
 
 .PHONY: check
-check: check-scripts check-rust
+check: check-scripts check-source
 
 
 .PHONY: check-scripts
@@ -77,8 +77,8 @@ check-scripts:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 
 
-.PHONY: check-rust
-check-rust:
+.PHONY: check-source
+check-source:
 	cargo fmt --verbose --all --check
 # `__network` is enabled here (and nowhere in `test`) so the live network suites
 # are compiled and linted on every check, without ever being run.

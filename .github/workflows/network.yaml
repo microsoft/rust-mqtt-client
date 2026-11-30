@@ -32,7 +32,7 @@ on:
       - 'Cargo.lock'
       - '.cargo/**'
       - 'rust-toolchain.toml'
-      - 'tests/network/fixtures/**'
+      - 'tests/network/**'
   schedule:
     # 13:00 UTC (06:00 PT) daily -- staggered an hour after `fuzz.yaml` so the
     # scheduled workloads don't pile onto the same runner minute.

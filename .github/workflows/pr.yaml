@@ -13,7 +13,7 @@
 #      PRs changing Cargo.toml, deny.toml, or its workflow, toolchain, or reporter.
 #
 #   2. Static analysis vs. running tests. All static analysis (rustfmt, clippy,
-#      cargo-deny, cargo-machete -- via `make check-rust`) runs on the SINGLE pinned
+#      cargo-deny, cargo-machete -- via `make check-source`) runs on the SINGLE pinned
 #      toolchain from rust-toolchain.toml. Lint/format output is
 #      toolchain-specific, so pinning keeps it reproducible and prevents a
 #      newer compiler's freshly-added lints from failing unrelated PRs. Running
@@ -98,7 +98,7 @@ jobs:
         tool: cargo-machete,cargo-deny
 
     - name: Check
-      run: make -j check-rust
+      run: make -j check-source
 
   # Compile-guard for the fuzz targets. The `fuzz/` crate is a detached
   # workspace (its own `[workspace]`), so nothing else in this gate builds it --
