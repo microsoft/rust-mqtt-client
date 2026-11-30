@@ -24,35 +24,12 @@
 name: 'Source validation'
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths: &inputs
-      - '.github/workflows/source.yaml'
-      - '**/*.rs'
-      - '**/Cargo.toml'
-      - '**/Cargo.lock'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
-      - 'rustfmt.toml'
-      - '.rustfmt.toml'
-      - 'clippy.toml'
-      - '.clippy.toml'
-      - 'deny.toml'
-      - 'Makefile'
-      - 'tests/network/fixtures/*.sh'
-      - 'tests/network/fixtures/proxy.py'
-      - 'tests/network/fixtures/brokers/*.sh'
-      - 'tests/network/fixtures/brokers/mosquitto/**'
-  # Scoped to the default branch on purpose: `pull_request` already validates
-  # every feature branch, so an unrestricted `push` would run each PR twice
-  # (once per event). Keeping `push` on `main` validates the post-merge result.
-  push:
-    branches: [main]
-    paths: *inputs
 
-# Only allow one run per branch at a time; cancel superseded runs.
+# A reusable workflow must not share its caller's concurrency group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: source-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -208,96 +185,3 @@ jobs:
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
       run: make -j test
-
-
-  # The gate's only test against a real MQTT server. Every other test in the gate uses
-  # the in-process `Test` transport, which hands `Packet` values down a channel and
-  # never opens a socket -- so this job is the only thing here that exercises
-  # `src/io/`, the framing, and a real CONNECT/DISCONNECT over TCP. Without it, a
-  # PR could break the ability to talk to any server and the gate wouldn't notice.
-  #
-  # Deliberately mosquitto ONLY. It starts in seconds from a small, pinned,
-  # stable image, so a failure here means the PR broke the client -- the gate's
-  # bar of being actionable by the author. The rest of the server matrix
-  # (EMQX, HiveMQ, AIO MQ) runs on a schedule in `interop.yaml`, because
-  # cross-implementation differences can go red for reasons that have nothing to
-  # do with the PR. PRs changing that workflow or its inputs also run the matrix.
-  network-mosquitto:
-    name: Network (mosquitto)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 15
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # No global warning-denial here either (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # The `__network` feature builds a target the other jobs don't, so keep
-        # its target/ separate from theirs.
-        shared-key: network
-
-    - name: Start fixtures
-      run: tests/network/fixtures/up.sh mosquitto
-
-    - name: Test
-      env:
-        MQTT_SERVER: mosquitto
-      run: cargo test --features __network,websockets --test network
-
-    - name: Stop fixtures
-      if: always()
-      run: tests/network/fixtures/down.sh mosquitto
-
-
-  # Coverage on the pinned toolchain. Separate from `test` because LLVM
-  # instrumentation produces a different target/ (cache-incompatible) and
-  # slows the build; measuring on one canonical toolchain keeps the trend
-  # consistent across PRs.
-  coverage:
-    name: Coverage (pinned toolchain)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 20
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # Warning-denial belongs to pinned-toolchain Clippy (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # Distinct from the `test` keys: instrumented builds must not share
-        # target/ with them.
-        shared-key: coverage
-
-    - name: Install cargo tooling
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-      with:
-        tool: cargo-llvm-cov
-
-    - name: Coverage
-      # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
-      run: make network-coverage BROKER=mosquitto
-
-    - name: Upload coverage report
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: coverage-report
-        path: target/llvm-cov/html
-        if-no-files-found: error
-        retention-days: 10

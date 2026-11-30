@@ -28,9 +28,8 @@ updates:
   # Broker images for the live network suite. Test infrastructure, so the exclusion above
   # doesn't apply -- nothing here reaches consumers.
   #
-  # Broker image bumps run the full `Interop` matrix before merge. The PR gate's
-  # `network-mosquitto` job runs for source, build-input, workflow, and
-  # Mosquitto/shared-fixture changes.
+  # Broker image bumps run the full `Interop` matrix before merge. The PR coordinator
+  # selects its Mosquitto check for source changes and all brokers for interop changes.
   #
   # NOT covered, and needing a manual bump: the AIO MQ chart version in
   # tests/network/fixtures/brokers/aio-mq/up.sh (a shell variable pulled from an OCI registry, which

@@ -2,10 +2,9 @@
 #
 # Guiding principles (kept consistent with `source.yaml`, `nightly.yaml`, `fuzz.yaml`):
 #
-#   1. Gate vs. scheduled. The PR gate already tests against Mosquitto (the
-#      `network-mosquitto` job in source.yaml), which is what proves a change didn't break
-#      talking to a real server. This workflow adds the BREADTH the gate can't hold
-#      stable: other implementations. A red scheduled run here often means the outside
+#   1. Gate vs. scheduled. The PR coordinator selects Mosquitto for source changes
+#      and all brokers for interop-input changes. Scheduled and manual runs can
+#      exercise the full matrix. A red scheduled run here often means the outside
 #      world moved, so -- like `nightly.yaml` -- a `notify` job files the failure
 #      since no author is watching. PRs changing this workflow or its inputs also
 #      run the matrix to validate those updates.
@@ -25,23 +24,28 @@
 name: 'Interop'
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/interop.yaml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
-      - 'tests/network/**'
+  workflow_call:
+    inputs:
+      brokers:
+        description: Broker selection (mosquitto or all)
+        required: true
+        type: string
   schedule:
     # 13:00 UTC (06:00 PT) daily -- staggered an hour after `fuzz.yaml` so the
     # scheduled workloads don't pile onto the same runner minute.
     - cron: '0 13 * * *'
   workflow_dispatch:
+    inputs:
+      brokers:
+        description: Brokers to test
+        required: true
+        default: all
+        type: choice
+        options: [mosquitto, all]
 
 # One run per PR or branch at a time.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: interop-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -51,8 +55,71 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  selection:
+    name: Select brokers
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+    outputs:
+      brokers: ${{ steps.select.outputs.brokers }}
+    steps:
+    - name: Validate broker selection
+      id: select
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BROKERS: ${{ inputs.brokers }}
+      run: |
+        if [ "$EVENT_NAME" = "schedule" ]; then
+          BROKERS=all
+        fi
+        case "$BROKERS" in
+          mosquitto|all) echo "brokers=$BROKERS" >> "$GITHUB_OUTPUT" ;;
+          *)
+            echo "::error::Unsupported broker selection: $BROKERS."
+            exit 1
+            ;;
+        esac
+
+  # Both modes include Mosquitto; the matrix below contains only the other brokers.
+  network-mosquitto:
+    name: Network (mosquitto)
+    needs: selection
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 15
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+
+    - name: Setup Rust (pinned via rust-toolchain.toml)
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        cache: false
+        # No global warning-denial here either (see the `check` job).
+        rustflags: ''
+        build-warnings: ''
+
+    - name: Cache cargo build artifacts
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        # The `__network` feature builds a target the other jobs don't, so keep
+        # its target/ separate from theirs.
+        shared-key: network
+
+    - name: Start fixtures
+      run: tests/network/fixtures/up.sh mosquitto
+
+    - name: Test
+      env:
+        MQTT_SERVER: mosquitto
+      run: cargo test --features __network,websockets --test network
+
+    - name: Stop fixtures
+      if: always()
+      run: tests/network/fixtures/down.sh mosquitto
+
   network:
     name: ${{ github.event_name == 'pull_request' && 'Broker dependency validation' || 'Network' }} (${{ matrix.broker }})
+    needs: selection
+    if: needs.selection.outputs.brokers == 'all'
     runs-on: 'ubuntu-24.04'
     # Generous because the AIO MQ leg stands up a k3d cluster and Helm-installs an
     # operator before a single test runs; Mosquitto starts in seconds.
@@ -65,7 +132,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - broker: mosquitto
           - broker: emqx
           - broker: hivemq-ce
           - broker: aio-mq
@@ -126,12 +192,54 @@ jobs:
       if: always()
       run: tests/network/fixtures/down.sh ${{ matrix.broker }}
 
+  # Coverage stays on the pinned toolchain and includes the live network suite.
+  coverage:
+    name: Coverage (pinned toolchain)
+    needs: selection
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 20
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+
+    - name: Setup Rust (pinned via rust-toolchain.toml)
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        cache: false
+        # Warning-denial belongs to pinned-toolchain Clippy (see the `check` job).
+        rustflags: ''
+        build-warnings: ''
+
+    - name: Cache cargo build artifacts
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        # Distinct from the `test` keys: instrumented builds must not share
+        # target/ with them.
+        shared-key: coverage
+
+    - name: Install cargo tooling
+      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      with:
+        tool: cargo-llvm-cov
+
+    - name: Coverage
+      # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
+      run: make network-coverage BROKER=mosquitto
+
+    - name: Upload coverage report
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-report
+        path: target/llvm-cov/html
+        if-no-files-found: error
+        retention-days: 10
+
   # Scheduled and manual runs have no PR to turn red and no author watching, so surface
   # failures by opening (or updating) a tracking issue. The AIO MQ legs are
   # neutralized by continue-on-error above and won't reach here.
   notify:
     name: Report failure
-    needs: [network]
+    needs: [selection, network-mosquitto, network, coverage]
     if: failure() && github.event_name != 'pull_request'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5

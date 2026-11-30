@@ -1,0 +1,87 @@
+name: 'PR checks'
+
+on:
+  pull_request:
+  # Retain post-merge checking without giving the reusable workflows duplicate triggers.
+  push:
+    branches: [main]
+
+concurrency:
+  group: pr-checks-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Select required checks
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.select.outputs.source }}
+      interop: ${{ steps.select.outputs.interop }}
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Select source and interop work
+      id: select
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        python3 .github/scripts/pr_checks.py select \
+          --event "$EVENT_NAME" \
+          --base "$BASE_SHA" \
+          --head "$HEAD_SHA" \
+          --output "$GITHUB_OUTPUT"
+
+  source:
+    name: Source validation
+    needs: changes
+    if: needs.changes.outputs.source == 'true'
+    uses: ./.github/workflows/source.yaml
+
+  interop:
+    name: Interop
+    needs: changes
+    if: needs.changes.outputs.interop == 'mosquitto' || needs.changes.outputs.interop == 'all'
+    # The callee's scheduled/manual notifier needs this allowance; its test jobs remain read-only.
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/interop.yaml
+    with:
+      brokers: ${{ needs.changes.outputs.interop }}
+
+  required:
+    name: Required PR checks
+    needs: [changes, source, interop]
+    if: always()
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        persist-credentials: false
+
+    - name: Require every selected workflow to succeed
+      env:
+        SELECTION_RESULT: ${{ needs.changes.result }}
+        SOURCE_REQUIRED: ${{ needs.changes.outputs.source }}
+        INTEROP_BROKERS: ${{ needs.changes.outputs.interop }}
+        SOURCE_RESULT: ${{ needs.source.result }}
+        INTEROP_RESULT: ${{ needs.interop.result }}
+      run: |
+        python3 .github/scripts/pr_checks.py verify \
+          --selection-result "$SELECTION_RESULT" \
+          --source "$SOURCE_REQUIRED" \
+          --interop "$INTEROP_BROKERS" \
+          --source-result "$SOURCE_RESULT" \
+          --interop-result "$INTEROP_RESULT"

@@ -1,4 +1,4 @@
-name: 'Advisory script tests'
+name: 'Infrastructure tests'
 
 on:
   workflow_dispatch:
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   test:
-    name: Advisory script tests
+    name: Infrastructure tests
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
 
@@ -29,5 +29,5 @@ jobs:
       with:
         persist-credentials: false
 
-    - name: Test advisory scripts
+    - name: Test infrastructure scripts
       run: make test-infra

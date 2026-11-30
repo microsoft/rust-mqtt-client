@@ -25,6 +25,9 @@ the minimum supported Rust version (MSRV) and the current stable compiler:
   promises without requiring every third-party crate to declare accurate minimums
   throughout the entire graph.
 
+The [PR coordinator](../.github/workflows/pr.yaml) selects this matrix when its
+source or build inputs change; advisory scans are selected separately.
+
 The [Dependency advisories workflow](../.github/workflows/advisories.yaml) scans
 both resolutions with cargo-deny against RustSec. It runs on a schedule because
 advisory data can change even when our code does not. It also validates PRs that
