@@ -37,9 +37,7 @@ or full changelog is appended. If nothing qualifies, the notes say
 The agent has read-only repository access. A separate safe-output job validates
 the requested tags and bullet shape and creates the draft only after the agent
 and threat detection succeed. It never edits an existing release: maintainer
-edits and publication cannot race with an automated body update. If another
-release is created concurrently, a creation conflict fails explicitly and a
-retry preserves the existing release.
+edits and publication cannot race with an automated body update.
 AI summaries still need maintainer review for accuracy before publication.
 
 The workflow only prepares release metadata. It does **not** merge PRs, run the
@@ -50,6 +48,10 @@ separate work.
 
 ## Setup and recovery
 
+- Automation owns draft creation. Wait for the workflow to finish, then review,
+  edit, and publish its draft. Do not manually create another release for the
+  same tag while it runs: GitHub permits duplicate drafts, and competing manual
+  creation is outside this workflow's coordination and may require manual cleanup.
 - Allow the workflow's repository-scoped `GITHUB_TOKEN` to create tags and GitHub
   releases (`contents: write`). Existing tag rules must permit creation by the
   automation identity; do not allow existing release tags to be moved.
