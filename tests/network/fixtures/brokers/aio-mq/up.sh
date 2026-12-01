@@ -29,7 +29,7 @@ MQ_CHART="${MQ_CHART:-oci://mcr.microsoft.com/azureiotoperations/helm/aio-broker
 # Bump by hand: Dependabot covers the other brokers' compose images, but not a chart
 # version in a shell variable pulled from an OCI registry.
 # ../aio-mq-1.6.1 reuses this script with its own pinned chart version.
-MQ_CHART_VERSION="${MQ_CHART_VERSION:-1.6.2}"
+MQ_CHART_VERSION="${MQ_CHART_VERSION:-1.7.1}"
 PORT="${MQTT_PORT:-1883}"
 TLS_PORT="${MQTT_TLS_PORT:-8883}"
 WS_PORT="${MQTT_WS_PORT:-8083}"
@@ -80,7 +80,12 @@ kubectl create secret tls network-server-wss-tls \
     --key=../certs/server.key
 
 log "Applying the broker definition..."
-kubectl apply -f broker.yaml
+if [[ "$MQ_CHART_VERSION" == 1.7.1 ]]; then
+    log "Disabling the AIO 1.7.1 self-check for this test fixture."
+    kubectl apply -k .
+else
+    kubectl apply -f broker.yaml
+fi
 
 log "Waiting for the broker to reach Running..."
 for _ in $(seq 1 30); do
@@ -92,6 +97,7 @@ for _ in $(seq 1 30); do
 done
 if [[ "${status:-}" != *Running* ]]; then
     echo "error: broker did not reach Running (last status: ${status:-<none>})" >&2
+    kubectl get broker broker -o yaml
     kubectl get pods
     exit 1
 fi

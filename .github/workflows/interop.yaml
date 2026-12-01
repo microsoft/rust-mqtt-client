@@ -2,9 +2,9 @@
 #
 # Guiding principles (kept consistent with `source.yaml`, `nightly.yaml`, `fuzz.yaml`):
 #
-#   1. Gate vs. scheduled. The PR coordinator selects Mosquitto for source changes
-#      and all brokers for interop-input changes. Scheduled and manual runs can
-#      exercise the full matrix. A red scheduled run here often means the outside
+#   1. Gate vs. scheduled. The PR coordinator selects all brokers for relevant source,
+#      test, and interop-input changes. Scheduled and manual runs also exercise the
+#      full matrix. A red scheduled run often means the outside
 #      world moved, so -- like `nightly.yaml` -- a `notify` job files the failure
 #      since no author is watching. PRs changing this workflow or its inputs also
 #      run the matrix to validate those updates.
@@ -25,23 +25,11 @@ name: 'Interop'
 
 on:
   workflow_call:
-    inputs:
-      brokers:
-        description: Broker selection (mosquitto or all)
-        required: true
-        type: string
   schedule:
     # 13:00 UTC (06:00 PT) daily -- staggered an hour after `fuzz.yaml` so the
     # scheduled workloads don't pile onto the same runner minute.
     - cron: '0 13 * * *'
   workflow_dispatch:
-    inputs:
-      brokers:
-        description: Brokers to test
-        required: true
-        default: all
-        type: choice
-        options: [mosquitto, all]
 
 # One run per PR or branch at a time.
 concurrency:
@@ -55,59 +43,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  selection:
-    name: Select brokers
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-    steps:
-    - name: Build broker matrix
-      id: select
-      env:
-        EVENT_NAME: ${{ github.event_name }}
-        BROKERS: ${{ inputs.brokers }}
-      run: |
-        python3 - <<'PY'
-        import json
-        import os
-        from pathlib import Path
-        import sys
-
-        brokers = "all" if os.environ["EVENT_NAME"] == "schedule" else os.environ["BROKERS"]
-        if brokers not in {"mosquitto", "all"}:
-            print(f"::error::Unsupported broker selection: {brokers!r}.")
-            sys.exit(1)
-        entries = [
-            {"broker": "mosquitto"},
-            {"broker": "emqx"},
-            {"broker": "hivemq-ce"},
-            {"broker": "aio-mq", "kubernetes": True},
-            # TEMPORARY (remove by 2027-03 with the feature): AIO MQ before 1.6.2 omits the
-            # Authentication Method, which only `__allow_omitted_auth_method` accepts.
-            {"broker": "aio-mq-1.6.1", "kubernetes": True, "features": "__allow_omitted_auth_method"},
-        ]
-        if brokers == "mosquitto":
-            entries = [entry for entry in entries if entry["broker"] == "mosquitto"]
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-            output.write("matrix=" + json.dumps({"include": entries}, separators=(",", ":")) + "\n")
-        print("Selected brokers: " + ", ".join(entry["broker"] for entry in entries))
-        PY
-
   network:
     name: Test (${{ matrix.broker }})
-    needs: selection
     runs-on: 'ubuntu-24.04'
     # Generous because the AIO MQ leg stands up a k3d cluster and Helm-installs an
     # operator before a single test runs; Mosquitto starts in seconds.
     timeout-minutes: ${{ matrix.broker == 'mosquitto' && 15 || 25 }}
-    # Scheduled/manual AIO MQ failures are allowed. PR setup failures are not;
-    # only its protocol test failures are optional on PRs.
-    continue-on-error: ${{ github.event_name != 'pull_request' && startsWith(matrix.broker, 'aio-mq') }}
 
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.selection.outputs.matrix) }}
+      matrix:
+        include:
+          - broker: mosquitto
+          - broker: emqx
+          - broker: hivemq-ce
+          - broker: aio-mq
+            kubernetes: true
+          # TEMPORARY (remove by 2027-03 with the feature): AIO MQ before 1.6.2 omits the
+          # Authentication Method, which only `__allow_omitted_auth_method` accepts.
+          - broker: aio-mq-1.6.1
+            kubernetes: true
+            features: __allow_omitted_auth_method
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -122,13 +78,13 @@ jobs:
       if: matrix.kubernetes
       uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
-        version: 'v3.16.3'
+        version: 'v4.3.2'
 
     - name: Install k3d
       if: matrix.kubernetes
       run: |
         curl -fsSL -o /usr/local/bin/k3d \
-          https://github.com/k3d-io/k3d/releases/download/v5.7.5/k3d-linux-amd64
+          https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
         chmod +x /usr/local/bin/k3d
         k3d version
 
@@ -154,8 +110,6 @@ jobs:
       run: tests/network/fixtures/up.sh ${{ matrix.broker }}
 
     - name: Test
-      # Keep known AIO MQ test differences optional, but validate its PR setup.
-      continue-on-error: ${{ github.event_name == 'pull_request' && startsWith(matrix.broker, 'aio-mq') }}
       env:
         MQTT_SERVER: ${{ matrix.broker }}
       run: cargo test --features "__network,websockets ${{ matrix.features }}" --test network
@@ -167,7 +121,6 @@ jobs:
   # Coverage stays on the pinned toolchain and includes the live network suite.
   coverage:
     name: Coverage (pinned toolchain)
-    needs: selection
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 20
 
@@ -195,9 +148,9 @@ jobs:
         shared-key: coverage
 
     - name: Install cargo tooling
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
-        tool: cargo-llvm-cov
+        tool: cargo-llvm-cov@0.9.2
 
     - name: Coverage
       # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
@@ -212,11 +165,10 @@ jobs:
         retention-days: 10
 
   # Scheduled and manual runs have no PR to turn red and no author watching, so surface
-  # failures by opening (or updating) a tracking issue. The AIO MQ legs are
-  # neutralized by continue-on-error above and won't reach here.
+  # failures by opening (or updating) a tracking issue.
   notify:
     name: Report failure
-    needs: [selection, network, coverage]
+    needs: [network, coverage]
     if: failure() && github.event_name != 'pull_request'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5

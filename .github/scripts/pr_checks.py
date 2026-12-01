@@ -25,7 +25,7 @@ SOURCE_INPUTS = {
 
 def select_checks(paths):
     source = False
-    interop = "none"
+    interop = False
     for path in paths:
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
         if (
@@ -37,14 +37,10 @@ def select_checks(paths):
         if (
             path in ROUTING_INPUTS
             or build_input
-            or path == ".github/workflows/interop.yaml"
-            or path.startswith("tests/network/")
+            or path in {"Makefile", ".github/workflows/interop.yaml"}
+            or path.startswith(("src/", "tests/"))
         ):
-            interop = "all"
-        elif interop == "none" and (
-            path == "Makefile" or path.startswith(("src/", "tests/"))
-        ):
-            interop = "mosquitto"
+            interop = True
     return source, interop
 
 
@@ -63,7 +59,7 @@ def select_revisions(event, base, head):
             check=True, capture_output=True, text=True,
         )
         print("Initial branch push; selecting all source and interop checks.")
-        return True, "all"
+        return True, True
     separator = "..." if event == "pull_request" else ".."
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}", "--"],
@@ -80,9 +76,9 @@ def verify_checks(selection_result, source, interop, source_result, interop_resu
         raise ValueError(
             f"Source validation did not match its selection: selected={source}, result={source_result}"
         )
-    expected_interop = {"none": "skipped", "mosquitto": "success", "all": "success"}.get(interop)
+    expected_interop = {"true": "success", "false": "skipped"}.get(interop)
     if expected_interop is None or interop_result != expected_interop:
-        raise ValueError(f"Interop did not match its selection: brokers={interop}, result={interop_result}")
+        raise ValueError(f"Interop did not match its selection: selected={interop}, result={interop_result}")
 
 
 def main():
@@ -104,14 +100,14 @@ def main():
         if args.operation == "select":
             source, interop = select_revisions(args.event, args.base, args.head)
             with args.output.open("a") as output:
-                output.write(f"source={str(source).lower()}\ninterop={interop}\n")
-            print(f"Selected source={str(source).lower()}, interop={interop}.")
+                output.write(f"source={str(source).lower()}\ninterop={str(interop).lower()}\n")
+            print(f"Selected source={str(source).lower()}, interop={str(interop).lower()}.")
         else:
             verify_checks(
                 args.selection_result, args.source, args.interop,
                 args.source_result, args.interop_result,
             )
-            if args.source == "false" and args.interop == "none":
+            if args.source == "false" and args.interop == "false":
                 print("No source or interop inputs changed; no build or broker was required.")
             else:
                 print("All selected source and interop checks passed.")
