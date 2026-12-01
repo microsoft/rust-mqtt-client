@@ -55,14 +55,12 @@ jobs:
   interop:
     name: Interop
     needs: changes
-    if: needs.changes.outputs.interop == 'all'
+    if: needs.changes.outputs.interop == 'true'
     # The callee's scheduled/manual notifier needs this allowance; its test jobs remain read-only.
     permissions:
       contents: read
       issues: write
     uses: ./.github/workflows/interop.yaml
-    with:
-      brokers: ${{ needs.changes.outputs.interop }}
 
   required:
     name: Required PR checks
@@ -85,13 +83,13 @@ jobs:
       env:
         SELECTION_RESULT: ${{ needs.changes.result }}
         SOURCE_REQUIRED: ${{ needs.changes.outputs.source }}
-        INTEROP_BROKERS: ${{ needs.changes.outputs.interop }}
+        INTEROP_REQUIRED: ${{ needs.changes.outputs.interop }}
         SOURCE_RESULT: ${{ needs.source.result }}
         INTEROP_RESULT: ${{ needs.interop.result }}
       run: |
         python3 .github/scripts/pr_checks.py verify \
           --selection-result "$SELECTION_RESULT" \
           --source "$SOURCE_REQUIRED" \
-          --interop "$INTEROP_BROKERS" \
+          --interop "$INTEROP_REQUIRED" \
           --source-result "$SOURCE_RESULT" \
           --interop-result "$INTEROP_RESULT"
