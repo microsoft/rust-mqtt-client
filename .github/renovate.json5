@@ -1,0 +1,60 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  // Supplement Dependabot; action references, Compose images, and Maven stay with it.
+  "enabledManagers": ["github-actions", "custom.regex"],
+  "includePaths": [
+    ".github/workflows/interop.yaml",
+    ".github/workflows/advisories.yaml",
+    "tests/network/fixtures/brokers/aio-mq/up.sh"
+  ],
+  "schedule": ["before 6am on monday"],
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": "Disable everything except the explicitly owned gaps below.",
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "description": "Update Helm itself, not the setup action that installs it.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["helm/helm"],
+      "enabled": true
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "enabled": true
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The k3d binary is downloaded directly from a versioned release URL.",
+      "managerFilePatterns": ["/^\\.github/workflows/interop\\.yaml$/"],
+      "matchStrings": [
+        "https://github\\.com/(?<depName>k3d-io/k3d)/releases/download/(?<currentValue>v[0-9][^/\\s]*)/k3d-linux-amd64"
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Track current AIO chart releases; the legacy fixture is deliberately excluded.",
+      "managerFilePatterns": ["/^tests/network/fixtures/brokers/aio-mq/up\\.sh$/"],
+      "matchStrings": [
+        "MQ_CHART_VERSION=\"\\$\\{MQ_CHART_VERSION:-(?<currentValue>[0-9][^}\\s]*)\\}\""
+      ],
+      "depNameTemplate": "mcr.microsoft.com/azureiotoperations/helm/aio-broker",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Scanner updates must pass the advisory reporter's compatibility checks.",
+      "managerFilePatterns": ["/^\\.github/workflows/advisories\\.yaml$/"],
+      "matchStrings": ["tool: (?<depName>cargo-deny)@(?<currentValue>[0-9][^\\s\"']*)"],
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "semver"
+    }
+  ]
+}
