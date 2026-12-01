@@ -17,7 +17,7 @@ services:
       - custom-counter-extension:/opt/hivemq/extensions/custom-counter-extension:ro
 
   extension-builder:
-    image: maven:3.9-eclipse-temurin-26
+    image: maven:3.10.2-eclipse-temurin-27
     profiles: ["build"]
     entrypoint: ["sh", "-euc"]
     command:

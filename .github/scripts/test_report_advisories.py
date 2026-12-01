@@ -186,6 +186,35 @@ class ReportAdvisoriesTests(unittest.TestCase):
         self.write_scan("minimal")
         validate_ignored_advisories(self.reports)
 
+    def test_accepts_empty_audit_streams_only_after_complete_unmatched_scans(self):
+        for resolution in ("latest", "minimal"):
+            directory = self.write_scan(resolution)
+            (directory / "advisories.jsonl").write_text("")
+        validate_ignored_advisories(self.reports)
+        self.assertEqual(collect_scans(self.reports, "success"), ({}, []))
+        path = self.reports / "dependency-advisories-minimal" / "diagnostics.jsonl"
+        path.write_text("")
+        with self.assertRaisesRegex(ValueError, "scanner completion summary"):
+            validate_ignored_advisories(self.reports)
+
+    def test_empty_audit_stream_does_not_hide_matched_or_ignored_advisories(self):
+        for resolution, fields in (
+            ("latest", {"unhandled": (FIRST,)}),
+            ("minimal", {"ignored": (FIRST,)}),
+        ):
+            with self.subTest(fields=fields):
+                directory = self.write_scan(resolution, **fields)
+                (directory / "advisories.jsonl").write_text("")
+                with self.assertRaisesRegex(ValueError, "Missing complete advisory data"):
+                    report.read_scan(directory)
+
+    def test_empty_audit_stream_preserves_unused_ignore_validation(self):
+        for resolution in ("latest", "minimal"):
+            directory = self.write_scan(resolution, unused=(FIRST,))
+            (directory / "advisories.jsonl").write_text("")
+        with self.assertRaisesRegex(ValueError, f"Remove unused deny.toml advisory ignores.*{FIRST}"):
+            validate_ignored_advisories(self.reports)
+
     def test_configuration_warnings_do_not_affect_advisory_count(self):
         self.write_scan("latest")
         directory = self.write_scan("minimal")

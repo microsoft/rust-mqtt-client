@@ -29,7 +29,7 @@ MQ_CHART="${MQ_CHART:-oci://mcr.microsoft.com/azureiotoperations/helm/aio-broker
 # Bump by hand: Dependabot covers the other brokers' compose images, but not a chart
 # version in a shell variable pulled from an OCI registry.
 # ../aio-mq-1.6.1 reuses this script with its own pinned chart version.
-MQ_CHART_VERSION="${MQ_CHART_VERSION:-1.6.2}"
+MQ_CHART_VERSION="${MQ_CHART_VERSION:-1.7.1}"
 PORT="${MQTT_PORT:-1883}"
 TLS_PORT="${MQTT_TLS_PORT:-8883}"
 WS_PORT="${MQTT_WS_PORT:-8083}"
