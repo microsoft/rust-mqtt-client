@@ -305,7 +305,7 @@ class ReleasePreparationTests(unittest.TestCase):
             "design_changes": [],
         }])
         mutations = len(self.mutations)
-        prepare_release.finalize_notes(REPOSITORY, self.base, bump, output, staged=True)
+        prepare_release.finalize_notes(REPOSITORY, self.base, bump, output, dry_run=True)
         self.assertEqual(len(self.mutations), mutations)
         self.assertEqual(self.releases, [])
         self.releases.append({"tag_name": "v0.1.2", "body": "Maintainer-authored notes."})
@@ -315,6 +315,96 @@ class ReleasePreparationTests(unittest.TestCase):
                 prepare_release.finalize_notes(REPOSITORY, self.base, bump, output)
                 self.assertEqual(len(self.mutations), mutations)
                 self.assertEqual(self.releases[0]["body"], "Maintainer-authored notes.")
+
+    def test_dry_run_plans_missing_tags_and_validates_notes_without_writes(self):
+        bump = self.commit_version("0.1.2")
+        planned = prepare_release.release_push(REPOSITORY, self.base, bump, dry_run=True)
+        self.assertEqual(planned, [("v0.1.2", bump)])
+        self.assertEqual(prepare_release.prepare_notes(REPOSITORY, planned, dry_run=True), [{
+            "tag": "v0.1.2", "source_revision": bump,
+            "previous_tag": None, "previous_revision": None,
+        }])
+        notes = self.notes_output([{
+            "tag": "v0.1.2", "features": [], "fixes": ["Connections no longer stall."],
+            "design_changes": [],
+        }])
+        prepare_release.finalize_notes(REPOSITORY, self.base, bump, notes, dry_run=True)
+        self.assertEqual(self.refs, {})
+        self.assertEqual(self.releases, [])
+        self.assertEqual(self.mutations, [])
+
+    def test_dry_run_rechecks_existing_release_and_rejects_conflicting_tag(self):
+        bump = self.commit_version("0.1.2")
+        self.refs["v0.1.2"] = bump
+        existing = {
+            "id": 1, "tag_name": "v0.1.2", "draft": False,
+            "published_at": "2026-11-01T10:00:00Z", "body": "Maintainer-authored notes.",
+        }
+        self.releases.append(existing.copy())
+        self.assertTrue(prepare_release.prepare_notes(
+            REPOSITORY, [("v0.1.2", bump)], dry_run=True,
+        ))
+        with self.assertRaisesRegex(ValueError, "omitted release notes"):
+            prepare_release.finalize_notes(
+                REPOSITORY, self.base, bump, self.notes_output([]), dry_run=True,
+            )
+        self.refs["v0.1.2"] = self.base
+        with self.assertRaisesRegex(ValueError, "different commit"):
+            prepare_release.release_push(REPOSITORY, self.base, bump, dry_run=True)
+        self.assertEqual(self.releases, [existing])
+        self.assertEqual(self.mutations, [])
+
+    def test_workflow_only_pr_uses_historical_sample_and_cannot_disable_dry_run(self):
+        bump = self.commit_version("0.1.2")
+        Path("workflow.yaml").write_text("name: Updated workflow\n")
+        head = self.commit("Workflow-only change")
+        output = Path("job-output")
+        arguments = [
+            "--repository", REPOSITORY, "--before", bump, "--after", head,
+            "--dry-run", "false",
+        ]
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), patch(
+            "sys.argv", ["prepare_release.py", "prepare", *arguments, "--output", str(output)],
+        ):
+            self.assertEqual(prepare_release.main(), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual(values["dry_run"], "true")
+        self.assertEqual((values["before"], values["after"]), (self.base, bump))
+        self.assertEqual(json.loads(values["queue"])[0]["source_revision"], bump)
+        notes = Path("notes.json")
+        notes.write_text(json.dumps(self.notes_output([{
+            "tag": "v0.1.2", "features": [], "fixes": [], "design_changes": [],
+        }])))
+        with patch.dict(os.environ, {
+            "GITHUB_EVENT_NAME": "pull_request", "GH_AW_DETECTION_CONCLUSION": "success",
+            "GH_AW_AGENT_OUTPUT": str(notes),
+        }), patch("sys.argv", [
+            "prepare_release.py", "finalize", "--repository", REPOSITORY,
+            "--before", values["before"], "--after", values["after"], "--dry-run", "false",
+        ]):
+            self.assertEqual(prepare_release.main(), 0)
+        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.refs, {})
+        self.assertEqual(self.releases, [])
+
+    def test_validation_requires_an_available_version_bump_sample(self):
+        with self.assertRaisesRegex(ValueError, "requires a version-bump sample"):
+            prepare_release.validation_revisions(self.base, self.base)
+        self.assertEqual(self.mutations, [])
+
+    def test_production_plan_does_not_create_tags_before_the_write_job(self):
+        bump = self.commit_version("0.1.2")
+        output = Path("job-output")
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push"}), patch("sys.argv", [
+            "prepare_release.py", "plan", "--repository", REPOSITORY,
+            "--before", self.base, "--after", bump, "--output", str(output),
+        ]):
+            self.assertEqual(prepare_release.main(), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual(values["dry_run"], "false")
+        self.assertEqual(values["has_notes"], "true")
+        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.refs, {})
 
     def test_concurrent_release_creation_and_publication_cannot_be_overwritten(self):
         bump = self.commit_version("0.1.2")
@@ -396,7 +486,9 @@ class ReleasePreparationTests(unittest.TestCase):
         ]
         output = Path("job-output")
         summary = Path("step-summary")
-        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), patch(
+        with patch.dict(os.environ, {
+            "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_EVENT_NAME": "push",
+        }), patch(
             "sys.argv", ["prepare_release.py", "prepare", *arguments, "--output", str(output)],
         ):
             self.assertEqual(prepare_release.main(), 0)
@@ -426,7 +518,8 @@ class ReleasePreparationTests(unittest.TestCase):
             "design_changes": [],
         }])))
         with patch.dict(os.environ, {
-            "GH_AW_DETECTION_CONCLUSION": "success", "GH_AW_AGENT_OUTPUT": str(notes),
+            "GITHUB_EVENT_NAME": "push", "GH_AW_DETECTION_CONCLUSION": "success",
+            "GH_AW_AGENT_OUTPUT": str(notes),
         }), patch("sys.argv", ["prepare_release.py", "finalize", *arguments]):
             self.assertEqual(prepare_release.main(), 0)
         self.assertEqual(self.releases[0]["body"], "## Fixes\n\n- Connections no longer stall.")

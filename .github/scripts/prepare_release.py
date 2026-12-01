@@ -102,12 +102,15 @@ def tag_commit(repository, tag):
     return target["sha"]
 
 
-def ensure_tag(repository, version, commit):
+def ensure_tag(repository, version, commit, dry_run=False):
     tag = f"v{version}"
     existing = tag_commit(repository, tag)
     if existing is not None and existing != commit:
         raise ValueError(f"Tag {tag} points to a different commit; it will not be moved")
     if existing is None:
+        if dry_run:
+            print(f"Dry run: would create tag {tag} at {commit}.")
+            return tag
         api(repository, "git/refs", ref=f"refs/tags/{tag}", sha=commit)
     if tag_commit(repository, tag) != commit:
         raise ValueError(f"Tag {tag} does not point to version-bump commit {commit}")
@@ -144,20 +147,34 @@ def version_bumps(before, after):
     return bumps
 
 
-def release_push(repository, before, after):
+def validation_revisions(before, after):
+    if version_bumps(before, after):
+        return before, after
+    for commit in git("log", "--first-parent", "--format=%H", after, "--", "Cargo.toml").splitlines():
+        parents = git("rev-list", "--parents", "-n", "1", commit).split()
+        if len(parents) > 1 and version_bumps(parents[1], commit):
+            print(
+                f"Dry run: this change has no version bump; validating the historical "
+                f"version-bump sample {commit} without changing its tag or release."
+            )
+            return parents[1], commit
+    raise ValueError("Dry-run validation requires a version-bump sample in repository history")
+
+
+def release_push(repository, before, after, dry_run=False):
     return [
-        (ensure_tag(repository, version, commit), commit)
+        (ensure_tag(repository, version, commit, dry_run=dry_run), commit)
         for version, commit in version_bumps(before, after)
     ]
 
 
-def prepare_notes(repository, releases):
+def prepare_notes(repository, releases, dry_run=False):
     if not releases:
         return []
     existing = repository_releases(repository)
     queue = []
     for tag, commit in releases:
-        if find_release(existing, tag) is not None:
+        if find_release(existing, tag) is not None and not dry_run:
             print(f"Preserving existing notes and visibility for {tag}.")
             continue
         published = [
@@ -197,7 +214,7 @@ def render_notes(notes):
     return "\n\n".join(sections) if sections else "No user-facing changes."
 
 
-def finalize_notes(repository, before, after, output, staged=False):
+def finalize_notes(repository, before, after, output, dry_run=False):
     expected = {f"v{version}": commit for version, commit in version_bumps(before, after)}
     items = [
         item for item in output["items"] if item["type"] == "write_release_notes"
@@ -217,17 +234,18 @@ def finalize_notes(repository, before, after, output, staged=False):
         bodies[tag] = render_notes({key: note[key] for key, _ in NOTE_SECTIONS})
     releases = repository_releases(repository)
     for tag in expected:
-        if find_release(releases, tag) is None and tag not in bodies:
+        if (dry_run or find_release(releases, tag) is None) and tag not in bodies:
             raise ValueError(f"The agent omitted release notes for {tag}")
     for tag, body in bodies.items():
         commit = expected[tag]
-        if tag_commit(repository, tag) != commit:
+        existing_tag = tag_commit(repository, tag)
+        if existing_tag != commit and not (dry_run and existing_tag is None):
             raise ValueError(f"Tag {tag} no longer points to version-bump commit {commit}")
+        if dry_run:
+            print(f"Dry-run notes for {tag}:\n{body}")
+            continue
         if find_release(repository_releases(repository), tag) is not None:
             print(f"Preserving {tag}: a GitHub release already exists.")
-            continue
-        if staged:
-            print(f"Staged notes for {tag}:\n{body}")
             continue
         created = api(
             repository, "releases", tag_name=tag, target_commitish=commit, name=tag, draft=True,
@@ -244,28 +262,41 @@ def finalize_notes(repository, before, after, output, staged=False):
 
 def main():
     parser = argparse.ArgumentParser(description="Create tags and draft notes for version bumps.")
-    parser.add_argument("operation", choices=["prepare", "finalize"])
+    parser.add_argument("operation", choices=["plan", "prepare", "finalize"])
     parser.add_argument("--repository", required=True)
     parser.add_argument("--before", required=True)
     parser.add_argument("--after", required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--dry-run", choices=["true", "false"], default="false")
     args = parser.parse_args()
     try:
+        dry_run = (
+            args.dry_run == "true"
+            or os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            or os.environ.get("GH_AW_SAFE_OUTPUTS_STAGED") == "true"
+        )
         if args.operation == "finalize":
             if os.environ.get("GH_AW_DETECTION_CONCLUSION") != "success":
                 raise ValueError("A successful threat-detection verdict is required before reading notes")
             finalize_notes(
                 args.repository, args.before, args.after,
                 json.loads(Path(os.environ["GH_AW_AGENT_OUTPUT"]).read_text()),
-                staged=os.environ.get("GH_AW_SAFE_OUTPUTS_STAGED") == "true",
+                dry_run=dry_run,
             )
             return 0
-        releases = release_push(args.repository, args.before, args.after)
-        queue = prepare_notes(args.repository, releases)
+        before, after = (
+            validation_revisions(args.before, args.after)
+            if dry_run else (args.before, args.after)
+        )
+        releases = release_push(
+            args.repository, before, after, dry_run=dry_run or args.operation == "plan",
+        )
+        queue = prepare_notes(args.repository, releases, dry_run=dry_run)
         if args.output:
             with args.output.open("a") as output:
                 output.write(f"has_notes={str(bool(queue)).lower()}\n")
                 output.write("queue=" + json.dumps(queue, separators=(",", ":")) + "\n")
+                output.write(f"before={before}\nafter={after}\ndry_run={str(dry_run).lower()}\n")
         if os.environ.get("GITHUB_STEP_SUMMARY") and releases:
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
                 summary.write("## Release preparation\n\n")
@@ -274,7 +305,10 @@ def main():
                         f"- [{tag}](https://github.com/{args.repository}/releases/tag/{tag})"
                         f" at `{commit}`\n"
                     )
-                summary.write("\nCrate publication and GitHub release publication remain manual.\n")
+                if dry_run:
+                    summary.write("\nDry run: no tags or GitHub releases were changed.\n")
+                else:
+                    summary.write("\nCrate publication and GitHub release publication remain manual.\n")
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         print(f"Release preparation failed: {error}", file=sys.stderr)
         return 1

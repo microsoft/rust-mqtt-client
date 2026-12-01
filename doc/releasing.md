@@ -42,6 +42,26 @@ AI summaries still need maintainer review for accuracy before publication.
 When no release notes are queued, AI activation and generation are skipped;
 preparation and the final status check still run.
 
+## PR self-validation
+
+PRs changing release preparation or its inputs run a **dry run**. Planning and
+preview validation have read-only repository permissions. The production tag
+and draft-release jobs run only for publishing-mode pushes, never for PRs.
+Both the workflow and the Python entry point enforce dry-run mode on PRs.
+
+Dry runs validate the PR's version bump when one exists. A workflow-only change
+instead uses the most recent real version-bump commit in the checked-out
+first-parent history as an explicit test sample. Existing releases can be
+redrafted as previews, but their tags, notes, and visibility are never changed.
+If no real sample is available, validation fails rather than silently skipping
+the agent. The selected revisions are passed to final validation unchanged.
+
+The agent still generates real notes and threat detection must succeed. The
+preview job validates the same note format and tag targets as production and
+saves its result in the `release-preparation-preview` artifact. The final check
+requires this preview to succeed and both production write jobs to be skipped.
+Authenticated AI validation requires a same-repository PR.
+
 Release preparation responds to reviewed version bumps; it does not change the
 crate version itself. It is separate from **crate publication**, performed by
 the Azure Pipelines ESRP pipeline.
