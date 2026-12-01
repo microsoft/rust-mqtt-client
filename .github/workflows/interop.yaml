@@ -101,9 +101,6 @@ jobs:
     # Generous because the AIO MQ leg stands up a k3d cluster and Helm-installs an
     # operator before a single test runs; Mosquitto starts in seconds.
     timeout-minutes: ${{ matrix.broker == 'mosquitto' && 15 || 25 }}
-    # Scheduled/manual AIO MQ failures are allowed. PR setup failures are not;
-    # only its protocol test failures are optional on PRs.
-    continue-on-error: ${{ github.event_name != 'pull_request' && startsWith(matrix.broker, 'aio-mq') }}
 
     strategy:
       fail-fast: false
@@ -149,8 +146,6 @@ jobs:
       run: tests/network/fixtures/up.sh ${{ matrix.broker }}
 
     - name: Test
-      # Keep known AIO MQ test differences optional, but validate its PR setup.
-      continue-on-error: ${{ github.event_name == 'pull_request' && startsWith(matrix.broker, 'aio-mq') }}
       env:
         MQTT_SERVER: ${{ matrix.broker }}
       run: cargo test --features "__network,websockets ${{ matrix.features }}" --test network
@@ -202,8 +197,7 @@ jobs:
         retention-days: 10
 
   # Scheduled and manual runs have no PR to turn red and no author watching, so surface
-  # failures by opening (or updating) a tracking issue. The AIO MQ legs are
-  # neutralized by continue-on-error above and won't reach here.
+  # failures by opening (or updating) a tracking issue.
   notify:
     name: Report failure
     needs: [selection, network, coverage]
