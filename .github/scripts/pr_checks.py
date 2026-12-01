@@ -28,6 +28,9 @@ def select_checks(paths):
     interop = False
     for path in paths:
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
+        # Interop-only Rust edits select full Source validation for formatting/Clippy,
+        # which also reruns the library matrix and fuzz compile guard. Revisit this
+        # broad selection if more granular checks become worthwhile.
         if (
             path in ROUTING_INPUTS | SOURCE_INPUTS
             or build_input
