@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provision the Azure IoT Operations MQ broker for the live network suite.
+# Provision the Azure IoT Operations MQ broker for the live interop suite.
 #
 # Unlike Mosquitto, MQ is a Kubernetes workload: it ships as a Helm chart whose operator
 # reconciles Broker/BrokerListener CRs, so this stands up a throwaway k3d cluster rather

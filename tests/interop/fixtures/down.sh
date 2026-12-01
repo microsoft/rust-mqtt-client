@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stops shared network fixtures and the selected MQTT server.
+# Stops shared interop fixtures and the selected MQTT server.
 set -uo pipefail
 
 cd "$(dirname "$0")"

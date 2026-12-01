@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generic readiness helpers shared by network fixtures. Sourced, not executed.
+# Generic readiness helpers shared by interop fixtures. Sourced, not executed.
 
 # Blocks until something accepts TCP on the given port.
 wait_for_port() {

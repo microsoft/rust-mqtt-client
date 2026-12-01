@@ -15,7 +15,7 @@ test:
 	cargo test --lib --features __allow_omitted_auth_method
 # `--tests` rather than `--test '*'`: the glob counts as explicit target selection,
 # so Cargo hard-errors on a target whose `required-features` are unmet (the live
-# network suites). Bulk selection skips those instead.
+# interop suites). Bulk selection skips those instead.
 	set -eu; \
 	for feature_set in '__integration' 'websockets,__integration'; do \
 		cargo test --features "$$feature_set" --tests; \
@@ -28,17 +28,17 @@ test:
 # plugs in the same way.
 # Deliberately not part of `test`: these need a server running.
 BROKER ?= mosquitto
-# Extra cargo features for the network suite, e.g. __allow_omitted_auth_method for aio-mq-1.6.1.
+# Extra cargo features for the interop suite, e.g. __allow_omitted_auth_method for aio-mq-1.6.1.
 FEATURES ?=
 
-.PHONY: network-test
-network-test:
-	tests/network/fixtures/up.sh $(BROKER)
+.PHONY: interop-test
+interop-test:
+	tests/interop/fixtures/up.sh $(BROKER)
 # Teardown shares one shell with the test run so it happens even on failure.
 	set -u; \
-	MQTT_SERVER=$(BROKER) cargo test --features "__network,websockets $(FEATURES)" --test network; \
+	MQTT_SERVER=$(BROKER) cargo test --features "__interop,websockets $(FEATURES)" --test interop; \
 	status=$$?; \
-	tests/network/fixtures/down.sh $(BROKER); \
+	tests/interop/fixtures/down.sh $(BROKER); \
 	exit $$status
 
 
@@ -50,17 +50,17 @@ coverage:
 	cargo llvm-cov report --summary-only
 
 
-.PHONY: network-coverage
-network-coverage:
+.PHONY: interop-coverage
+interop-coverage:
 	cargo llvm-cov clean --workspace
-	tests/network/fixtures/up.sh $(BROKER)
+	tests/interop/fixtures/up.sh $(BROKER)
 	# Run every test with one feature set so LLVM coverage maps stay compatible.
 	set -u; \
 	MQTT_SERVER=$(BROKER) cargo llvm-cov --no-report \
-		--features websockets,__integration,__network \
+		--features websockets,__integration,__interop \
 		--tests; \
 	test_status=$$?; \
-	tests/network/fixtures/down.sh $(BROKER); \
+	tests/interop/fixtures/down.sh $(BROKER); \
 	down_status=$$?; \
 	if test "$$test_status" -ne 0; then exit "$$test_status"; fi; \
 	exit "$$down_status"
@@ -80,10 +80,10 @@ test-infra:
 .PHONY: check-source
 check-source:
 	cargo fmt --verbose --all --check
-# `__network` is enabled here (and nowhere in `test`) so the live network suites
+# `__interop` is enabled here (and nowhere in `test`) so the live interop suites
 # are compiled and linted on every check, without ever being run.
 	set -eu; \
-	for feature_set in '__integration,__network' 'websockets,__integration,__network'; do \
+	for feature_set in '__integration,__interop' 'websockets,__integration,__interop'; do \
 		cargo clippy \
 			--features "$$feature_set" \
 			--tests \

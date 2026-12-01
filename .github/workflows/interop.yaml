@@ -43,7 +43,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  network:
+  interop:
     name: Test (${{ matrix.broker }})
     runs-on: 'ubuntu-24.04'
     # Generous because the AIO MQ leg stands up a k3d cluster and Helm-installs an
@@ -101,24 +101,24 @@ jobs:
     - name: Cache cargo build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        shared-key: network
+        shared-key: interop
 
     # The fixture lifecycle is split into explicit steps rather than using
-    # `make network-test`: teardown then gets its own `if: always()` step, so it
+    # `make interop-test`: teardown then gets its own `if: always()` step, so it
     # still runs if the job is cancelled, and each phase fails distinctly.
     - name: Start fixtures
-      run: tests/network/fixtures/up.sh ${{ matrix.broker }}
+      run: tests/interop/fixtures/up.sh ${{ matrix.broker }}
 
     - name: Test
       env:
         MQTT_SERVER: ${{ matrix.broker }}
-      run: cargo test --features "__network,websockets ${{ matrix.features }}" --test network
+      run: cargo test --features "__interop,websockets ${{ matrix.features }}" --test interop
 
     - name: Stop fixtures
       if: always()
-      run: tests/network/fixtures/down.sh ${{ matrix.broker }}
+      run: tests/interop/fixtures/down.sh ${{ matrix.broker }}
 
-  # Coverage stays on the pinned toolchain and includes the live network suite.
+  # Coverage stays on the pinned toolchain and includes the live interop suite.
   coverage:
     name: Coverage (pinned toolchain)
     runs-on: 'ubuntu-24.04'
@@ -153,8 +153,8 @@ jobs:
         tool: cargo-llvm-cov@0.9.2
 
     - name: Coverage
-      # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
-      run: make network-coverage BROKER=mosquitto
+      # Interop tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
+      run: make interop-coverage BROKER=mosquitto
 
     - name: Upload coverage report
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -168,7 +168,7 @@ jobs:
   # failures by opening (or updating) a tracking issue.
   notify:
     name: Report failure
-    needs: [network, coverage]
+    needs: [interop, coverage]
     if: failure() && github.event_name != 'pull_request'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -183,8 +183,8 @@ jobs:
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
-        title="Network workflow failed"
-        body="The scheduled network workflow failed. Run: ${RUN_URL}"
+        title="Interop workflow failed"
+        body="The scheduled interop workflow failed. Run: ${RUN_URL}"
         number="$(
           gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
             --json number,title \

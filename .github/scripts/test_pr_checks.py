@@ -22,8 +22,8 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_interop_inputs_select_all_brokers(self):
         for path, source in (
-            ("tests/network/common/mod.rs", True),
-            ("tests/network/fixtures/brokers/emqx/compose.yaml", False),
+            ("tests/interop/common/mod.rs", True),
+            ("tests/interop/fixtures/brokers/emqx/compose.yaml", False),
             (".github/workflows/interop.yaml", False),
             (".python-version", True),
             ("Cargo.toml", True),
@@ -52,8 +52,8 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_interop_selection_does_not_depend_on_path_order(self):
         for paths in (
-            ["src/client.rs", "tests/network/fixtures/proxy.py"],
-            ["tests/network/fixtures/proxy.py", "src/client.rs"],
+            ["src/client.rs", "tests/interop/fixtures/proxy.py"],
+            ["tests/interop/fixtures/proxy.py", "src/client.rs"],
         ):
             with self.subTest(paths=paths):
                 self.assertEqual(select_checks(paths), (True, True))
@@ -167,11 +167,11 @@ class PRRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no build or broker was required", result.stdout)
 
-    def test_renaming_a_network_test_still_selects_its_old_inputs(self):
-        base = self.commit("tests/network/suite.rs", "Network test.\n")
+    def test_renaming_an_interop_test_still_selects_its_old_inputs(self):
+        base = self.commit("tests/interop/suite.rs", "Interop test.\n")
         target = self.repository / "doc/archived.txt"
         target.parent.mkdir()
-        (self.repository / "tests/network/suite.rs").rename(target)
+        (self.repository / "tests/interop/suite.rs").rename(target)
         head = self.commit("README.md", "Archive an old test.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)

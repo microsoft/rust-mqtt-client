@@ -60,7 +60,7 @@ const UNSUPPORTED: &[(&str, &[ServerFeature])] = &[
     ),
 ];
 
-/// The server fixture under test, from `MQTT_SERVER` (set by `make network-test`).
+/// The server fixture under test, from `MQTT_SERVER` (set by `make interop-test`).
 pub(crate) fn server_name() -> String {
     std::env::var(ENV_MQTT_SERVER)
         .ok()
