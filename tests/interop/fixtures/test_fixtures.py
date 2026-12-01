@@ -380,8 +380,8 @@ class FixtureDiagnosticsTests(unittest.TestCase):
 
     def workflow_step(self, name):
         workspace = self.directory / "workspace"
-        (workspace / "tests/network").mkdir(parents=True, exist_ok=True)
-        link = workspace / "tests/network/fixtures"
+        (workspace / "tests/interop").mkdir(parents=True, exist_ok=True)
+        link = workspace / "tests/interop/fixtures"
         if not link.exists():
             link.symlink_to(self.fixtures, target_is_directory=True)
         runner_temp = self.directory / "runner"

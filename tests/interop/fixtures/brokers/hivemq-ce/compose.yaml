@@ -1,5 +1,5 @@
-# One of the brokers the live network suite can run against.
-# Brought up and torn down by `make network-test BROKER=hivemq-ce`.
+# One of the brokers the live interop suite can run against.
+# Brought up and torn down by `make interop-test BROKER=hivemq-ce`.
 services:
   hivemq:
     image: hivemq/hivemq-ce:2026.5

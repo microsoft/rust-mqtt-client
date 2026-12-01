@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Shared helpers for the server-agnostic live network suite.
+//! Shared helpers for the server-agnostic live interop suite.
 //!
 //! These live in the main package because they need nothing beyond the crate's existing
 //! dev-dependencies. Cargo does not allow optional dev-dependencies, so the first server
@@ -46,10 +46,10 @@ pub(crate) const MTLS_PORT: u16 = 8884;
 pub(crate) const WS_PORT: u16 = 8083;
 pub(crate) const WSS_PORT: u16 = 8084;
 
-/// Default deadline for live network test bodies.
+/// Default deadline for live interop test bodies.
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Runs a network-test body with the shared timeout and boxes its large future.
+/// Runs an interop-test body with the shared timeout and boxes its large future.
 /// TODO: make into an attribute proc-macro after sequential test issue is sorted out
 #[macro_export]
 macro_rules! test_timeout {
@@ -59,7 +59,7 @@ macro_rules! test_timeout {
             std::boxed::Box::pin(async move { $($body)* }),
         )
         .await
-        .expect("live network test exceeded its timeout")
+        .expect("live interop test exceeded its timeout")
     };
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn port_from_env(name: &str, default: u16) -> u16 {
 
 pub(crate) fn credential_path(name: &str) -> String {
     let directory = std::env::var(ENV_MQTT_CERT_DIR)
-        .unwrap_or_else(|_| "tests/network/fixtures/brokers/certs".to_string());
+        .unwrap_or_else(|_| "tests/interop/fixtures/brokers/certs".to_string());
     format!("{directory}/{name}")
 }
 

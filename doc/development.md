@@ -1,14 +1,14 @@
 # Development tooling
 
 The client library is Rust. Python is used only for repository automation and
-network-test fixture tooling; library consumers do not need it.
+interop-test fixture tooling; library consumers do not need it.
 
 ## Python
 
 [`.python-version`](../.python-version) pins the tooling to Python 3.12. We pin
 the minor version, allowing patch updates without changing the project's Python
 baseline. Every CI job that executes repository Python code explicitly runs
-SHA-pinned `actions/setup-python` with this file, including the network fixture
+SHA-pinned `actions/setup-python` with this file, including the interop fixture
 and coverage jobs. Jobs that only build or test Rust do not need Python setup.
 
 For local development, [uv](https://docs.astral.sh/uv/getting-started/installation/)
@@ -25,10 +25,10 @@ uv run --no-project make test-infra
 `--no-project` is intentional: these scripts use only Python's standard library,
 so no Python package project or dependency installation is needed. The selected
 interpreter is on `PATH` for the whole command, including child processes such
-as Make's script tests and the network-test proxy:
+as Make's script tests and the interop-test proxy:
 
 ```bash
-uv run --no-project make network-test BROKER=mosquitto
+uv run --no-project make interop-test BROKER=mosquitto
 ```
 
 Alternatively, activate a Python 3.12 environment before running the existing
@@ -36,7 +36,7 @@ Alternatively, activate a Python 3.12 environment before running the existing
 the global `python3` symlink.
 
 `make test-infra` runs both the repository automation tests and the
-[fixture regression tests](../tests/network/fixtures/test_fixtures.py), without
+[fixture regression tests](../tests/interop/fixtures/test_fixtures.py), without
 provisioning a live broker. Fixture regressions require Linux and are explicitly
 skipped on other hosts; the portable automation tests still run.
 
@@ -58,10 +58,10 @@ Successful startup explicitly hands long-lived fixtures to the teardown hooks.
 Failure or cancellation before that handoff reaps the entire command tree.
 Signal delivery is serialized with the handoff decision.
 
-The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
+The shared [readiness probes](../tests/interop/fixtures/lib.sh) bound individual
 TCP connects and TLS handshakes as well as the overall polling window.
 Startup checks shared prerequisites before provisioning. The standard-library
-[command supervisor](../tests/network/fixtures/run_command.py) uses Linux
+[command supervisor](../tests/interop/fixtures/run_command.py) uses Linux
 child-subreaper and process-descriptor APIs to own and reap complete command
 trees, including nested diagnostics and descendants in other process groups.
 By default it cleans up after every exit, preserves command failures and
@@ -84,7 +84,7 @@ Interrupted shell waits are retried until the registered supervisors exit, so
 diagnostics cannot race ongoing shutdown.
 
 Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
-[diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy
+[diagnostics entrypoint](../tests/interop/fixtures/diagnostics.sh) captures proxy
 evidence and invokes the selected broker's hook with a deadline. Hooks reuse
 the shared command collector and gather status and recent logs, not credentials.
 Backend-specific commands belong beside their fixture implementation.

@@ -7,7 +7,7 @@ on:
       - '.github/workflows/advisory-tests.yaml'
       - '.github/workflows/interop.yaml'
       - '.github/scripts/**'
-      - 'tests/network/fixtures/**'
+      - 'tests/interop/fixtures/**'
       - '.python-version'
       - 'Makefile'
   push:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Command, diagnostics, and readiness helpers shared by network fixtures.
+# Command, diagnostics, and readiness helpers shared by interop fixtures.
 
 FIXTURE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FIXTURE_COMMAND_PIDS=()
