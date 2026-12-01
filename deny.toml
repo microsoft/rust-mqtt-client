@@ -16,6 +16,8 @@ version = 2
 # Exceptions are scoped to advisory IDs, not entire crates.
 # This evaluates resolved versions, not every version a consumer might select.
 yanked = "deny"
+# Preserve transitive unmaintained-advisory coverage across scanner versions.
+unmaintained = "all"
 # An exception may be needed by only one resolution. PR validation requires
 # removal when neither the latest nor minimum-direct scan encounters it.
 unused-ignored-advisory = "warn"
