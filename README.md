@@ -151,6 +151,9 @@ Code built from these patterns must preserve four invariants:
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and the project's code of conduct. For help, see [SUPPORT.md](SUPPORT.md). Report security vulnerabilities according to [SECURITY.md](SECURITY.md).
 
+See [Development tooling](doc/development.md) for the shared local and CI Python
+version and commands for repository checks.
+
 ## License
 
 See [LICENSE](LICENSE) for details.
