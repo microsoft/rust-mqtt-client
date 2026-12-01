@@ -39,3 +39,24 @@ When changing the Python baseline, update the version file and validate both
 the CI script tests and the network proxy. Agentic workflow sources must also
 be recompiled using their documented, pinned gh-aw compiler after workflow
 changes; never edit generated lock workflows manually.
+
+## Live fixture failures
+
+The [interop workflow](../.github/workflows/interop.yaml) separates fixture
+startup, tests, and teardown, with phase deadlines that leave time to upload
+logs before the job deadline. A failed operation stays failed; there are no
+automatic reruns to turn intermittent failures green.
+
+The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
+TCP connects and TLS handshakes as well as the overall polling window. Fixtures
+require GNU `timeout` from coreutils, available on the Ubuntu CI runners.
+AIO MQ also bounds k3d creation/deletion, Helm operations, and Kubernetes
+requests. Cluster-deletion errors are not ignored.
+
+On AIO MQ provisioning failure, bounded diagnostics run before error cleanup
+deletes the cluster. Test failures collect the same diagnostics before teardown.
+The `fixture-logs-<broker>-<attempt>` artifact contains startup, test, teardown,
+and any diagnostic output, including the cluster's containers, Kubernetes
+resources/events, and broker/operator logs. Certificates, private keys, and
+service-account token files are not included. Individual diagnostic failures
+are reported without replacing the original provisioning failure.

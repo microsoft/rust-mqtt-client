@@ -17,8 +17,9 @@ fi
 cleanup_on_error() {
     local status=$?
     if [[ $status -ne 0 ]]; then
-        proxy_down
-        "$SERVER_DIR/down.sh" >/dev/null 2>&1 || true
+        proxy_down || echo "error: proxy cleanup failed" >&2
+        run_with_timeout 60s "$SERVER_DIR/down.sh" ||
+            echo "error: MQTT server cleanup failed" >&2
     fi
     exit "$status"
 }

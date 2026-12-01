@@ -107,16 +107,49 @@ jobs:
     # `make network-test`: teardown then gets its own `if: always()` step, so it
     # still runs if the job is cancelled, and each phase fails distinctly.
     - name: Start fixtures
-      run: tests/network/fixtures/up.sh ${{ matrix.broker }}
+      id: fixtures
+      timeout-minutes: ${{ matrix.kubernetes && 12 || 5 }}
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/fixture-logs"
+        tests/network/fixtures/up.sh ${{ matrix.broker }} 2>&1 |
+          tee "$RUNNER_TEMP/fixture-logs/startup.log"
 
     - name: Test
+      timeout-minutes: 6
+      shell: bash
       env:
         MQTT_SERVER: ${{ matrix.broker }}
-      run: cargo test --features "__network,websockets ${{ matrix.features }}" --test network
+      run: |
+        cargo test --features "__network,websockets ${{ matrix.features }}" --test network 2>&1 |
+          tee "$RUNNER_TEMP/fixture-logs/tests.log"
+
+    - name: Collect AIO MQ diagnostics
+      if: failure() && matrix.kubernetes && steps.fixtures.outcome == 'success'
+      timeout-minutes: 2
+      shell: bash
+      run: |
+        bash tests/network/fixtures/brokers/aio-mq/diagnostics.sh 2>&1 |
+          tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
 
     - name: Stop fixtures
       if: always()
-      run: tests/network/fixtures/down.sh ${{ matrix.broker }}
+      timeout-minutes: 2
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/fixture-logs"
+        tests/network/fixtures/down.sh ${{ matrix.broker }} 2>&1 |
+          tee "$RUNNER_TEMP/fixture-logs/teardown.log"
+
+    - name: Upload fixture logs
+      if: always()
+      timeout-minutes: 1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fixture-logs-${{ matrix.broker }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/fixture-logs/
+        if-no-files-found: error
+        retention-days: 10
 
   # Coverage stays on the pinned toolchain and includes the live network suite.
   coverage:

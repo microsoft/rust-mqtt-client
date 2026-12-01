@@ -1,16 +1,34 @@
 #!/usr/bin/env bash
 # Generic readiness helpers shared by network fixtures. Sourced, not executed.
 
+run_with_timeout() {
+    local duration="$1"
+    shift
+    local status=0
+    timeout --kill-after=5s "$duration" "$@" || status=$?
+    if [[ $status -eq 124 || $status -eq 137 ]]; then
+        echo "error: command timed out or was killed (limit $duration): $*" >&2
+    elif [[ $status -ne 0 ]]; then
+        echo "error: command failed (exit $status): $*" >&2
+    fi
+    return "$status"
+}
+
 # Blocks until something accepts TCP on the given port.
 wait_for_port() {
     local host="${1:-127.0.0.1}"
     local port="${2:-1883}"
     local attempts="${3:-60}"
+    local deadline=$((SECONDS + attempts * 2))
 
-    for _ in $(seq 1 "$attempts"); do
-        if (exec 3<>"/dev/tcp/${host}/${port}") 2>/dev/null; then
-            exec 3>&-
+    echo "Waiting for TCP on ${host}:${port}..." >&2
+    while (( SECONDS < deadline )); do
+        if run_with_timeout 2s bash -c 'exec 3<>"/dev/tcp/$1/$2"' \
+            _ "$host" "$port" 2>/dev/null; then
             return 0
+        fi
+        if (( SECONDS >= deadline )); then
+            break
         fi
         sleep 2
     done
@@ -25,15 +43,20 @@ wait_for_tls_port() {
     local port="$2"
     local ca_file="$3"
     local attempts="${4:-60}"
+    local deadline=$((SECONDS + attempts * 2))
 
-    for _ in $(seq 1 "$attempts"); do
-        if openssl s_client \
+    echo "Waiting for TLS on ${host}:${port}..." >&2
+    while (( SECONDS < deadline )); do
+        if run_with_timeout 2s openssl s_client \
             -connect "${host}:${port}" \
             -servername localhost \
             -CAfile "$ca_file" \
             -verify_return_error \
             </dev/null >/dev/null 2>&1; then
             return 0
+        fi
+        if (( SECONDS >= deadline )); then
+            break
         fi
         sleep 2
     done
