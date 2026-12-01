@@ -44,3 +44,13 @@ updates:
       broker-images:
         patterns:
           - "*"
+
+  # Java dependencies and build plugins for the HiveMQ test extension.
+  - package-ecosystem: "maven"
+    directory: "/tests/network/fixtures/brokers/hivemq-ce/extensions/custom-counter"
+    schedule:
+      interval: "weekly"
+    groups:
+      broker-test-java:
+        patterns:
+          - "*"
