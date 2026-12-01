@@ -1,6 +1,6 @@
-# Release tags and notes
+# Release preparation and crate publication
 
-The [Release metadata workflow](../.github/workflows/release.md) automatically
+The [Release preparation workflow](../.github/workflows/release-preparation.md) automatically
 creates a `v<version>` tag and a **draft GitHub release with generated release
 notes** when `[package].version` increases in [Cargo.toml](../Cargo.toml) on `main`
 or `release/*`. Merge a version-bump PR through the normal review process; no
@@ -42,7 +42,11 @@ AI summaries still need maintainer review for accuracy before publication.
 When no release notes are queued, AI activation and generation are skipped;
 preparation and the final status check still run.
 
-The workflow only prepares release metadata. It does **not** merge PRs, run the
+Release preparation responds to reviewed version bumps; it does not change the
+crate version itself. It is separate from **crate publication**, performed by
+the Azure Pipelines ESRP pipeline.
+
+The workflow only prepares tags and draft notes. It does **not** merge PRs, run the
 [ESRP pipeline](../.azure_pipelines/release.yml), publish to crates.io, or publish
 the GitHub release page. Crate publication and review/publication of the draft
 release remain manual. Release-pipeline and multi-branch publication changes are
@@ -62,7 +66,7 @@ separate work.
   automation identity; do not allow existing release tags to be moved.
 - Enable the organization's Copilot CLI billing policy, as for the existing
   advisory risk review workflow. No separate model-provider secret is needed.
-- The [agentic workflow source](../.github/workflows/release.md) is compiled with
+- The [agentic workflow source](../.github/workflows/release-preparation.md) is compiled with
   gh-aw v1.2.2 and the same pinned setup action as advisory risk reviews. Use the
   regeneration command at the top of that source after changing its prompt or
   configuration; do not edit the generated lock workflow manually.

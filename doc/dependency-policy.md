@@ -50,7 +50,7 @@ GitHub path filters select these PRs; there is no TOML parsing or section filter
 Other PRs do not run the advisory workflow.
 
 The matrix scans the exact PR head using the same pinned tool and resolution
-commands as scheduled runs. PR runs use `non_publishing: true` to validate and
+commands as scheduled runs. PR runs use `dry_run: true` to validate and
 retain artifacts without updating issues or starting normal Copilot assessments.
 Manual runs can select the same **Dry run** option (default `false`) and always
 scan both resolutions. Dry runs write the report to the Actions summary; findings
@@ -125,7 +125,7 @@ provides evidence and recommendations in an issue comment. It does not decide
 exceptions, change dependencies, or replace maintainer review.
 
 Same-repository PRs changing the review workflow, action pin cache, or advisory
-scripts use a test review (`non_publishing: true`) to validate the workflow.
+scripts use a test review (`dry_run: true`) to validate the workflow.
 Manual runs can select the same option and use `issue_number` to choose a report.
 Test reviews generate and verify a new AI assessment from one complete saved scan
 report, including a closed or already reviewed finding. They consume AI credits
