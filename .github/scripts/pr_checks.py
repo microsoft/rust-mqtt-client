@@ -11,7 +11,7 @@ import sys
 
 
 ROUTING_INPUTS = {".github/workflows/pr.yaml", ".github/scripts/pr_checks.py"}
-BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml"}
+BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
     "Makefile",

@@ -25,6 +25,7 @@ class PRSelectionTests(unittest.TestCase):
             ("tests/network/common/mod.rs", True),
             ("tests/network/fixtures/brokers/emqx/compose.yaml", False),
             (".github/workflows/interop.yaml", False),
+            (".python-version", True),
             ("Cargo.toml", True),
             (".cargo/config.toml", True),
             ("rust-toolchain.toml", True),

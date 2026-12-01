@@ -1,0 +1,94 @@
+# Release tags and notes
+
+The [Release metadata workflow](../.github/workflows/release.md) automatically
+creates a `v<version>` tag and a **draft GitHub release with generated release
+notes** when `[package].version` increases in [Cargo.toml](../Cargo.toml) on `main`
+or `release/*`. Merge a version-bump PR through the normal review process; no
+special label or release button is required.
+
+The tag points to the exact commit that introduced the version, even if the
+branch has advanced by the time the workflow runs. Multiple version bumps in a
+single push are processed in first-parent order; a normal merge is tagged at
+the merge commit, not the unmerged PR head. Dependency-only manifest edits do
+nothing. Prerelease versions create prerelease drafts. All pushes to these
+branches are inspected, including pushes with no net manifest change.
+
+## Release-note format
+
+Copilot drafts short, user-facing bullets from the actual changes since the
+most recently published GitHub release, including prereleases but excluding
+drafts. There are no branch-specific comparison rules. For the first release,
+it reviews the repository history through the version-bump commit.
+
+Notes use only these sections, in this order; empty sections are omitted:
+
+- **Features**: new capabilities for applications.
+- **Fixes**: corrected behavior and problems users no longer encounter.
+- **Design Changes**: public API, configuration, defaults, compatibility, or
+  lifecycle changes that affect how applications use the client.
+
+Each bullet is a single line of at most 200 characters. Repository
+infrastructure, CI, tooling, tests, version bumps, internal-only refactors, and
+contributor documentation are excluded. Dependency and documentation changes
+qualify only when they affect consumers. No commit/PR inventory, author list,
+or full changelog is appended. If nothing qualifies, the notes say
+"No user-facing changes."
+
+The agent has read-only repository access. A separate safe-output job validates
+the requested tags and bullet shape and creates the draft only after the agent
+and threat detection succeed. It never edits an existing release: maintainer
+edits and publication cannot race with an automated body update.
+AI summaries still need maintainer review for accuracy before publication.
+When no release notes are queued, AI activation and generation are skipped;
+preparation and the final status check still run.
+
+The workflow only prepares release metadata. It does **not** merge PRs, run the
+[ESRP pipeline](../.azure_pipelines/release.yml), publish to crates.io, or publish
+the GitHub release page. Crate publication and review/publication of the draft
+release remain manual. Release-pipeline and multi-branch publication changes are
+separate work.
+
+## Setup and recovery
+
+- Automation owns draft creation. Wait for the workflow to finish, then review,
+  edit, and publish its draft. Do not manually create another release for the
+  same tag while it runs: GitHub permits duplicate drafts. The workflow rechecks
+  for existing releases before creation and verifies the new release's identity
+  and uniqueness afterward. Detected duplicates fail explicitly; inspect the
+  same-tag drafts and remove unwanted duplicates before retrying. The workflow
+  never deletes or edits an existing release automatically.
+- Allow the workflow's repository-scoped `GITHUB_TOKEN` to create tags and GitHub
+  releases (`contents: write`). Existing tag rules must permit creation by the
+  automation identity; do not allow existing release tags to be moved.
+- Enable the organization's Copilot CLI billing policy, as for the existing
+  advisory risk review workflow. No separate model-provider secret is needed.
+- The [agentic workflow source](../.github/workflows/release.md) is compiled with
+  gh-aw v1.2.2 and the same pinned setup action as advisory risk reviews. Use the
+  regeneration command at the top of that source after changing its prompt or
+  configuration; do not edit the generated lock workflow manually.
+- Branch creation/deletion does not create release metadata or backfill
+  historical versions. Create a release branch before merging its version bump.
+- Version changes must increase according to SemVer. Invalid versions,
+  decreases, and non-fast-forward pushes fail explicitly before tag creation.
+  The old branch tip must be on the new tip's first-parent chain. Merge or
+  squash a version-bump branch into the release branch; do not fast-forward the
+  release branch to a feature-branch merge whose second parent is the old tip.
+- If the workflow fails, rerun the original Actions run. Its original push
+  boundaries are retained, so retrying does not select a newer branch tip.
+  An existing matching tag/release is reused; human-edited notes and an already
+  published release are never overwritten.
+- If tag creation succeeded but draft creation failed, rerunning creates the
+  missing draft without changing the tag. A tag pointing to a different commit
+  is an error requiring investigation, not something the workflow moves.
+- Failed or incomplete AI drafting or threat detection leaves the version tag
+  without a new draft and fails the workflow. Rerunning retries missing releases
+  only; existing drafts and published releases are always preserved. The final
+  status check still runs when the agent, detector, or writer fails or is skipped.
+
+Release tooling uses the shared [Python 3.12 pin](../.python-version), selected
+explicitly in both release jobs. See [Development tooling](development.md) for
+local setup. Its offline tests run with the existing CI script tests:
+
+```bash
+uv run --no-project python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+```
