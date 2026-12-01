@@ -78,7 +78,9 @@ separate work.
   only; existing drafts and published releases are always preserved. The final
   status check still runs when the agent, detector, or writer fails or is skipped.
 
-The helper's offline tests run with the existing CI script tests:
+The release helper requires Python 3.11 or later for standard-library TOML
+parsing; the Ubuntu 24.04 workflow runners already provide it. Its offline tests
+run with the existing CI script tests:
 
 ```bash
 python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'

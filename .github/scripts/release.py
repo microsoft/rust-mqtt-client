@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 from report_advisories import gh
 
@@ -50,19 +51,11 @@ def version_key(version):
 
 
 def version_at(commit):
-    manifest = git("show", f"{commit}:Cargo.toml")
-    package = re.search(
-        r"(?ms)^\[package\][ \t]*(?:#[^\r\n]*)?\r?\n(.*?)(?=^\[|\Z)", manifest,
-    )
-    if package is None:
-        raise ValueError(f"Cargo.toml at {commit} has no [package] table")
-    versions = re.findall(
-        r"""(?m)^[ \t]*version[ \t]*=[ \t]*(["'])([^"'\r\n]+)\1[ \t]*(?:#[^\r\n]*)?\r?$""",
-        package[1],
-    )
-    if len(versions) != 1:
-        raise ValueError(f"Cargo.toml at {commit} must have one literal [package].version")
-    version = versions[0][1]
+    manifest = tomllib.loads(git("show", f"{commit}:Cargo.toml"))
+    package = manifest.get("package")
+    if not isinstance(package, dict) or not isinstance(package.get("version"), str):
+        raise ValueError(f"Cargo.toml at {commit} must have a string [package].version")
+    version = package["version"]
     version_key(version)
     return version
 

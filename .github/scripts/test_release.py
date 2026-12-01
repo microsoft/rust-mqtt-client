@@ -107,6 +107,35 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(release.release_push(REPOSITORY, dependency_update, "0" * 40), [])
         self.assertEqual(self.mutations, [])
 
+    def test_version_detection_ignores_keys_inside_multiline_descriptions(self):
+        for index, delimiter in enumerate(('"""', "'''")):
+            with self.subTest(delimiter=delimiter):
+                self.git("checkout", "-b", f"multiline-description-{index}", self.base)
+                manifest = MANIFEST.format("0.1.1").replace(
+                    "\n\n[dependencies]",
+                    f'\ndescription = {delimiter}\nversion = "9.0.0"\n{delimiter}\n\n[dependencies]',
+                )
+                Path("Cargo.toml").write_text(manifest)
+                unchanged = self.commit("Add a multiline package description")
+                self.assertEqual(release.release_push(REPOSITORY, self.base, unchanged), [])
+                Path("Cargo.toml").write_text(
+                    manifest.replace('version = "0.1.1"', 'version = "0.1.2"', 1),
+                )
+                bump = self.commit("Bump the actual package version")
+                self.assertEqual(release.version_bumps(self.base, bump), [("0.1.2", bump)])
+        self.assertEqual(self.mutations, [])
+
+    def test_version_requires_a_package_version_string(self):
+        for manifest in (
+            '[package]\nname = "ms-mqtt-client"\n',
+            '[package]\nversion = 1\n',
+            '[package.version]\nworkspace = true\n',
+        ):
+            with self.subTest(manifest=manifest), patch.object(
+                release, "git", return_value=manifest,
+            ), self.assertRaisesRegex(ValueError, "string \\[package\\].version"):
+                release.version_at(self.base)
+
     def test_recovery_after_tag_succeeds_but_draft_creation_fails(self):
         bump = self.commit_version("0.1.2")
         notes = self.notes_output([{
@@ -335,8 +364,16 @@ class ReleaseTests(unittest.TestCase):
             "--repository", REPOSITORY, "--before", self.base, "--after", bump,
         ]
         output = Path("job-output")
-        with patch("sys.argv", ["release.py", "prepare", *arguments, "--output", str(output)]):
+        summary = Path("step-summary")
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), patch(
+            "sys.argv", ["release.py", "prepare", *arguments, "--output", str(output)],
+        ):
             self.assertEqual(release.main(), 0)
+        self.assertEqual(summary.read_text(), (
+            "## Release metadata\n\n"
+            f"- [v0.1.2](https://github.com/{REPOSITORY}/releases/tag/v0.1.2) at `{bump}`\n"
+            "\nCrate publication and GitHub release publication remain manual.\n"
+        ))
         values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual(values["has_notes"], "true")
         self.assertEqual(json.loads(values["queue"])[0]["source_revision"], bump)
