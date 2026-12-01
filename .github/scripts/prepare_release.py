@@ -123,7 +123,7 @@ def version_bumps(before, after):
         print("Branch creation/deletion is not a version bump; no release metadata was created.")
         return []
     if git("merge-base", before, after) != before:
-        raise ValueError("Release metadata requires a fast-forward push")
+        raise ValueError("Release preparation requires a fast-forward push")
 
     bumps = []
     commits = git("rev-list", "--first-parent", "--reverse", f"{before}..{after}").splitlines()
@@ -268,7 +268,7 @@ def main():
                 output.write("queue=" + json.dumps(queue, separators=(",", ":")) + "\n")
         if os.environ.get("GITHUB_STEP_SUMMARY") and releases:
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-                summary.write("## Release metadata\n\n")
+                summary.write("## Release preparation\n\n")
                 for tag, commit in releases:
                     summary.write(
                         f"- [{tag}](https://github.com/{args.repository}/releases/tag/{tag})"
@@ -276,7 +276,7 @@ def main():
                     )
                 summary.write("\nCrate publication and GitHub release publication remain manual.\n")
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-        print(f"Release metadata failed: {error}", file=sys.stderr)
+        print(f"Release preparation failed: {error}", file=sys.stderr)
         return 1
     return 0
 

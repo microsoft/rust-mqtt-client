@@ -18,7 +18,7 @@ on:
         description: Optional issue number for a pending review or test assessment
         required: false
         type: string
-      non_publishing:
+      dry_run:
         description: 'Dry run: validate the review workflow using a saved scan report without changing issues'
         required: false
         default: false
@@ -27,7 +27,7 @@ on:
   status-comment: false
 env:
   # PRs never publish. Manual runs use the option; other triggers publish.
-  NON_PUBLISHING: &non-publishing ${{ github.event_name == 'pull_request' || inputs.non_publishing == true }}
+  DRY_RUN: &dry-run ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
 if: &trusted-trigger >-
   (github.event_name == 'pull_request' &&
    github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -58,7 +58,7 @@ tools:
   bash: ["cat", "find", "grep", "rg", "sed", "git show", "git ls-tree", "git grep", "git log"]
 safe-outputs:
   # "Staged" is the framework's test mode: save assessments instead of posting comments.
-  staged: *non-publishing
+  staged: *dry-run
   create-issue: false
   report-incomplete: false
   report-missing-tool: false
@@ -67,7 +67,7 @@ safe-outputs:
   report-failed-jobs: false
   threat-detection:
     report-as-issue: false
-    continue-on-error: ${{ env.NON_PUBLISHING == 'false' }}
+    continue-on-error: ${{ env.DRY_RUN == 'false' }}
   data:
     advisory_key: string
     fingerprint: string
@@ -80,7 +80,7 @@ safe-outputs:
     required-labels:
       - dependency-advisory
       # Test reviews can use already-reviewed issues; normal reviews require the pending-review label.
-      - ${{ env.NON_PUBLISHING == 'true' && 'dependency-advisory' || 'copilot-risk-review' }}
+      - ${{ env.DRY_RUN == 'true' && 'dependency-advisory' || 'copilot-risk-review' }}
 jobs:
   prepare:
     if: *trusted-trigger
@@ -102,7 +102,7 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if [ "$NON_PUBLISHING" = "false" ] && [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          if [ "$DRY_RUN" = "false" ] && [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
             echo "::error::Publishing runs must use the default branch. Enable dry run to validate a different branch or tag."
             exit 1
           fi
@@ -121,7 +121,7 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --output "$GITHUB_OUTPUT" \
             --issue-number "$ISSUE_NUMBER" \
-            --non-publishing "$NON_PUBLISHING"
+            --dry-run "$DRY_RUN"
   agent:
     needs: [prepare]
     if: needs.prepare.outputs.has_reviews == 'true'
@@ -144,20 +144,20 @@ jobs:
         with:
           python-version-file: .python-version
       - name: Download test comment processing results
-        if: env.NON_PUBLISHING == 'true'
+        if: env.DRY_RUN == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: safe-outputs-items
           path: ${{ runner.temp }}/advisory-preview
       - name: Download the generated test assessment
-        if: env.NON_PUBLISHING == 'true'
+        if: env.DRY_RUN == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: agent-output-fallback
           path: ${{ runner.temp }}/advisory-preview
       - name: Clear pending-review labels or verify test results
         env:
-          GH_TOKEN: ${{ env.NON_PUBLISHING == 'false' && github.token || '' }}
+          GH_TOKEN: ${{ env.DRY_RUN == 'false' && github.token || '' }}
           REVIEW_QUEUE: ${{ needs.prepare.outputs.queue }}
           REVIEW_CONTINUATION_REF: ${{ needs.prepare.outputs.has_more_reviews == 'true' && github.event.repository.default_branch || '' }}
           STAGED_OUTCOMES: ${{ runner.temp }}/advisory-preview/safe-output-outcomes.jsonl
@@ -165,7 +165,7 @@ jobs:
         run: |
           python3 .github/scripts/review_advisories.py finalize \
             --repository "$GITHUB_REPOSITORY" \
-            --non-publishing "$NON_PUBLISHING" \
+            --dry-run "$DRY_RUN" \
             --staged-outcomes "$STAGED_OUTCOMES" \
             --agent-output "$AGENT_OUTPUT"
 ---
@@ -207,7 +207,7 @@ Create one assessment per queued issue with the heading **Automated Copilot risk
 - Suggested action and a specific reason; an exception does not require an assessment link.
 - Confidence and limitations. Clearly identify this as advisory AI analysis, not a maintainer decision.
 
-Use the comment safe output. Normal runs post comments; non-publishing test runs
+Use the comment safe output. Normal runs post comments; dry-run test runs
 save them with the Actions run without posting or editing issue comments.
 Include its `data` object with the exact `advisory_key`, `fingerprint`, and
 `source_revision` from that queued entry. Existing comments from this workflow

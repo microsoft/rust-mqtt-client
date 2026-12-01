@@ -1,7 +1,7 @@
 ---
 # Regenerate with gh-aw v1.2.2, matching the existing Copilot workflow:
-# gh aw compile release --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14
-name: Release metadata
+# gh aw compile release-preparation --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14
+name: Release preparation
 on:
   push:
     branches: [main, 'release/**']
@@ -70,7 +70,7 @@ safe-outputs:
             BEFORE_SHA: ${{ github.event.before }}
             AFTER_SHA: ${{ github.event.after }}
           run: |
-            python3 -B .github/scripts/release.py finalize \
+            python3 -B .github/scripts/prepare_release.py finalize \
               --repository "$GITHUB_REPOSITORY" --before "$BEFORE_SHA" --after "$AFTER_SHA"
 jobs:
   prepare:
@@ -98,7 +98,7 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.event.after }}
         run: |
-          python3 -B .github/scripts/release.py prepare \
+          python3 -B .github/scripts/prepare_release.py prepare \
             --repository "$GITHUB_REPOSITORY" --before "$BEFORE_SHA" --after "$AFTER_SHA" \
             --output "$GITHUB_OUTPUT"
   agent:

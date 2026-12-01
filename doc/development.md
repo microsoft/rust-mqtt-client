@@ -100,3 +100,13 @@ The `fixture-logs-<broker>-<attempt>` and `fixture-logs-coverage-<attempt>`
 artifacts retain lifecycle commands and any diagnostic output.
 To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.
+
+## Workflow dry runs
+
+State-changing workflow validation uses **dry run** terminology: `dry_run` for
+workflow inputs, `DRY_RUN` for environment variables, and `--dry-run` for Python
+script options. A dry run executes checks and validates proposed actions without
+changing durable repository or external-service state. Reports and validation
+artifacts are still produced. PR validation must enforce this mode rather than
+allow a caller to enable mutations. Workflows without state-changing actions do
+not need a dry-run option.
