@@ -80,7 +80,12 @@ kubectl create secret tls network-server-wss-tls \
     --key=../certs/server.key
 
 log "Applying the broker definition..."
-kubectl apply -f broker.yaml
+if [[ "$MQ_CHART_VERSION" == 1.7.1 ]]; then
+    log "Disabling the AIO 1.7.1 self-check for this test fixture."
+    kubectl apply -k .
+else
+    kubectl apply -f broker.yaml
+fi
 
 log "Waiting for the broker to reach Running..."
 for _ in $(seq 1 30); do
