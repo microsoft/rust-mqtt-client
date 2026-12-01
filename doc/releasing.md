@@ -37,24 +37,6 @@ The agent has read-only repository access. A separate safe-output job validates
 the requested tags and bullet shape and updates only untouched, pending drafts.
 AI summaries still need maintainer review for accuracy before publication.
 
-## Previewing before merge
-
-Manually run **Actions > Release metadata > Run workflow**, selecting the PR
-branch. The workflow compares the two most recently published releases and runs
-the same AI prompt and bullet formatter using that branch's workflow and helper
-code. Once the workflow is registered, it can also be dispatched with:
-
-```bash
-gh workflow run release.lock.yml --repo microsoft/rust-mqtt-client --ref <pr-branch>
-```
-
-The preview creates no tags, releases, or publication jobs. Its preparation and
-output jobs have only repository read access; production writer jobs are skipped.
-Read the proposed notes in the **Release metadata** Actions run summary or download
-the `release-notes-preview` artifact. Manual runs always preview; only a qualifying
-version-bump push can create release metadata. PR-event previews are not used
-because gh-aw deliberately loads PR prompts from the base branch.
-
 The workflow only prepares release metadata. It does **not** merge PRs, run the
 [ESRP pipeline](../.azure_pipelines/release.yml), publish to crates.io, or publish
 the GitHub release page. Crate publication and review/publication of the draft
