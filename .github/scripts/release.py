@@ -67,10 +67,10 @@ def version_at(commit):
     return version
 
 
-def api(repository, endpoint, *, method=None, **payload):
+def api(repository, endpoint, **payload):
     arguments = ["api", f"repos/{repository}/{endpoint}"]
-    if method or payload:
-        arguments += ["--method", method or "POST", "--input", "-"]
+    if payload:
+        arguments += ["--method", "POST", "--input", "-"]
     return json.loads(gh(*arguments, body=json.dumps(payload) if payload else None))
 
 
@@ -82,18 +82,11 @@ def repository_releases(repository):
     return [item for page in pages for item in page]
 
 
-def release_for_tag(releases, tag):
+def find_release(releases, tag):
     matches = [item for item in releases if item["tag_name"] == tag]
-    if len(matches) != 1:
-        raise ValueError(f"Expected exactly one GitHub release for {tag}; found {len(matches)}")
-    return matches[0]
-
-
-def pending_notes(commit):
-    return (
-        f"<!-- release-notes:pending:{commit} -->\n\n"
-        "Release notes are awaiting AI drafting and maintainer review."
-    )
+    if len(matches) > 1:
+        raise ValueError(f"Multiple GitHub releases found for {tag}")
+    return matches[0] if matches else None
 
 
 def tag_commit(repository, tag):
@@ -113,7 +106,7 @@ def tag_commit(repository, tag):
     return target["sha"]
 
 
-def ensure_release(repository, version, commit):
+def ensure_tag(repository, version, commit):
     tag = f"v{version}"
     existing = tag_commit(repository, tag)
     if existing is not None and existing != commit:
@@ -123,17 +116,7 @@ def ensure_release(repository, version, commit):
     if tag_commit(repository, tag) != commit:
         raise ValueError(f"Tag {tag} does not point to version-bump commit {commit}")
 
-    releases = [item for item in repository_releases(repository) if item["tag_name"] == tag]
-    if len(releases) > 1:
-        raise ValueError(f"Multiple GitHub releases found for {tag}")
-    if releases:
-        print(f"Reusing the existing GitHub release for {tag}; notes and visibility are unchanged.")
-    else:
-        api(
-            repository, "releases", tag_name=tag, target_commitish=commit, name=tag, draft=True,
-            prerelease="-" in version.split("+", 1)[0], body=pending_notes(commit),
-        )
-        print(f"Created draft GitHub release {tag} at {commit}.")
+    print(f"Release tag {tag} points to version-bump commit {commit}.")
     return tag
 
 
@@ -148,9 +131,13 @@ def version_bumps(before, after):
 
     bumps = []
     commits = git("rev-list", "--first-parent", "--reverse", f"{before}..{after}").splitlines()
+    parent = before
     for commit in commits:
-        previous = version_at(git("rev-parse", f"{commit}^"))
+        if git("rev-parse", f"{commit}^") != parent:
+            raise ValueError("The previous branch tip must be on the new tip's first-parent chain")
+        previous = version_at(parent)
         version = version_at(commit)
+        parent = commit
         if previous == version:
             continue
         if version_key(version) <= version_key(previous):
@@ -163,7 +150,7 @@ def version_bumps(before, after):
 
 def release_push(repository, before, after):
     return [
-        (ensure_release(repository, version, commit), commit)
+        (ensure_tag(repository, version, commit), commit)
         for version, commit in version_bumps(before, after)
     ]
 
@@ -174,8 +161,7 @@ def prepare_notes(repository, releases):
     existing = repository_releases(repository)
     queue = []
     for tag, commit in releases:
-        current = release_for_tag(existing, tag)
-        if not current["draft"] or current["body"] != pending_notes(commit):
+        if find_release(existing, tag) is not None:
             print(f"Preserving existing notes and visibility for {tag}.")
             continue
         published = [
@@ -234,36 +220,29 @@ def finalize_notes(repository, before, after, output, staged=False):
             raise ValueError(f"Unexpected or duplicate release tag: {tag!r}")
         bodies[tag] = render_notes({key: note[key] for key, _ in NOTE_SECTIONS})
     releases = repository_releases(repository)
-    for tag, commit in expected.items():
-        current = release_for_tag(releases, tag)
-        if current["draft"] and current["body"] == pending_notes(commit) and tag not in bodies:
-            raise ValueError(f"The agent omitted pending release notes for {tag}")
+    for tag in expected:
+        if find_release(releases, tag) is None and tag not in bodies:
+            raise ValueError(f"The agent omitted release notes for {tag}")
     for tag, body in bodies.items():
-        current = release_for_tag(releases, tag)
         commit = expected[tag]
         if tag_commit(repository, tag) != commit:
             raise ValueError(f"Tag {tag} no longer points to version-bump commit {commit}")
-        if not current["draft"] or current["body"] != pending_notes(commit):
-            print(f"Preserving {tag}: its notes or publication status changed.")
+        if find_release(releases, tag) is not None:
+            print(f"Preserving {tag}: a GitHub release already exists.")
             continue
         if staged:
             print(f"Staged notes for {tag}:\n{body}")
             continue
-        api(repository, f"releases/{current['id']}", method="PATCH", body=body)
-        print(f"Updated draft release notes for {tag}; publication remains manual.")
-
-
-def verify_notes(repository, before, after):
-    releases = repository_releases(repository)
-    for version, commit in version_bumps(before, after):
-        current = release_for_tag(releases, f"v{version}")
-        if current["draft"] and current["body"] == pending_notes(commit):
-            raise ValueError(f"Notes for v{version} are still pending; retry the workflow")
+        api(
+            repository, "releases", tag_name=tag, target_commitish=commit, name=tag, draft=True,
+            prerelease="-" in tag.split("+", 1)[0], body=body,
+        )
+        print(f"Created draft release notes for {tag}; publication remains manual.")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Create tags and draft notes for version bumps.")
-    parser.add_argument("operation", choices=["prepare", "finalize", "verify"])
+    parser.add_argument("operation", choices=["prepare", "finalize"])
     parser.add_argument("--repository", required=True)
     parser.add_argument("--before", required=True)
     parser.add_argument("--after", required=True)
@@ -271,14 +250,13 @@ def main():
     args = parser.parse_args()
     try:
         if args.operation == "finalize":
+            if os.environ.get("GH_AW_DETECTION_CONCLUSION") != "success":
+                raise ValueError("A successful threat-detection verdict is required before reading notes")
             finalize_notes(
                 args.repository, args.before, args.after,
                 json.loads(Path(os.environ["GH_AW_AGENT_OUTPUT"]).read_text()),
                 staged=os.environ.get("GH_AW_SAFE_OUTPUTS_STAGED") == "true",
             )
-            return 0
-        if args.operation == "verify":
-            verify_notes(args.repository, args.before, args.after)
             return 0
         releases = release_push(args.repository, args.before, args.after)
         queue = prepare_notes(args.repository, releases)

@@ -10,7 +10,8 @@ The tag points to the exact commit that introduced the version, even if the
 branch has advanced by the time the workflow runs. Multiple version bumps in a
 single push are processed in first-parent order; a normal merge is tagged at
 the merge commit, not the unmerged PR head. Dependency-only manifest edits do
-nothing. Prerelease versions create prerelease drafts.
+nothing. Prerelease versions create prerelease drafts. All pushes to these
+branches are inspected, including pushes with no net manifest change.
 
 ## Release-note format
 
@@ -34,7 +35,11 @@ or full changelog is appended. If nothing qualifies, the notes say
 "No user-facing changes."
 
 The agent has read-only repository access. A separate safe-output job validates
-the requested tags and bullet shape and updates only untouched, pending drafts.
+the requested tags and bullet shape and creates the draft only after the agent
+and threat detection succeed. It never edits an existing release: maintainer
+edits and publication cannot race with an automated body update. If another
+release is created concurrently, a creation conflict fails explicitly and a
+retry preserves the existing release.
 AI summaries still need maintainer review for accuracy before publication.
 
 The workflow only prepares release metadata. It does **not** merge PRs, run the
@@ -57,7 +62,10 @@ separate work.
 - Branch creation/deletion does not create release metadata or backfill
   historical versions. Create a release branch before merging its version bump.
 - Version changes must increase according to SemVer. Invalid versions,
-  decreases, and non-fast-forward pushes fail explicitly.
+  decreases, and non-fast-forward pushes fail explicitly before tag creation.
+  The old branch tip must be on the new tip's first-parent chain. Merge or
+  squash a version-bump branch into the release branch; do not fast-forward the
+  release branch to a feature-branch merge whose second parent is the old tip.
 - If the workflow fails, rerun the original Actions run. Its original push
   boundaries are retained, so retrying does not select a newer branch tip.
   An existing matching tag/release is reused; human-edited notes and an already
@@ -65,9 +73,10 @@ separate work.
 - If tag creation succeeded but draft creation failed, rerunning creates the
   missing draft without changing the tag. A tag pointing to a different commit
   is an error requiring investigation, not something the workflow moves.
-- Failed or incomplete AI drafting leaves an explicitly pending draft and a
-  failed workflow. Rerunning retries pending notes only; drafts edited by
-  a maintainer and already completed/published releases are preserved.
+- Failed or incomplete AI drafting or threat detection leaves the version tag
+  without a new draft and fails the workflow. Rerunning retries missing releases
+  only; existing drafts and published releases are always preserved. The final
+  status check still runs when the agent, detector, or writer fails or is skipped.
 
 The helper's offline tests run with the existing CI script tests:
 
