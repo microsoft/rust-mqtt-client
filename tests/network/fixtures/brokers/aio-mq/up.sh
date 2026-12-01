@@ -92,6 +92,7 @@ for _ in $(seq 1 30); do
 done
 if [[ "${status:-}" != *Running* ]]; then
     echo "error: broker did not reach Running (last status: ${status:-<none>})" >&2
+    kubectl get broker broker -o yaml
     kubectl get pods
     exit 1
 fi

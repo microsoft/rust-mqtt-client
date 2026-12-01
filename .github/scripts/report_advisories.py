@@ -20,6 +20,7 @@ ADVISORY_CHECK_CODES = ADVISORY_CODES | {
     "index-failure",
     "index-cache-load-failure",
     "advisory-not-detected",
+    "patched",
     "yanked-not-detected",
     "unknown-advisory",
 }
@@ -280,9 +281,12 @@ def read_scan(directory):
                 raise ValueError(f"Invalid unused advisory identifier: {advisory}")
             unused_ignores.add(advisory)
     # cargo-deny 0.22 emits no audit records when no advisory matched the graph.
-    matched_advisories = any(
+    notes = summaries[0]["advisories"]["notes"]
+    if type(notes) is not int or notes < 0:
+        raise ValueError("Invalid scanner note count")
+    matched_advisories = notes > 0 or any(
         event["type"] == "diagnostic"
-        and event["fields"].get("code") in ADVISORY_CODES | {"advisory-ignored"}
+        and event["fields"].get("code") in ADVISORY_CODES | {"advisory-ignored", "patched"}
         for event in events
     )
     advisories = read_advisories(directory, allow_empty=not matched_advisories)
