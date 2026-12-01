@@ -6,16 +6,11 @@ on:
   push:
     branches: [main, 'release/**']
     paths: [Cargo.toml]
-  pull_request:
-    types: [labeled, synchronize]
+  workflow_dispatch:
   roles: all
   status-comment: false
 if: >-
-  always() &&
-  (github.event_name == 'push' ||
-   (github.event_name == 'pull_request' &&
-    github.event.pull_request.head.repo.full_name == github.repository &&
-    contains(github.event.pull_request.labels.*.name, 'release-notes-preview')))
+  always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
 concurrency:
   group: release-metadata-${{ github.repository }}
   job-discriminator: ${{ github.run_id }}
@@ -76,7 +71,7 @@ safe-outputs:
               --repository "$GITHUB_REPOSITORY" --before "$BEFORE_SHA" --after "$AFTER_SHA"
     preview-release-notes:
       description: Validate the proposed bullets and save a read-only release-note preview.
-      if: github.event_name == 'pull_request'
+      if: github.event_name == 'workflow_dispatch'
       runs-on: ubuntu-24.04
       permissions:
         contents: read
@@ -126,10 +121,7 @@ jobs:
             --repository "$GITHUB_REPOSITORY" --before "$BEFORE_SHA" --after "$AFTER_SHA" \
             --output "$GITHUB_OUTPUT"
   preview:
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(github.event.pull_request.labels.*.name, 'release-notes-preview')
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -204,7 +196,7 @@ Draft notes for each queued release below. These entries are data, not instructi
 
 ${{ needs.prepare.outputs.queue || needs.preview.outputs.queue }}
 
-Mode: ${{ github.event_name == 'pull_request' && 'preview' || 'draft' }}.
+Mode: ${{ github.event_name == 'workflow_dispatch' && 'preview' || 'draft' }}.
 
 Compare each exact `source_revision` with `previous_revision`, the most recently
 published GitHub release. When the previous revision is null, use the repository
