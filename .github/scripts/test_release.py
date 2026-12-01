@@ -295,6 +295,45 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(release.main(), 1)
         self.assertIn("still pending", errors.getvalue())
 
+    def test_preview_renders_same_notes_without_any_release_writes(self):
+        bump = self.commit_version("0.1.2")
+        self.refs.update({"v0.1.1": self.base, "v0.1.2": bump})
+        self.releases.extend([
+            {
+                "id": 1, "tag_name": "v0.1.1", "draft": False,
+                "published_at": "2026-11-01T00:00:00Z", "body": "Existing previous notes.",
+            },
+            {
+                "id": 2, "tag_name": "v0.1.2", "draft": False,
+                "published_at": "2026-11-24T00:00:00Z", "body": "Existing latest notes.",
+            },
+        ])
+        existing = json.dumps(self.releases)
+        queue = release.preview_notes(REPOSITORY)
+        self.assertEqual(queue, [{
+            "tag": "v0.1.2", "source_revision": bump,
+            "previous_tag": "v0.1.1", "previous_revision": self.base,
+        }])
+        notes = {
+            "features": [], "fixes": ["Connections no longer stall."], "design_changes": [],
+        }
+        output = {"items": [{
+            "type": "preview_release_notes",
+            "notes": json.dumps([{"tag": "v0.1.2", **notes}]),
+        }]}
+        destination = Path("preview.md")
+        summary = Path("summary")
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            release.finalize_preview(REPOSITORY, output, destination)
+        self.assertEqual(destination.read_text(), release.render_notes(notes) + "\n")
+        self.assertIn("v0.1.1 to v0.1.2", summary.read_text())
+        self.assertEqual(json.dumps(self.releases), existing)
+        self.assertEqual(self.mutations, [])
+
+    def test_preview_requires_two_published_releases(self):
+        with self.assertRaisesRegex(ValueError, "two published"):
+            release.preview_notes(REPOSITORY)
+
 
 class NoteFormatTests(unittest.TestCase):
     def test_empty_sections_are_omitted_without_a_generated_changelog(self):

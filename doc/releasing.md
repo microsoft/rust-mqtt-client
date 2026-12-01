@@ -37,6 +37,18 @@ The agent has read-only repository access. A separate safe-output job validates
 the requested tags and bullet shape and updates only untouched, pending drafts.
 AI summaries still need maintainer review for accuracy before publication.
 
+## Previewing before merge
+
+Add the `release-notes-preview` label to a PR from a branch in this repository.
+The workflow compares the two most recently published releases and runs the same
+AI prompt and bullet formatter using the PR's workflow and helper code.
+
+The preview creates no tags, releases, or publication jobs. Its preparation and
+output jobs have only repository read access; production writer jobs are skipped.
+Read the proposed notes in the **Release metadata** Actions run summary or download
+the `release-notes-preview` artifact. While the label remains, new PR commits
+repeat the preview. Remove the label when finished to avoid unnecessary AI runs.
+
 The workflow only prepares release metadata. It does **not** merge PRs, run the
 [ESRP pipeline](../.azure_pipelines/release.yml), publish to crates.io, or publish
 the GitHub release page. Crate publication and review/publication of the draft
