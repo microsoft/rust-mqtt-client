@@ -121,6 +121,8 @@ jobs:
     uses: ./.github/workflows/advisory-risk-review.lock.yml
     with:
       dry_run: true
+      # gh-aw hashes inputs, not workflow identity, to namespace artifacts.
+      artifact_namespace: advisory-risk-review
 
   release_preparation:
     name: Release preparation dry run
@@ -134,6 +136,7 @@ jobs:
     uses: ./.github/workflows/release-preparation.lock.yml
     with:
       dry_run: true
+      artifact_namespace: release-preparation
 
   required:
     name: Required PR checks

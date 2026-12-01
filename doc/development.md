@@ -162,7 +162,9 @@ its configured YAML path is unchanged.
 
 Reusable workflows use distinct concurrency groups. Agentic artifact downloads
 use the framework's artifact prefix so simultaneous risk-review and release
-preparation dry runs cannot consume each other's outputs. Infrastructure tests
+preparation dry runs cannot consume each other's outputs. Each agentic call must
+pass a distinct `artifact_namespace`: pinned gh-aw hashes only invocation inputs
+and run attempt, not workflow identity, when choosing that prefix. Infrastructure tests
 also regenerate both workflows with pinned gh-aw v1.2.2 and reject stale locks.
 Both lock workflows and the action-pin cache must exist in the committed tree;
 recreating a deleted artifact as an untracked compiler output does not pass.

@@ -5,6 +5,10 @@ name: Release preparation
 on:
   workflow_call:
     inputs:
+      artifact_namespace:
+        description: Unique namespace for this agentic invocation's artifacts
+        required: true
+        type: string
       dry_run:
         description: Validate tags and draft notes without applying writes
         required: true

@@ -5,6 +5,10 @@ name: Dependency advisory risk review
 on:
   workflow_call:
     inputs:
+      artifact_namespace:
+        description: Unique namespace for this agentic invocation's artifacts
+        required: true
+        type: string
       dry_run:
         description: Validate the assessment without changing issues
         required: true
