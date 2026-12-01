@@ -13,6 +13,13 @@ import sys
 from report_advisories import gh
 
 
+NOTE_SECTIONS = (
+    ("features", "Features"),
+    ("fixes", "Fixes"),
+    ("design_changes", "Design Changes"),
+)
+
+
 def git(*arguments):
     result = subprocess.run(["git", *arguments], capture_output=True, text=True, check=False)
     if result.returncode:
@@ -60,11 +67,33 @@ def version_at(commit):
     return version
 
 
-def api(repository, endpoint, **payload):
+def api(repository, endpoint, *, method=None, **payload):
     arguments = ["api", f"repos/{repository}/{endpoint}"]
-    if payload:
-        arguments += ["--method", "POST", "--input", "-"]
+    if method or payload:
+        arguments += ["--method", method or "POST", "--input", "-"]
     return json.loads(gh(*arguments, body=json.dumps(payload) if payload else None))
+
+
+def repository_releases(repository):
+    pages = json.loads(gh(
+        "api", "--method", "GET", "--paginate", "--slurp",
+        f"repos/{repository}/releases", "-f", "per_page=100",
+    ))
+    return [item for page in pages for item in page]
+
+
+def release_for_tag(releases, tag):
+    matches = [item for item in releases if item["tag_name"] == tag]
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one GitHub release for {tag}; found {len(matches)}")
+    return matches[0]
+
+
+def pending_notes(commit):
+    return (
+        f"<!-- release-notes:pending:{commit} -->\n\n"
+        "Release notes are awaiting AI drafting and maintainer review."
+    )
 
 
 def tag_commit(repository, tag):
@@ -94,11 +123,7 @@ def ensure_release(repository, version, commit):
     if tag_commit(repository, tag) != commit:
         raise ValueError(f"Tag {tag} does not point to version-bump commit {commit}")
 
-    pages = json.loads(gh(
-        "api", "--method", "GET", "--paginate", "--slurp",
-        f"repos/{repository}/releases", "-f", "per_page=100",
-    ))
-    releases = [item for page in pages for item in page if item["tag_name"] == tag]
+    releases = [item for item in repository_releases(repository) if item["tag_name"] == tag]
     if len(releases) > 1:
         raise ValueError(f"Multiple GitHub releases found for {tag}")
     if releases:
@@ -106,14 +131,13 @@ def ensure_release(repository, version, commit):
     else:
         api(
             repository, "releases", tag_name=tag, target_commitish=commit, name=tag, draft=True,
-            prerelease="-" in version.split("+", 1)[0], generate_release_notes=True,
-            body=f"Version-bump commit: [{commit}](https://github.com/{repository}/commit/{commit}).",
+            prerelease="-" in version.split("+", 1)[0], body=pending_notes(commit),
         )
         print(f"Created draft GitHub release {tag} at {commit}.")
     return tag
 
 
-def release_push(repository, before, after):
+def version_bumps(before, after):
     if any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (before, after)):
         raise ValueError("Push boundaries must be full, lowercase commit SHAs")
     if before == "0" * 40 or after == "0" * 40:
@@ -134,17 +158,134 @@ def release_push(repository, before, after):
         bumps.append((version, commit))
     if not bumps:
         print("The crate version is unchanged; no release metadata was created.")
-    return [(ensure_release(repository, version, commit), commit) for version, commit in bumps]
+    return bumps
+
+
+def release_push(repository, before, after):
+    return [
+        (ensure_release(repository, version, commit), commit)
+        for version, commit in version_bumps(before, after)
+    ]
+
+
+def prepare_notes(repository, releases):
+    if not releases:
+        return []
+    existing = repository_releases(repository)
+    queue = []
+    for tag, commit in releases:
+        current = release_for_tag(existing, tag)
+        if not current["draft"] or current["body"] != pending_notes(commit):
+            print(f"Preserving existing notes and visibility for {tag}.")
+            continue
+        published = [
+            item for item in existing
+            if not item["draft"] and item["published_at"] and item["tag_name"] != tag
+        ]
+        previous = max(published, key=lambda item: item["published_at"]) if published else None
+        previous_tag = previous["tag_name"] if previous else None
+        previous_commit = tag_commit(repository, previous_tag) if previous_tag else None
+        if previous_tag and previous_commit is None:
+            raise ValueError(f"Previous release tag {previous_tag} is missing")
+        queue.append({
+            "tag": tag, "source_revision": commit,
+            "previous_tag": previous_tag, "previous_revision": previous_commit,
+        })
+    return queue
+
+
+def render_notes(notes):
+    if not isinstance(notes, dict) or set(notes) != {key for key, _ in NOTE_SECTIONS}:
+        raise ValueError("Notes must contain only features, fixes, and design_changes arrays")
+    sections = []
+    for key, title in NOTE_SECTIONS:
+        bullets = notes[key]
+        if not isinstance(bullets, list):
+            raise ValueError(f"{title} must be an array of short bullet strings")
+        for bullet in bullets:
+            if (
+                not isinstance(bullet, str) or not bullet or bullet != bullet.strip()
+                or len(bullet) > 200 or any(ord(char) < 32 or ord(char) == 127 for char in bullet)
+                or bullet.startswith(("- ", "* ", "#", ">", "```"))
+                or "<" in bullet or ">" in bullet
+            ):
+                raise ValueError(f"{title} bullets must be single-line text, 1-200 characters")
+        if bullets:
+            sections.append(f"## {title}\n\n" + "\n".join(f"- {bullet}" for bullet in bullets))
+    return "\n\n".join(sections) if sections else "No user-facing changes."
+
+
+def finalize_notes(repository, before, after, output, staged=False):
+    expected = {f"v{version}": commit for version, commit in version_bumps(before, after)}
+    items = [
+        item for item in output["items"] if item["type"] == "write_release_notes"
+    ]
+    if len(items) != 1:
+        raise ValueError("The agent must submit exactly one release-notes output")
+    proposed = json.loads(items[0]["notes"])
+    if not isinstance(proposed, list):
+        raise ValueError("Release notes must be a JSON array")
+    bodies = {}
+    for note in proposed:
+        if not isinstance(note, dict) or set(note) != {"tag"} | {key for key, _ in NOTE_SECTIONS}:
+            raise ValueError("Each release entry must contain tag and the three note arrays")
+        tag = note["tag"]
+        if not isinstance(tag, str) or tag not in expected or tag in bodies:
+            raise ValueError(f"Unexpected or duplicate release tag: {tag!r}")
+        bodies[tag] = render_notes({key: note[key] for key, _ in NOTE_SECTIONS})
+    releases = repository_releases(repository)
+    for tag, commit in expected.items():
+        current = release_for_tag(releases, tag)
+        if current["draft"] and current["body"] == pending_notes(commit) and tag not in bodies:
+            raise ValueError(f"The agent omitted pending release notes for {tag}")
+    for tag, body in bodies.items():
+        current = release_for_tag(releases, tag)
+        commit = expected[tag]
+        if tag_commit(repository, tag) != commit:
+            raise ValueError(f"Tag {tag} no longer points to version-bump commit {commit}")
+        if not current["draft"] or current["body"] != pending_notes(commit):
+            print(f"Preserving {tag}: its notes or publication status changed.")
+            continue
+        if staged:
+            print(f"Staged notes for {tag}:\n{body}")
+            continue
+        api(repository, f"releases/{current['id']}", method="PATCH", body=body)
+        print(f"Updated draft release notes for {tag}; publication remains manual.")
+
+
+def verify_notes(repository, before, after):
+    releases = repository_releases(repository)
+    for version, commit in version_bumps(before, after):
+        current = release_for_tag(releases, f"v{version}")
+        if current["draft"] and current["body"] == pending_notes(commit):
+            raise ValueError(f"Notes for v{version} are still pending; retry the workflow")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Create tags and draft notes for version bumps.")
+    parser.add_argument("operation", choices=["prepare", "finalize", "verify"])
     parser.add_argument("--repository", required=True)
     parser.add_argument("--before", required=True)
     parser.add_argument("--after", required=True)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
+        if args.operation == "finalize":
+            finalize_notes(
+                args.repository, args.before, args.after,
+                json.loads(Path(os.environ["GH_AW_AGENT_OUTPUT"]).read_text()),
+                staged=os.environ.get("GH_AW_SAFE_OUTPUTS_STAGED") == "true",
+            )
+            return 0
+        if args.operation == "verify":
+            verify_notes(args.repository, args.before, args.after)
+            return 0
         releases = release_push(args.repository, args.before, args.after)
+        queue = prepare_notes(args.repository, releases)
+        if args.output:
+            with args.output.open("a") as output:
+                output.write(f"has_notes={str(bool(queue)).lower()}\n")
+                output.write("queue=" + json.dumps(queue, separators=(",", ":")) + "\n")
         if os.environ.get("GITHUB_STEP_SUMMARY") and releases:
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
                 summary.write("## Release metadata\n\n")

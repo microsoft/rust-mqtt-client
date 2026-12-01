@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -69,6 +69,12 @@ class ReleaseTests(unittest.TestCase):
             return json.dumps([[], self.releases])
         payload = json.loads(body)
         self.mutations.append((endpoint, payload))
+        if endpoint.startswith("releases/"):
+            self.assertIn("PATCH", arguments)
+            self.assertEqual(set(payload), {"body"})
+            current = next(item for item in self.releases if item["id"] == int(endpoint.split("/")[1]))
+            current.update(payload)
+            return json.dumps(current)
         if endpoint == "git/refs":
             self.refs[payload["ref"].removeprefix("refs/tags/")] = payload["sha"]
             return json.dumps(payload)
@@ -76,8 +82,9 @@ class ReleaseTests(unittest.TestCase):
             if self.fail_release:
                 raise RuntimeError("Release creation failed")
             self.assertTrue(payload["draft"])
-            self.assertTrue(payload["generate_release_notes"])
+            self.assertNotIn("generate_release_notes", payload)
             self.assertEqual(self.refs[payload["tag_name"]], payload["target_commitish"])
+            payload.update(id=len(self.releases) + 1, published_at=None)
             self.releases.append(payload)
             return json.dumps(payload)
         self.fail(f"Unexpected GitHub request: {arguments}")
@@ -176,6 +183,142 @@ class ReleaseTests(unittest.TestCase):
             release.release_push(REPOSITORY, bump, self.base)
         with self.assertRaisesRegex(ValueError, "commit SHAs"):
             release.release_push(REPOSITORY, self.base, "main")
+
+    def notes_output(self, entries):
+        return {"items": [{"type": "write_release_notes", "notes": json.dumps(entries)}]}
+
+    def test_previous_release_and_user_facing_note_sections(self):
+        self.refs["v0.1.1"] = self.base
+        self.releases.append({
+            "id": 1, "tag_name": "v0.1.1", "draft": False,
+            "published_at": "2026-11-01T10:00:00Z", "body": "Previous published notes.",
+        })
+        bump = self.commit_version("0.1.2")
+        releases = release.release_push(REPOSITORY, self.base, bump)
+        self.assertEqual(release.prepare_notes(REPOSITORY, releases), [{
+            "tag": "v0.1.2", "source_revision": bump,
+            "previous_tag": "v0.1.1", "previous_revision": self.base,
+        }])
+        notes = {
+            "tag": "v0.1.2",
+            "features": ["Applications can publish messages over WebSocket connections."],
+            "fixes": ["Reconnecting no longer loses pending publish acknowledgements."],
+            "design_changes": ["Configure reconnect behavior when creating the client."],
+        }
+        with self.assertRaisesRegex(ValueError, "still pending"):
+            release.verify_notes(REPOSITORY, self.base, bump)
+        release.finalize_notes(REPOSITORY, self.base, bump, self.notes_output([notes]))
+        self.assertEqual(self.releases[-1]["body"], (
+            "## Features\n\n"
+            "- Applications can publish messages over WebSocket connections.\n\n"
+            "## Fixes\n\n"
+            "- Reconnecting no longer loses pending publish acknowledgements.\n\n"
+            "## Design Changes\n\n"
+            "- Configure reconnect behavior when creating the client."
+        ))
+        self.assertTrue(self.releases[-1]["draft"])
+        release.verify_notes(REPOSITORY, self.base, bump)
+        self.assertEqual(release.prepare_notes(REPOSITORY, releases), [])
+        mutations = len(self.mutations)
+        release.finalize_notes(REPOSITORY, self.base, bump, self.notes_output([notes]))
+        self.assertEqual(len(self.mutations), mutations)
+
+    def test_baseline_uses_most_recent_publication_including_prereleases_not_drafts(self):
+        self.refs.update({"v0.1.0": self.base, "v0.2.0-rc.1": self.base})
+        self.releases.extend([
+            {
+                "id": 1, "tag_name": "v0.1.0", "draft": False,
+                "published_at": "2026-10-01T00:00:00Z",
+            },
+            {
+                "id": 2, "tag_name": "v0.2.0-rc.1", "draft": False,
+                "published_at": "2026-11-01T00:00:00Z",
+            },
+            {"id": 3, "tag_name": "v0.3.0", "draft": True, "published_at": None},
+        ])
+        bump = self.commit_version("0.2.0")
+        releases = release.release_push(REPOSITORY, self.base, bump)
+        self.assertEqual(release.prepare_notes(REPOSITORY, releases)[0]["previous_tag"], "v0.2.0-rc.1")
+
+    def test_first_release_staged_preview_and_human_edits_are_preserved(self):
+        bump = self.commit_version("0.1.2")
+        releases = release.release_push(REPOSITORY, self.base, bump)
+        self.assertIsNone(release.prepare_notes(REPOSITORY, releases)[0]["previous_revision"])
+        output = self.notes_output([{
+            "tag": "v0.1.2", "features": [], "fixes": ["Connections no longer stall."],
+            "design_changes": [],
+        }])
+        mutations = len(self.mutations)
+        release.finalize_notes(REPOSITORY, self.base, bump, output, staged=True)
+        self.assertEqual(len(self.mutations), mutations)
+        self.assertEqual(self.releases[0]["body"], release.pending_notes(bump))
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                self.releases[0].update(body="Maintainer-authored notes.", draft=draft)
+                release.finalize_notes(REPOSITORY, self.base, bump, output)
+                self.assertEqual(len(self.mutations), mutations)
+                self.assertEqual(self.releases[0]["body"], "Maintainer-authored notes.")
+
+    def test_notes_cannot_target_another_release_or_omit_pending_drafts(self):
+        bump = self.commit_version("0.1.2")
+        release.release_push(REPOSITORY, self.base, bump)
+        notes = {"features": [], "fixes": [], "design_changes": []}
+        mutations = len(self.mutations)
+        for entries in (
+            [], [{"tag": "v0.1.1", **notes}],
+            [{"tag": "v0.1.2", **notes}, {"tag": "v0.1.2", **notes}],
+        ):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                release.finalize_notes(REPOSITORY, self.base, bump, self.notes_output(entries))
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            release.finalize_notes(REPOSITORY, self.base, bump, {"items": []})
+        self.refs["v0.1.2"] = self.base
+        with self.assertRaisesRegex(ValueError, "no longer points"):
+            release.finalize_notes(
+                REPOSITORY, self.base, bump, self.notes_output([{"tag": "v0.1.2", **notes}]),
+            )
+        self.assertEqual(len(self.mutations), mutations)
+
+    def test_cli_handoff_and_pending_notes_failure(self):
+        bump = self.commit_version("0.1.2")
+        arguments = [
+            "--repository", REPOSITORY, "--before", self.base, "--after", bump,
+        ]
+        output = Path("job-output")
+        with patch("sys.argv", ["release.py", "prepare", *arguments, "--output", str(output)]):
+            self.assertEqual(release.main(), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual(values["has_notes"], "true")
+        self.assertEqual(json.loads(values["queue"])[0]["source_revision"], bump)
+        errors = io.StringIO()
+        with patch("sys.argv", ["release.py", "verify", *arguments]), redirect_stderr(errors):
+            self.assertEqual(release.main(), 1)
+        self.assertIn("still pending", errors.getvalue())
+
+
+class NoteFormatTests(unittest.TestCase):
+    def test_empty_sections_are_omitted_without_a_generated_changelog(self):
+        self.assertEqual(release.render_notes({
+            "features": [], "fixes": ["Connections no longer stall."], "design_changes": [],
+        }), "## Fixes\n\n- Connections no longer stall.")
+        self.assertEqual(release.render_notes({
+            "features": [], "fixes": [], "design_changes": [],
+        }), "No user-facing changes.")
+
+    def test_only_short_single_line_bullets_and_known_sections_are_accepted(self):
+        notes = {"features": [], "fixes": [], "design_changes": []}
+        self.assertEqual(
+            release.render_notes({**notes, "fixes": ["A" * 200]}), "## Fixes\n\n- " + "A" * 200,
+        )
+        for bullet in ("", "A" * 201, "two\nlines", "- Already prefixed", "## Heading", "<b>HTML</b>"):
+            with self.subTest(bullet=bullet), self.assertRaises(ValueError):
+                release.render_notes({**notes, "fixes": [bullet]})
+        for invalid in (
+            {**notes, "infrastructure": ["Update CI."]}, {**notes, "features": "not an array"},
+            {"features": [], "fixes": []},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                release.render_notes(invalid)
 
 
 if __name__ == "__main__":
