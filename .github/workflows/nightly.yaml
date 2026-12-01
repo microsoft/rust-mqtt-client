@@ -20,21 +20,24 @@
 name: 'Nightly'
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/nightly.yaml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
-      - 'Makefile'
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        required: true
+        type: boolean
   schedule:
     - cron: '0 11 * * *'   # 11:00 UTC (04:00 PT) daily. Scheduled runs fire on the default branch only.
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        default: false
+        type: boolean
 
 # PR validation must not cancel the scheduled run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: nightly-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -111,7 +114,7 @@ jobs:
   notify:
     name: Report failure
     needs: [test, links]
-    if: failure() && github.event_name != 'pull_request'
+    if: failure() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:

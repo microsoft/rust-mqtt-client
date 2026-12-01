@@ -45,9 +45,10 @@ PRs changing the root `Cargo.toml`, `Cargo.lock`, `.cargo/` configuration, or
 `deny.toml` run the full latest/minimum-direct matrix and receive a
 **Dependency advisory validation** check, including changes to comments,
 formatting, additions, and deletions. Changes to the advisory workflow, pinned
-Rust toolchain, or reporting script also run the matrix.
-GitHub path filters select these PRs; there is no TOML parsing or section filtering.
-Other PRs do not run the advisory workflow.
+Rust/Python toolchains, or reporting script also run the matrix.
+The [PR coordinator](development.md#pr-validation-routing) selects these PRs;
+there is no TOML parsing or section filtering. Other PRs skip advisory validation
+unless they change the coordinator itself, which validates every route.
 
 The matrix scans the exact PR head using the same pinned tool and resolution
 commands as scheduled runs. PR runs use `dry_run: true` to validate and
@@ -124,8 +125,8 @@ The [automated Copilot assessment](../.github/workflows/advisory-risk-review.md)
 provides evidence and recommendations in an issue comment. It does not decide
 exceptions, change dependencies, or replace maintainer review.
 
-Same-repository PRs changing the review workflow, action pin cache, or advisory
-scripts use a test review (`dry_run: true`) to validate the workflow.
+Same-repository PRs selected by the coordinator for review-workflow, action-pin
+cache, advisory-script, or Python-pin changes use a test review (`dry_run: true`).
 Manual runs can select the same option and use `issue_number` to choose a report.
 Test reviews generate and verify a new AI assessment from one complete saved scan
 report, including a closed or already reviewed finding. They consume AI credits

@@ -50,9 +50,10 @@ never in activation's dependency ancestry.
 
 ## PR self-validation
 
-PRs changing release preparation or its inputs run a **dry run**. Dry-run
-planning and preview validation have read-only repository permissions. The production tag
-and draft-release jobs run only for publishing-mode pushes, never for PRs.
+[PR checks](development.md#pr-validation-routing) selects a **dry run** when
+release preparation or its inputs change. Dry-run planning and preview
+validation have read-only repository permissions. The production tag
+and draft-release jobs run only for production pushes, never for PRs.
 Both the workflow and the Python entry point enforce dry-run mode on PRs.
 
 Dry runs compare GitHub's test merge with its actual first parent, including

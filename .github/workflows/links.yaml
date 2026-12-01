@@ -3,9 +3,11 @@
 name: 'Documentation links'
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths: &inputs
+  push:
+    branches: [main]
+    paths:
       - '.github/workflows/**'
       - '**/*.md'
       - 'doc/**'
@@ -15,12 +17,9 @@ on:
       - 'Cargo.toml'
       - 'deny.toml'
       - 'LICENSE'
-  push:
-    branches: [main]
-    paths: *inputs
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: links-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:

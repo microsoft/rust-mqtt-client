@@ -25,15 +25,25 @@ name: 'Interop'
 
 on:
   workflow_call:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        required: true
+        type: boolean
   schedule:
     # 13:00 UTC (06:00 PT) daily -- staggered an hour after `fuzz.yaml` so the
     # scheduled workloads don't pile onto the same runner minute.
     - cron: '0 13 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        default: false
+        type: boolean
 
 # One run per PR or branch at a time.
 concurrency:
-  group: interop-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: interop-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -269,7 +279,7 @@ jobs:
   notify:
     name: Report failure
     needs: [interop, coverage]
-    if: failure() && github.event_name != 'pull_request'
+    if: failure() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:

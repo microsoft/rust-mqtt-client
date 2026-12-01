@@ -3,15 +3,12 @@
 name: 'Dependency advisories'
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/advisories.yaml'
-      - '.github/scripts/report_advisories.py'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'deny.toml'
-      - 'rust-toolchain.toml'
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Validate without changing issues or dispatching risk reviews
+        required: true
+        type: boolean
   schedule:
     - cron: '30 11 * * *'   # Daily, staggered after Nightly and before Fuzz.
   workflow_dispatch:
@@ -23,7 +20,7 @@ on:
         type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: dependency-advisories-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
   # Superseded PRs can stop; issue-reporting runs must finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

@@ -3,13 +3,12 @@
 # gh aw compile advisory-risk-review --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14
 name: Dependency advisory risk review
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/advisory-risk-review.md'
-      - '.github/workflows/advisory-risk-review.lock.yml'
-      - '.github/aw/actions-lock.json'
-      - '.github/scripts/review_advisories.py'
-      - '.github/scripts/report_advisories.py'
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Validate the assessment without changing issues
+        required: true
+        type: boolean
   issues:
     types: [labeled]
   workflow_dispatch:
@@ -43,6 +42,8 @@ permissions:
   # Requires the organization's Copilot CLI billing policy to be enabled.
   copilot-requests: write
 engine: copilot
+# Embed the proposed prompt instead of loading the PR base's author file at runtime.
+inlined-imports: true
 timeout-minutes: 20
 max-ai-credits: 200
 checkout:
@@ -147,13 +148,13 @@ jobs:
         if: env.DRY_RUN == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: safe-outputs-items
+          name: ${{ needs.agent.outputs.artifact_prefix }}safe-outputs-items
           path: ${{ runner.temp }}/advisory-preview
       - name: Download the generated test assessment
         if: env.DRY_RUN == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: agent-output-fallback
+          name: ${{ needs.agent.outputs.artifact_prefix }}agent-output-fallback
           path: ${{ runner.temp }}/advisory-preview
       - name: Clear pending-review labels or verify test results
         env:
@@ -168,6 +169,27 @@ jobs:
             --dry-run "$DRY_RUN" \
             --staged-outcomes "$STAGED_OUTCOMES" \
             --agent-output "$AGENT_OUTPUT"
+  verify:
+    needs: [prepare, agent, detection, safe_outputs, finalize]
+    detection-gate: status-only
+    if: always() && (github.event_name == 'pull_request' || inputs.dry_run == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require a complete unposted risk assessment
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          HAS_REVIEWS: ${{ needs.prepare.outputs.has_reviews }}
+          AGENT_RESULT: ${{ needs.agent.result }}
+          DETECTION_RESULT: ${{ needs.detection.result }}
+          OUTPUT_RESULT: ${{ needs.safe_outputs.result }}
+          FINALIZE_RESULT: ${{ needs.finalize.result }}
+        run: |
+          if [ "$PREPARE_RESULT:$HAS_REVIEWS:$AGENT_RESULT:$DETECTION_RESULT:$OUTPUT_RESULT:$FINALIZE_RESULT" != "success:true:success:success:success:success" ]; then
+            echo "::error::Advisory risk review dry run did not generate and verify an unposted assessment."
+            exit 1
+          fi
 ---
 
 # Dependency advisory risk assessment

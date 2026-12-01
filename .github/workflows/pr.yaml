@@ -21,10 +21,16 @@ jobs:
     outputs:
       source: ${{ steps.select.outputs.source }}
       interop: ${{ steps.select.outputs.interop }}
+      infrastructure: ${{ steps.select.outputs.infrastructure }}
+      links: ${{ steps.select.outputs.links }}
+      nightly: ${{ steps.select.outputs.nightly }}
+      advisories: ${{ steps.select.outputs.advisories }}
+      advisory_review: ${{ steps.select.outputs.advisory_review }}
+      release_preparation: ${{ steps.select.outputs.release_preparation }}
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
-        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        ref: ${{ github.sha }}
         fetch-depth: 0
         persist-credentials: false
 
@@ -33,17 +39,19 @@ jobs:
       with:
         python-version-file: .python-version
 
-    - name: Select source and interop work
+    - name: Select PR validation workflows
       id: select
       env:
         EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        TRUSTED_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
       run: |
         python3 .github/scripts/pr_checks.py select \
           --event "$EVENT_NAME" \
           --base "$BASE_SHA" \
           --head "$HEAD_SHA" \
+          --trusted-pr "$TRUSTED_PR" \
           --output "$GITHUB_OUTPUT"
 
   source:
@@ -61,17 +69,82 @@ jobs:
       contents: read
       issues: write
     uses: ./.github/workflows/interop.yaml
+    with:
+      dry_run: ${{ github.event_name == 'pull_request' }}
+
+  infrastructure:
+    name: Infrastructure tests
+    needs: changes
+    if: needs.changes.outputs.infrastructure == 'true'
+    uses: ./.github/workflows/advisory-tests.yaml
+
+  links:
+    name: Documentation links
+    needs: changes
+    if: needs.changes.outputs.links == 'true'
+    uses: ./.github/workflows/links.yaml
+
+  nightly:
+    name: Nightly self-validation
+    needs: changes
+    if: needs.changes.outputs.nightly == 'true'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/nightly.yaml
+    with:
+      dry_run: true
+
+  advisories:
+    name: Dependency advisory validation
+    needs: changes
+    if: needs.changes.outputs.advisories == 'true'
+    # Publishing jobs are skipped on PRs but the reusable workflow declares their permissions.
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    uses: ./.github/workflows/advisories.yaml
+    with:
+      dry_run: true
+
+  advisory_review:
+    name: Advisory risk review dry run
+    needs: changes
+    if: needs.changes.outputs.advisory_review == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+      pull-requests: write
+      copilot-requests: write
+    uses: ./.github/workflows/advisory-risk-review.lock.yml
+    with:
+      dry_run: true
+
+  release_preparation:
+    name: Release preparation dry run
+    needs: changes
+    if: needs.changes.outputs.release_preparation == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+      copilot-requests: write
+    uses: ./.github/workflows/release-preparation.lock.yml
+    with:
+      dry_run: true
 
   required:
     name: Required PR checks
-    needs: [changes, source, interop]
+    needs: [changes, source, interop, infrastructure, links, nightly, advisories, advisory_review, release_preparation]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
-        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        ref: ${{ github.sha }}
         persist-credentials: false
 
     - name: Setup Python (pinned via .python-version)
@@ -86,10 +159,34 @@ jobs:
         INTEROP_REQUIRED: ${{ needs.changes.outputs.interop }}
         SOURCE_RESULT: ${{ needs.source.result }}
         INTEROP_RESULT: ${{ needs.interop.result }}
+        INFRASTRUCTURE_REQUIRED: ${{ needs.changes.outputs.infrastructure }}
+        INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
+        LINKS_REQUIRED: ${{ needs.changes.outputs.links }}
+        LINKS_RESULT: ${{ needs.links.result }}
+        NIGHTLY_REQUIRED: ${{ needs.changes.outputs.nightly }}
+        NIGHTLY_RESULT: ${{ needs.nightly.result }}
+        ADVISORIES_REQUIRED: ${{ needs.changes.outputs.advisories }}
+        ADVISORIES_RESULT: ${{ needs.advisories.result }}
+        ADVISORY_REVIEW_REQUIRED: ${{ needs.changes.outputs.advisory_review }}
+        ADVISORY_REVIEW_RESULT: ${{ needs.advisory_review.result }}
+        RELEASE_PREPARATION_REQUIRED: ${{ needs.changes.outputs.release_preparation }}
+        RELEASE_PREPARATION_RESULT: ${{ needs.release_preparation.result }}
       run: |
         python3 .github/scripts/pr_checks.py verify \
           --selection-result "$SELECTION_RESULT" \
           --source "$SOURCE_REQUIRED" \
           --interop "$INTEROP_REQUIRED" \
           --source-result "$SOURCE_RESULT" \
-          --interop-result "$INTEROP_RESULT"
+          --interop-result "$INTEROP_RESULT" \
+          --infrastructure "$INFRASTRUCTURE_REQUIRED" \
+          --infrastructure-result "$INFRASTRUCTURE_RESULT" \
+          --links "$LINKS_REQUIRED" \
+          --links-result "$LINKS_RESULT" \
+          --nightly "$NIGHTLY_REQUIRED" \
+          --nightly-result "$NIGHTLY_RESULT" \
+          --advisories "$ADVISORIES_REQUIRED" \
+          --advisories-result "$ADVISORIES_RESULT" \
+          --advisory-review "$ADVISORY_REVIEW_REQUIRED" \
+          --advisory-review-result "$ADVISORY_REVIEW_RESULT" \
+          --release-preparation "$RELEASE_PREPARATION_REQUIRED" \
+          --release-preparation-result "$RELEASE_PREPARATION_RESULT"

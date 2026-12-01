@@ -3,16 +3,12 @@
 # gh aw compile release-preparation --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14
 name: Release preparation
 on:
-  pull_request:
-    max-stack: -1
-    paths:
-      - '.github/workflows/release-preparation.md'
-      - '.github/workflows/release-preparation.lock.yml'
-      - '.github/aw/actions-lock.json'
-      - '.github/scripts/prepare_release.py'
-      - '.github/scripts/report_advisories.py'
-      - '.python-version'
-      - 'Cargo.toml'
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Validate tags and draft notes without applying writes
+        required: true
+        type: boolean
   push:
     branches: [main, 'release/**']
   roles: all
@@ -20,7 +16,7 @@ on:
   status-comment: false
   stale-check: full
 env:
-  DRY_RUN: &dry-run ${{ github.event_name == 'pull_request' }}
+  DRY_RUN: &dry-run ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
 if: >-
   !cancelled() && needs.prepare.result == 'success' &&
   (needs.prepare.outputs.dry_run == 'false' || needs.prepare.outputs.has_notes == 'true') &&
@@ -78,7 +74,7 @@ safe-outputs:
     write-release-notes:
       description: Validate user-facing bullets and create missing draft releases without editing existing releases.
       if: >-
-        github.event_name == 'push' &&
+        github.event_name == 'push' && inputs.dry_run != true &&
         needs.agent.result == 'success' &&
         needs.detection.outputs.detection_conclusion == 'success'
       runs-on: ubuntu-24.04
@@ -211,7 +207,7 @@ jobs:
       - name: Download generated draft notes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{agent,agent-output-fallback}'
+          pattern: '{${{ needs.agent.outputs.artifact_prefix }}agent,${{ needs.agent.outputs.artifact_prefix }}agent-output-fallback}'
           merge-multiple: true
           path: ${{ runner.temp }}/release-preparation-preview
       - name: Validate draft notes without creating tags or releases

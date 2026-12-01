@@ -11,9 +11,20 @@ import sys
 
 
 ROUTING_INPUTS = {".github/workflows/pr.yaml", ".github/scripts/pr_checks.py"}
+CHECKS = {
+    "source": "Source validation",
+    "interop": "Interop",
+    "infrastructure": "Infrastructure tests",
+    "links": "Documentation links",
+    "nightly": "Nightly self-validation",
+    "advisories": "Dependency advisories",
+    "advisory_review": "Advisory risk review",
+    "release_preparation": "Release preparation",
+}
 BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
+    ".github/workflows/fuzz.yaml",
     "Makefile",
     "rustfmt.toml",
     ".rustfmt.toml",
@@ -21,33 +32,99 @@ SOURCE_INPUTS = {
     ".clippy.toml",
     "deny.toml",
 }
+AGENTIC_INPUTS = {
+    ".github/workflows/advisory-risk-review.md",
+    ".github/workflows/advisory-risk-review.lock.yml",
+    ".github/workflows/release-preparation.md",
+    ".github/workflows/release-preparation.lock.yml",
+    ".github/aw/actions-lock.json",
+}
+PR_INPUTS = {
+    "infrastructure": {
+        ".github/workflows/advisory-tests.yaml", ".github/workflows/interop.yaml",
+        ".python-version", "Makefile", *AGENTIC_INPUTS,
+    },
+    "links": {"Cargo.toml", "deny.toml", "LICENSE"},
+    "nightly": {
+        ".github/workflows/nightly.yaml", "Cargo.toml", "Cargo.lock",
+        "rust-toolchain.toml", "Makefile",
+    },
+    "advisories": {
+        ".github/workflows/advisories.yaml", ".github/scripts/report_advisories.py",
+        "Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain.toml", ".python-version",
+    },
+    "advisory_review": {
+        ".github/workflows/advisory-risk-review.md",
+        ".github/workflows/advisory-risk-review.lock.yml",
+        ".github/aw/actions-lock.json", ".github/scripts/review_advisories.py",
+        ".github/scripts/report_advisories.py", ".python-version",
+    },
+    "release_preparation": {
+        ".github/workflows/release-preparation.md",
+        ".github/workflows/release-preparation.lock.yml",
+        ".github/aw/actions-lock.json", ".github/scripts/prepare_release.py",
+        ".github/scripts/report_advisories.py", ".python-version", "Cargo.toml",
+    },
+}
 
 
-def select_checks(paths):
-    source = False
-    interop = False
+def select_checks(paths, event="pull_request", trusted_pr=True):
+    if event not in {"pull_request", "push"}:
+        raise ValueError(f"Unsupported event: {event}")
+    # The scheduled fuzz workflow is planned for replacement by OneFuzz.
+    # PR fuzz validation stays limited to Source's compile guard; no smoke run.
+    selected = dict.fromkeys(CHECKS, False)
     for path in paths:
+        if path in ROUTING_INPUTS:
+            selected = dict.fromkeys(CHECKS, True)
+            break
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
         # Interop-only Rust edits select full Source validation for formatting/Clippy,
         # which also reruns the library matrix and fuzz compile guard. Revisit this
         # broad selection if more granular checks become worthwhile.
         if (
-            path in ROUTING_INPUTS | SOURCE_INPUTS
+            path in SOURCE_INPUTS
             or build_input
             or path.endswith((".rs", "/Cargo.toml", "/Cargo.lock"))
         ):
-            source = True
+            selected["source"] = True
         if (
-            path in ROUTING_INPUTS
-            or build_input
+            build_input
             or path in {"Makefile", ".github/workflows/interop.yaml"}
             or path.startswith(("src/", "tests/"))
         ):
-            interop = True
-    return source, interop
+            selected["interop"] = True
+        for check, inputs in PR_INPUTS.items():
+            if path in inputs:
+                selected[check] = True
+        if path.startswith((".github/scripts/", "tests/interop/fixtures/")):
+            selected["infrastructure"] = True
+        if (
+            path.endswith(".md")
+            or path.startswith((".github/workflows/", "doc/", "src/", "examples/"))
+        ):
+            selected["links"] = True
+        if path.startswith(".cargo/"):
+            selected["nightly"] = True
+            selected["advisories"] = True
+    if event == "push":
+        return {
+            check: enabled and check in {"source", "interop"}
+            for check, enabled in selected.items()
+        }
+    if not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
+        selected["advisory_review"] = False
+        selected["release_preparation"] = False
+        selected["infrastructure"] = True
+        print(
+            "Fork PR: authenticated AI self-validation is not selected. "
+            "Infrastructure tests and generated-workflow validation run instead; "
+            "this is limited validation, not an end-to-end AI dry run."
+        )
+    return selected
 
 
-def select_revisions(event, base, head):
+def select_revisions(event, base, head, trusted_pr):
     if event not in {"pull_request", "push"}:
         raise ValueError(f"Unsupported event: {event}")
     if not all(re.fullmatch(r"[0-9a-f]{40}", revision) for revision in (base, head)):
@@ -62,58 +139,76 @@ def select_revisions(event, base, head):
             check=True, capture_output=True, text=True,
         )
         print("Initial branch push; selecting all source and interop checks.")
-        return True, True
+        return {check: check in {"source", "interop"} for check in CHECKS}
     separator = "..." if event == "pull_request" else ".."
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}", "--"],
         check=True, capture_output=True,
     )
-    return select_checks(os.fsdecode(path) for path in result.stdout.split(b"\0") if path)
+    return select_checks(
+        (os.fsdecode(path) for path in result.stdout.split(b"\0") if path),
+        event=event, trusted_pr=trusted_pr,
+    )
 
 
-def verify_checks(selection_result, source, interop, source_result, interop_result):
+def verify_checks(selection_result, selected, results):
     if selection_result != "success":
         raise ValueError(f"Input selection did not succeed: {selection_result}")
-    expected_source = {"true": "success", "false": "skipped"}.get(source)
-    if expected_source is None or source_result != expected_source:
-        raise ValueError(
-            f"Source validation did not match its selection: selected={source}, result={source_result}"
-        )
-    expected_interop = {"true": "success", "false": "skipped"}.get(interop)
-    if expected_interop is None or interop_result != expected_interop:
-        raise ValueError(f"Interop did not match its selection: selected={interop}, result={interop_result}")
+    if set(selected) != set(CHECKS) or set(results) != set(CHECKS):
+        raise ValueError("Selection and results must contain every known PR validation workflow")
+    for check, label in CHECKS.items():
+        expected = {"true": "success", "false": "skipped"}.get(selected[check])
+        if expected is None or results[check] != expected:
+            raise ValueError(
+                f"{label} did not match its selection: "
+                f"selected={selected[check]}, result={results[check]}"
+            )
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Select and verify source and interop checks.")
+    parser = argparse.ArgumentParser(description="Select and verify PR validation workflows.")
     operations = parser.add_subparsers(dest="operation", required=True)
     select = operations.add_parser("select")
     select.add_argument("--event", required=True, choices=["pull_request", "push"])
     select.add_argument("--base", required=True)
     select.add_argument("--head", required=True)
+    select.add_argument("--trusted-pr", required=True, choices=["true", "false"])
     select.add_argument("--output", required=True, type=Path)
     verify = operations.add_parser("verify")
     verify.add_argument("--selection-result", required=True)
-    verify.add_argument("--source", required=True)
-    verify.add_argument("--interop", required=True)
-    verify.add_argument("--source-result", required=True)
-    verify.add_argument("--interop-result", required=True)
+    for check in CHECKS:
+        option = check.replace("_", "-")
+        verify.add_argument(f"--{option}", required=True)
+        verify.add_argument(f"--{option}-result", required=True)
     args = parser.parse_args()
     try:
         if args.operation == "select":
-            source, interop = select_revisions(args.event, args.base, args.head)
-            with args.output.open("a") as output:
-                output.write(f"source={str(source).lower()}\ninterop={str(interop).lower()}\n")
-            print(f"Selected source={str(source).lower()}, interop={str(interop).lower()}.")
-        else:
-            verify_checks(
-                args.selection_result, args.source, args.interop,
-                args.source_result, args.interop_result,
+            selected = select_revisions(
+                args.event, args.base, args.head, args.trusted_pr == "true",
             )
-            if args.source == "false" and args.interop == "false":
+            with args.output.open("a") as output:
+                for check, enabled in selected.items():
+                    output.write(f"{check}={str(enabled).lower()}\n")
+            labels = [CHECKS[check] for check, enabled in selected.items() if enabled]
+            print(f"Selected workflows: {', '.join(labels) or 'none'}.")
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+                    summary.write("## Selected PR validation\n\n")
+                    summary.write("\n".join(f"- {label}" for label in labels) or "None.")
+                    summary.write("\n")
+                    if args.event == "pull_request" and args.trusted_pr == "false":
+                        summary.write(
+                            "\nFork PR: authenticated AI dry runs are not performed. "
+                            "Affected inputs receive infrastructure tests and generated-workflow "
+                            "validation only; trusted-branch AI validation is still needed.\n"
+                        )
+        else:
+            selected = {check: getattr(args, check) for check in CHECKS}
+            results = {check: getattr(args, f"{check}_result") for check in CHECKS}
+            verify_checks(args.selection_result, selected, results)
+            print("All selected PR validation workflows passed.")
+            if selected["source"] == "false" and selected["interop"] == "false":
                 print("No source or interop inputs changed; no build or broker was required.")
-            else:
-                print("All selected source and interop checks passed.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
         if isinstance(detail, bytes):

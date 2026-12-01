@@ -110,3 +110,59 @@ changing durable repository or external-service state. Reports and validation
 artifacts are still produced. PR validation must enforce this mode rather than
 allow a caller to enable mutations. Workflows without state-changing actions do
 not need a dry-run option.
+
+## PR validation routing
+
+[PR checks](../.github/workflows/pr.yaml) is the sole PR event coordinator.
+Its [selector](../.github/scripts/pr_checks.py) uses the complete PR diff from
+the merge base, including deleted paths and both sides of renames. Selections
+are additive; changing the coordinator or selector validates every target.
+
+| Target | Relevant inputs |
+| --- | --- |
+| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source or Fuzz workflow |
+| Interop | Any library or test file, shared build inputs, Interop workflow |
+| Infrastructure | Automation scripts, Interop fixtures and workflow, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
+| Local documentation links | Markdown, documentation, workflows, library/example files, root manifest, deny policy, license |
+| Nightly self-validation | Its workflow, root Cargo files, Cargo configuration, Rust pin, Makefile |
+| Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
+| Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
+| Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
+
+Shared build inputs include the root Cargo manifest/lockfile, build script,
+Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
+select the whole Source package for formatting/Clippy, including the library
+matrix and fuzz compile guard; finer-grained selection is deferred.
+
+The final **Required PR checks** result requires selection to succeed, every
+selected reusable workflow to succeed, and every unselected workflow to be
+skipped. A missing result, failure, cancellation, unexpected skip, or unexpected
+execution fails the gate. Dry-run AI workflows also require actual generated
+output and successful validation, not just a successful preparation job.
+
+Fork PRs cannot perform authenticated AI dry runs. Affected inputs instead
+select infrastructure tests and deterministic regeneration of the pinned
+agentic workflows. The selection summary explicitly reports this limited
+coverage: it is not end-to-end AI validation. A maintainer still needs a
+same-repository branch to validate the authenticated path.
+
+**Fuzz is an explicit exception.** Its current scheduled implementation is
+planned for replacement by OneFuzz. PRs retain the existing Source compile
+guard only; no fuzz smoke run or required fuzz execution is introduced.
+
+Scheduled and manual operational triggers remain on their owning workflows.
+Interop and Nightly also accept `dry_run` to suppress failure-issue creation
+without shortening their test workloads; PR events suppress those writes even
+if a caller passes `false`.
+Dry-run and operational runs have separate concurrency groups so validation
+cannot cancel a live check.
+Main pushes retain coordinated Source/Interop checks and the independent
+Infrastructure/Links push checks. Azure Pipelines crate publication is separate;
+its configured YAML path is unchanged.
+
+Reusable workflows use distinct concurrency groups. Agentic artifact downloads
+use the framework's artifact prefix so simultaneous risk-review and release
+preparation dry runs cannot consume each other's outputs. Infrastructure tests
+also regenerate both workflows with pinned gh-aw v1.2.2 and reject stale locks.
+Both lock workflows and the action-pin cache must exist in the committed tree;
+recreating a deleted artifact as an untracked compiler output does not pass.
