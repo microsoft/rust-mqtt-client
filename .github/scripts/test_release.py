@@ -75,7 +75,10 @@ class ReleaseTests(unittest.TestCase):
         if endpoint == "releases":
             if self.fail_release:
                 raise RuntimeError("Release creation failed")
-            if any(item["tag_name"] == payload["tag_name"] for item in self.releases):
+            if any(
+                item["tag_name"] == payload["tag_name"] and not item["draft"]
+                for item in self.releases
+            ):
                 raise RuntimeError("Release already exists")
             self.assertTrue(payload["draft"])
             self.assertNotIn("generate_release_notes", payload)
@@ -329,14 +332,42 @@ class ReleaseTests(unittest.TestCase):
             return original_lookup(repository, tag)
 
         with patch.object(release, "tag_commit", side_effect=publish_during_tag_lookup):
-            with self.assertRaisesRegex(RuntimeError, "already exists"):
-                release.finalize_notes(REPOSITORY, self.base, bump, output)
+            release.finalize_notes(REPOSITORY, self.base, bump, output)
         self.assertEqual(self.releases, [{
             "tag_name": "v0.1.2", "body": "Maintainer-authored and published.", "draft": False,
         }])
         release.finalize_notes(REPOSITORY, self.base, bump, output)
         self.assertEqual(self.releases[0]["body"], "Maintainer-authored and published.")
         self.assertFalse(self.releases[0]["draft"])
+
+    def test_successful_duplicate_draft_creation_fails_and_preserves_manual_notes(self):
+        bump = self.commit_version("0.1.2")
+        release.release_push(REPOSITORY, self.base, bump)
+        output = self.notes_output([{
+            "tag": "v0.1.2", "features": [], "fixes": ["Connections no longer stall."],
+            "design_changes": [],
+        }])
+        manual = {
+            "id": 100, "tag_name": "v0.1.2", "draft": True, "body": "Maintainer-authored notes.",
+        }
+        original_api = release.api
+
+        def race_during_creation(repository, endpoint, **payload):
+            if endpoint == "releases" and payload:
+                self.releases.append(manual.copy())
+            return original_api(repository, endpoint, **payload)
+
+        with patch.object(release, "api", side_effect=race_during_creation):
+            with self.assertRaisesRegex(ValueError, "Multiple GitHub releases.*before retrying"):
+                release.finalize_notes(REPOSITORY, self.base, bump, output)
+        self.assertEqual(len(self.releases), 2)
+        self.assertEqual(self.releases[0], manual)
+        self.assertEqual(self.releases[1]["body"], "## Fixes\n\n- Connections no longer stall.")
+        self.releases.pop()
+        mutations = len(self.mutations)
+        release.finalize_notes(REPOSITORY, self.base, bump, output)
+        self.assertEqual(self.releases, [manual])
+        self.assertEqual(len(self.mutations), mutations)
 
     def test_notes_cannot_target_another_release_or_omit_missing_releases(self):
         bump = self.commit_version("0.1.2")

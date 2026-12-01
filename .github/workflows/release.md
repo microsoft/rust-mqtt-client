@@ -7,6 +7,7 @@ on:
     branches: [main, 'release/**']
   roles: all
   status-comment: false
+if: needs.prepare.outputs.has_notes == 'true'
 concurrency:
   group: release-metadata-${{ github.repository }}
   job-discriminator: ${{ github.run_id }}

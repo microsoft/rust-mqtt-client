@@ -78,7 +78,10 @@ def repository_releases(repository):
 def find_release(releases, tag):
     matches = [item for item in releases if item["tag_name"] == tag]
     if len(matches) > 1:
-        raise ValueError(f"Multiple GitHub releases found for {tag}")
+        raise ValueError(
+            f"Multiple GitHub releases found for {tag}; inspect and remove unwanted duplicate "
+            "drafts before retrying"
+        )
     return matches[0] if matches else None
 
 
@@ -220,16 +223,22 @@ def finalize_notes(repository, before, after, output, staged=False):
         commit = expected[tag]
         if tag_commit(repository, tag) != commit:
             raise ValueError(f"Tag {tag} no longer points to version-bump commit {commit}")
-        if find_release(releases, tag) is not None:
+        if find_release(repository_releases(repository), tag) is not None:
             print(f"Preserving {tag}: a GitHub release already exists.")
             continue
         if staged:
             print(f"Staged notes for {tag}:\n{body}")
             continue
-        api(
+        created = api(
             repository, "releases", tag_name=tag, target_commitish=commit, name=tag, draft=True,
             prerelease="-" in tag.split("+", 1)[0], body=body,
         )
+        current = find_release(repository_releases(repository), tag)
+        if current is None or current["id"] != created["id"]:
+            raise ValueError(
+                f"Could not uniquely verify new release {created['id']} for {tag}; "
+                "inspect the releases before retrying"
+            )
         print(f"Created draft release notes for {tag}; publication remains manual.")
 
 

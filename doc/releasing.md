@@ -39,6 +39,8 @@ the requested tags and bullet shape and creates the draft only after the agent
 and threat detection succeed. It never edits an existing release: maintainer
 edits and publication cannot race with an automated body update.
 AI summaries still need maintainer review for accuracy before publication.
+When no release notes are queued, AI activation and generation are skipped;
+preparation and the final status check still run.
 
 The workflow only prepares release metadata. It does **not** merge PRs, run the
 [ESRP pipeline](../.azure_pipelines/release.yml), publish to crates.io, or publish
@@ -50,8 +52,11 @@ separate work.
 
 - Automation owns draft creation. Wait for the workflow to finish, then review,
   edit, and publish its draft. Do not manually create another release for the
-  same tag while it runs: GitHub permits duplicate drafts, and competing manual
-  creation is outside this workflow's coordination and may require manual cleanup.
+  same tag while it runs: GitHub permits duplicate drafts. The workflow rechecks
+  for existing releases before creation and verifies the new release's identity
+  and uniqueness afterward. Detected duplicates fail explicitly; inspect the
+  same-tag drafts and remove unwanted duplicates before retrying. The workflow
+  never deletes or edits an existing release automatically.
 - Allow the workflow's repository-scoped `GITHUB_TOKEN` to create tags and GitHub
   releases (`contents: write`). Existing tag rules must permit creation by the
   automation identity; do not allow existing release tags to be moved.
