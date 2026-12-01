@@ -114,13 +114,13 @@ jobs:
       if: matrix.kubernetes
       uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
-        version: 'v3.16.3'
+        version: 'v4.3.2'
 
     - name: Install k3d
       if: matrix.kubernetes
       run: |
         curl -fsSL -o /usr/local/bin/k3d \
-          https://github.com/k3d-io/k3d/releases/download/v5.7.5/k3d-linux-amd64
+          https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
         chmod +x /usr/local/bin/k3d
         k3d version
 
@@ -180,9 +180,9 @@ jobs:
         shared-key: coverage
 
     - name: Install cargo tooling
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
-        tool: cargo-llvm-cov
+        tool: cargo-llvm-cov@0.9.2
 
     - name: Coverage
       # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern

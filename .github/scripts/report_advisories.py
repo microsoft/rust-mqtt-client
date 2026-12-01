@@ -192,18 +192,18 @@ def finding_key(fields):
     return advisory["id"]
 
 
-def read_advisories(directory):
+def read_advisories(directory, allow_empty=False):
     reports = [
         json.loads(line)
         for line in (directory / "advisories.jsonl").read_text().splitlines()
         if line.strip()
     ]
-    if not reports:
+    if not reports and not allow_empty:
         raise ValueError("Missing complete advisory data from cargo-deny")
     advisories = {}
     for report in reports:
         if not isinstance(report["vulnerabilities"], list) or not isinstance(report["warnings"], dict):
-            raise ValueError("Unsupported cargo-deny 0.20.2 audit report")
+            raise ValueError("Unsupported cargo-deny 0.22.2 audit report")
         entries = list(report["vulnerabilities"])
         for warnings in report["warnings"].values():
             if not isinstance(warnings, list):
@@ -279,7 +279,13 @@ def read_scan(directory):
             if not isinstance(advisory, str) or not re.fullmatch(r"RUSTSEC-\d{4}-\d{4,}", advisory):
                 raise ValueError(f"Invalid unused advisory identifier: {advisory}")
             unused_ignores.add(advisory)
-    advisories = read_advisories(directory)
+    # cargo-deny 0.22 emits no audit records when no advisory matched the graph.
+    matched_advisories = any(
+        event["type"] == "diagnostic"
+        and event["fields"].get("code") in ADVISORY_CODES | {"advisory-ignored"}
+        for event in events
+    )
+    advisories = read_advisories(directory, allow_empty=not matched_advisories)
     findings = []
     for fields in diagnostics:
         if fields["code"] not in ADVISORY_CODES | {"yanked"}:
