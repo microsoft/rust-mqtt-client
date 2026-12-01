@@ -18,7 +18,7 @@ class PRSelectionTests(unittest.TestCase):
     def test_source_changes_select_all_brokers(self):
         for path in ("src/client.rs", "tests/simple.rs", "Makefile"):
             with self.subTest(path=path):
-                self.assertEqual(select_checks([path]), (True, "all"))
+                self.assertEqual(select_checks([path]), (True, True))
 
     def test_interop_inputs_select_all_brokers(self):
         for path, source in (
@@ -32,7 +32,7 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/pr_checks.py", True),
         ):
             with self.subTest(path=path):
-                self.assertEqual(select_checks([path]), (source, "all"))
+                self.assertEqual(select_checks([path]), (source, True))
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path in (
@@ -41,38 +41,37 @@ class PRSelectionTests(unittest.TestCase):
             "fuzz/Cargo.toml",
         ):
             with self.subTest(path=path):
-                self.assertEqual(select_checks([path]), (True, "none"))
+                self.assertEqual(select_checks([path]), (True, False))
 
     def test_unrelated_changes_select_neither_domain(self):
         self.assertEqual(select_checks([
             "README.md", "doc/dependency-policy.md",
             ".github/scripts/test_pr_checks.py", ".github/workflows/links.yaml",
-        ]), (False, "none"))
+        ]), (False, False))
 
-    def test_full_selection_wins_regardless_of_path_order(self):
+    def test_interop_selection_does_not_depend_on_path_order(self):
         for paths in (
             ["src/client.rs", "tests/network/fixtures/proxy.py"],
             ["tests/network/fixtures/proxy.py", "src/client.rs"],
         ):
             with self.subTest(paths=paths):
-                self.assertEqual(select_checks(paths), (True, "all"))
+                self.assertEqual(select_checks(paths), (True, True))
 
 
 class PRResultTests(unittest.TestCase):
     def test_accepts_successful_selected_and_intentionally_skipped_workflows(self):
         for source, source_result in (("true", "success"), ("false", "skipped")):
-            for interop, interop_result in (
-                ("none", "skipped"), ("all", "success"),
-            ):
+            for interop, interop_result in (("true", "success"), ("false", "skipped")):
                 with self.subTest(source=source, interop=interop):
                     verify_checks("success", source, interop, source_result, interop_result)
 
     def test_rejects_failed_selection_and_missing_outputs(self):
         for result in ("failure", "cancelled", "skipped", ""):
             with self.subTest(result=result), self.assertRaisesRegex(ValueError, "Input selection"):
-                verify_checks(result, "false", "none", "skipped", "skipped")
+                verify_checks(result, "false", "false", "skipped", "skipped")
         for source, interop in (
-            ("", "none"), ("false", ""), ("true", "invalid"), ("true", "mosquitto"),
+            ("", "false"), ("false", ""), ("true", "invalid"), ("true", "mosquitto"),
+            ("true", "all"), ("false", "none"),
         ):
             with self.subTest(source=source, interop=interop), self.assertRaises(ValueError):
                 verify_checks("success", source, interop, "success", "success")
@@ -80,13 +79,13 @@ class PRResultTests(unittest.TestCase):
     def test_rejects_failed_cancelled_or_unexpectedly_skipped_workflows(self):
         for result in ("failure", "cancelled", "skipped", ""):
             with self.subTest(source=result), self.assertRaisesRegex(ValueError, "Source validation"):
-                verify_checks("success", "true", "all", result, "success")
+                verify_checks("success", "true", "true", result, "success")
             with self.subTest(interop=result), self.assertRaisesRegex(ValueError, "Interop"):
-                verify_checks("success", "true", "all", "success", result)
+                verify_checks("success", "true", "true", "success", result)
         with self.assertRaisesRegex(ValueError, "Source validation"):
-            verify_checks("success", "false", "none", "success", "skipped")
+            verify_checks("success", "false", "false", "success", "skipped")
         with self.assertRaisesRegex(ValueError, "Interop"):
-            verify_checks("success", "false", "none", "skipped", "success")
+            verify_checks("success", "false", "false", "skipped", "success")
 
 
 class PRRevisionTests(unittest.TestCase):
@@ -143,16 +142,16 @@ class PRRevisionTests(unittest.TestCase):
         base = self.commit("Cargo.toml", "Dependency change on main.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
+        self.assertEqual(self.output.read_text(), "source=true\ninterop=true\n")
         result = self.select("push", self.initial, base)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
+        self.assertEqual(self.output.read_text(), "source=true\ninterop=true\n")
 
     def test_docs_only_pr_needs_no_source_or_interop_execution(self):
         head = self.commit("README.md", "Updated documentation.\n")
         result = self.select("pull_request", self.initial, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=false\ninterop=none\n")
+        self.assertEqual(self.output.read_text(), "source=false\ninterop=false\n")
         selected = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
         result = subprocess.run(
             [
@@ -175,12 +174,12 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Archive an old test.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
+        self.assertEqual(self.output.read_text(), "source=true\ninterop=true\n")
 
     def test_initial_push_checks_everything_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
+        self.assertEqual(self.output.read_text(), "source=true\ninterop=true\n")
         for event, base, head in (
             ("pull_request", "0" * 40, self.initial),
             ("pull_request", "invalid", self.initial),
