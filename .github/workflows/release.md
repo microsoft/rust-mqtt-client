@@ -59,6 +59,10 @@ safe-outputs:
             ref: ${{ github.sha }}
             fetch-depth: 0
             persist-credentials: false
+        - name: Setup Python (pinned via .python-version)
+          uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+          with:
+            python-version-file: .python-version
         - name: Validate and create draft release notes
           env:
             GH_TOKEN: ${{ github.token }}
@@ -82,6 +86,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Setup Python (pinned via .python-version)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
       - name: Create version tags and queue missing release notes
         id: releases
         env:

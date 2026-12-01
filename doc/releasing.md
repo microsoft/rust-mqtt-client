@@ -78,10 +78,10 @@ separate work.
   only; existing drafts and published releases are always preserved. The final
   status check still runs when the agent, detector, or writer fails or is skipped.
 
-The release helper requires Python 3.11 or later for standard-library TOML
-parsing; the Ubuntu 24.04 workflow runners already provide it. Its offline tests
-run with the existing CI script tests:
+Release tooling uses the shared [Python 3.12 pin](../.python-version), selected
+explicitly in both release jobs. See [Development tooling](development.md) for
+local setup. Its offline tests run with the existing CI script tests:
 
 ```bash
-python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+uv run --no-project python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 ```
