@@ -24,7 +24,7 @@ if: >-
   (github.event_name != 'pull_request' ||
    github.event.pull_request.head.repo.full_name == github.repository)
 concurrency:
-  group: release-metadata-${{ github.repository }}
+  group: release-metadata-${{ github.repository }}${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
   job-discriminator: ${{ github.run_id }}
   cancel-in-progress: false
   queue: max
@@ -60,7 +60,7 @@ safe-outputs:
     write-release-notes:
       description: Validate user-facing bullets and create missing draft releases without editing existing releases.
       if: >-
-        github.event_name == 'push' && env.DRY_RUN == 'false' &&
+        github.event_name == 'push' &&
         needs.agent.result == 'success' &&
         needs.detection.outputs.detection_conclusion == 'success'
       runs-on: ubuntu-24.04
