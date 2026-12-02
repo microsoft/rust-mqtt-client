@@ -60,6 +60,10 @@ run_with_timeout 180s k3d cluster create "$CLUSTER_NAME" \
     --port "${SAT_PORT}:1884@loadbalancer"
 wait_for_resource 120s --for=condition=Ready nodes --all
 
+# A ready node can precede CoreDNS; controllers need cluster DNS at startup.
+log "Waiting for cluster DNS..."
+wait_for_resource 120s --namespace=kube-system --for=condition=Available deployment/coredns
+
 log "Installing the aio-broker chart ($MQ_CHART_VERSION)..."
 (cd "$WORKDIR" && run_with_timeout 120s helm pull "$MQ_CHART" --version "$MQ_CHART_VERSION" --untar)
 run_with_timeout 330s helm install aio-broker "$WORKDIR/aio-broker" --wait --timeout 5m

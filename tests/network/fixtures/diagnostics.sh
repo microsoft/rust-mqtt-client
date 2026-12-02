@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 # shellcheck source=proxy.sh
 source proxy.sh
 
@@ -16,5 +16,5 @@ fi
 printf '[fixture diagnostics] broker=%s\n' "$SERVER"
 status=0
 proxy_diagnostics || status=1
-run_with_timeout 75s bash "$SERVER_DIR/diagnostics.sh" || status=1
+run_with_timeout 90s bash "$SERVER_DIR/diagnostics.sh" || status=1
 exit "$status"

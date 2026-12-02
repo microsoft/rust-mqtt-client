@@ -457,6 +457,8 @@ class FixtureDiagnosticsTests(unittest.TestCase):
                 if broker.startswith("aio-mq"):
                     self.assertIn("--context=k3d-fixture-diagnostics-test", calls)
                     self.assertIn("get nodes,pods", calls)
+                    self.assertIn("--all-namespaces", calls)
+                    self.assertIn("logs aio-broker-health-manager-0", calls)
                 else:
                     self.assertIn(
                         f"docker:{self.fixtures / 'brokers' / broker}:compose ps --all",
@@ -492,7 +494,7 @@ class FixtureDiagnosticsTests(unittest.TestCase):
             "collect_diagnostic bash -c "
             "'trap \"\" TERM; echo $$ >\"$ACTIVE_PID\"; exec sleep 2'\n",
         )
-        self.scale_runner(duration=1, only=(75,))
+        self.scale_runner(duration=1, only=(90,))
         self.write_script(
             self.fixtures / "check-nested.sh",
             'cd "$(dirname "$0")"\n'
@@ -741,8 +743,45 @@ fi
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         calls = self.calls.read_text().splitlines()
-        self.assertEqual(len(calls), 7, result.stdout + result.stderr)
+        self.assertEqual(len(calls), 8, result.stdout + result.stderr)
         self.assertIn("logs aio-broker-operator-0", calls[-1])
+
+    def test_cluster_dns_is_ready_before_installing_controllers(self):
+        self.prepare_broker_startup()
+        self.write_script(
+            self.commands / "kubectl",
+            'printf "kubectl:%s\\n" "$*" >>"$CALLS"\n'
+            'if [[ "$*" == *"deployment/coredns"* ]]; then\n'
+            '    if [[ "$DNS_READY" == 1 ]]; then : >"$DNS_READY_FILE"; else exit 1; fi\n'
+            "fi\n"
+            "echo test-token\n",
+        )
+        self.write_script(
+            self.commands / "helm",
+            'printf "helm:%s\\n" "$*" >>"$CALLS"\n'
+            'if [[ ! -f "$DNS_READY_FILE" ]]; then\n'
+            '    echo "controller installation started before cluster DNS" >&2\n'
+            "    exit 97\n"
+            "fi\n",
+        )
+        ready = self.directory / "dns-ready"
+        for available, status in (("1", 0), ("0", 124)):
+            with self.subTest(dns_available=available):
+                self.calls.write_text("")
+                ready.unlink(missing_ok=True)
+                if available == "0":
+                    self.scale_runner(duration=1, only=(120,))
+                result = self.run_fixture(
+                    "brokers/aio-mq/up.sh", "aio-mq",
+                    DNS_READY=available, DNS_READY_FILE=str(ready),
+                )
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                calls = self.calls.read_text()
+                if available == "1":
+                    self.assertIn("helm:pull", calls)
+                else:
+                    self.assertNotIn("helm:", calls)
+                    self.assertNotIn("Broker is ready.", result.stdout)
 
     def test_readiness_does_not_retry_cancellation(self):
         self.prepare_broker_startup()
