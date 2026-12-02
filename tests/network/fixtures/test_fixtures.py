@@ -225,21 +225,94 @@ class FixtureDiagnosticsTests(unittest.TestCase):
         self.assertIn("fixture diagnostics were incomplete", result.stderr)
         self.assertIn("cleanup failed", result.stderr)
 
-    def test_shared_teardown_bounds_a_stalled_broker(self):
-        broker = self.fixtures / "brokers/slow"
-        broker.mkdir()
-        self.write_script(broker / "down.sh", "sleep 2\n")
+    def test_shared_teardown_kills_term_resistant_backend_and_closes_output(self):
+        for command in ("docker", "k3d"):
+            self.write_script(self.commands / command, 'trap "" TERM\nexec sleep 2\n')
         self.write_script(
             self.commands / "timeout",
             'shift 2\nexec "$REAL_TIMEOUT" --kill-after=0.1s 0.1s "$@"\n',
         )
-        started = time.monotonic()
-        result = self.run_fixture(
-            "down.sh", "slow", REAL_TIMEOUT=shutil.which("timeout"),
+        for broker in ("mosquitto", "aio-mq", "aio-mq-1.6.1"):
+            with self.subTest(broker=broker):
+                started = time.monotonic()
+                result = self.run_fixture(
+                    "down.sh", broker, REAL_TIMEOUT=shutil.which("timeout"),
+                )
+                self.assertEqual(result.returncode, 137, result.stdout + result.stderr)
+                self.assertLess(time.monotonic() - started, 1.5)
+                self.assertIn("timed out", result.stderr)
+
+    def test_diagnostics_attempt_every_command_when_commands_ignore_term(self):
+        for command in ("docker", "kubectl"):
+            self.write_script(
+                self.commands / command,
+                'echo "$*" >>"$CALLS"\ntrap "" TERM\nexec sleep 2\n',
+            )
+        timeout = self.commands / "timeout"
+        # Scale the hook, command, and kill-grace deadlines together.
+        timeout.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os\n"
+            "import sys\n"
+            "grace = float(sys.argv[1].split('=')[1][:-1]) / 10\n"
+            "duration = float(sys.argv[2][:-1]) / 10\n"
+            "os.execv(os.environ['REAL_TIMEOUT'], "
+            "['timeout', f'--kill-after={grace}s', f'{duration}s', *sys.argv[3:]])\n"
         )
-        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
-        self.assertLess(time.monotonic() - started, 1.5)
-        self.assertIn("timed out", result.stderr)
+        timeout.chmod(0o755)
+        result = self.run_fixture(
+            "diagnostics.sh", "aio-mq", REAL_TIMEOUT=shutil.which("timeout"),
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(len(calls), 7, result.stdout + result.stderr)
+        self.assertIn("logs aio-broker-operator-0", calls[-1])
+
+    def test_broker_readiness_keeps_polling_after_request_errors_until_deadline(self):
+        for command in ("k3d", "helm"):
+            self.write_script(self.commands / command, "exit 0\n")
+        self.write_script(
+            self.commands / "kubectl",
+            'if [[ "$*" == *" get broker -o "* ]]; then\n'
+            '    echo poll >>"$CALLS"\n'
+            '    if [[ "${FAIL_ALL_POLLS:-0}" == 1 || ! -f "$CALLS.poll" ]]; then\n'
+            '        : >"$CALLS.poll"\n'
+            '        echo "injected broker request timeout" >&2\n'
+            "        exit 1\n"
+            "    fi\n"
+            "    echo Running\n"
+            "fi\n",
+        )
+        self.write_script(
+            self.fixtures / "brokers/generate-certs.sh",
+            'mkdir -p "$(dirname "$0")/certs"\n',
+        )
+        (self.fixtures / "lib.sh").write_text(
+            'source "$FIXTURE_LIB"\n'
+            "wait_for_port() { :; }\n"
+            "wait_for_tls_port() { :; }\n"
+        )
+        clock = self.directory / "clock.sh"
+        clock.write_text('sleep() { SECONDS=$((SECONDS + $1)); }\n')
+        for always_fail in ("0", "1"):
+            with self.subTest(always_fail=always_fail):
+                self.calls.write_text("")
+                self.calls.with_suffix(".poll").unlink(missing_ok=True)
+                result = self.run_fixture(
+                    "brokers/aio-mq/up.sh", "aio-mq",
+                    BASH_ENV=str(clock),
+                    FIXTURE_LIB=str(FIXTURES / "lib.sh"),
+                    FAIL_ALL_POLLS=always_fail,
+                )
+                self.assertEqual(
+                    result.returncode, int(always_fail), result.stdout + result.stderr,
+                )
+                self.assertIn("injected broker request timeout", result.stderr)
+                self.assertGreater(len(self.calls.read_text().splitlines()), 1)
+                if always_fail == "1":
+                    self.assertIn("broker did not reach Running", result.stderr)
+                else:
+                    self.assertIn("Broker is ready.", result.stdout)
 
 
 if __name__ == "__main__":

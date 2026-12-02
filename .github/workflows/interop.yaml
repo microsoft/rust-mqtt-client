@@ -46,9 +46,9 @@ jobs:
   network:
     name: Test (${{ matrix.broker }})
     runs-on: 'ubuntu-24.04'
-    # Generous because the AIO MQ leg stands up a k3d cluster and Helm-installs an
-    # operator before a single test runs; Mosquitto starts in seconds.
-    timeout-minutes: ${{ matrix.broker == 'mosquitto' && 15 || 25 }}
+    # Setup is capped at 13 minutes for Kubernetes, 9 for Compose. Lifecycle
+    # phases total 23/16 minutes, leaving 4/5 minutes for post actions.
+    timeout-minutes: ${{ matrix.kubernetes && 40 || 30 }}
 
     strategy:
       fail-fast: false
@@ -67,8 +67,10 @@ jobs:
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      timeout-minutes: 2
 
     - name: Setup Python (pinned via .python-version)
+      timeout-minutes: 2
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
@@ -76,12 +78,14 @@ jobs:
     # kubectl ships with the runner image; helm is pinned and k3d isn't present at all.
     - name: Install Helm
       if: matrix.kubernetes
+      timeout-minutes: 2
       uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
         version: 'v4.3.2'
 
     - name: Install k3d
       if: matrix.kubernetes
+      timeout-minutes: 2
       run: |
         curl -fsSL -o /usr/local/bin/k3d \
           https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
@@ -89,6 +93,7 @@ jobs:
         k3d version
 
     - name: Setup Rust (pinned via rust-toolchain.toml)
+      timeout-minutes: 3
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         # Swatinem/rust-cache (below) handles caching, including target/.
@@ -99,6 +104,7 @@ jobs:
         build-warnings: ''
 
     - name: Cache cargo build artifacts
+      timeout-minutes: 2
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: network
@@ -125,10 +131,11 @@ jobs:
           tee "$RUNNER_TEMP/fixture-logs/tests.log"
 
     - name: Collect fixture diagnostics
-      if: failure() && steps.fixtures.outcome == 'success'
+      if: failure() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure')
       timeout-minutes: 2
       shell: bash
       run: |
+        mkdir -p "$RUNNER_TEMP/fixture-logs"
         bash tests/network/fixtures/diagnostics.sh ${{ matrix.broker }} 2>&1 |
           tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
 

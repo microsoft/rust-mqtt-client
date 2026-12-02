@@ -13,7 +13,7 @@ compose_up() {
 }
 
 compose_down() {
-    docker compose down -v
+    exec docker compose down -v
 }
 
 compose_diagnostics() {

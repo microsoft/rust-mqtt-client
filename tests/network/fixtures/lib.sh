@@ -16,7 +16,7 @@ run_with_timeout() {
 
 collect_diagnostic() {
     printf '\n[fixture diagnostics] %s\n' "$*"
-    run_with_timeout 8s "$@"
+    run_with_timeout 4s "$@"
 }
 
 # Blocks until something accepts TCP on the given port.

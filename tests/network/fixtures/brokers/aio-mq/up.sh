@@ -88,9 +88,13 @@ log "Waiting for the broker to reach Running..."
 deadline=$((SECONDS + 300))
 status=""
 while (( SECONDS < deadline )); do
-    status="$(kubectl --request-timeout=10s get broker -o custom-columns=':status.runtimeStatus.status' --no-headers)"
-    if [[ "$status" == *Running* ]]; then
-        break
+    if status="$(kubectl --request-timeout=10s get broker -o custom-columns=':status.runtimeStatus.status' --no-headers)"; then
+        if [[ "$status" == *Running* ]]; then
+            break
+        fi
+    else
+        status=""
+        echo "warning: could not read broker status; waiting until the readiness deadline" >&2
     fi
     sleep 10
 done

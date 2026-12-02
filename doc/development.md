@@ -46,9 +46,9 @@ changes; never edit generated lock workflows manually.
 
 ## Live fixture failures
 
-The [interop workflow](../.github/workflows/interop.yaml) separates fixture
-startup, tests, and teardown, with phase deadlines that leave time to upload
-logs before the job deadline. A failed operation stays failed; there are no
+The [interop workflow](../.github/workflows/interop.yaml) bounds setup and each
+fixture lifecycle phase separately, leaving time to upload logs and run post
+actions before the job deadline. A failed operation stays failed; there are no
 automatic reruns to turn intermittent failures green.
 
 The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
@@ -60,10 +60,14 @@ Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
 evidence and invokes the selected broker's hook with a deadline. Hooks reuse
 the shared command collector and gather status and recent logs, not credentials.
 Backend-specific commands belong beside their fixture implementation.
+Teardown hooks use `exec` for their terminal command so the shared timeout
+remains attached through forced termination.
 
 Startup failures collect diagnostics before cleanup; CI uses the same
-entrypoint for test failures before teardown. Diagnostic or cleanup errors are
-reported without replacing the original failure. The
+entrypoint for test failures and as a fallback after startup failure, including
+a startup step timeout. Collection deadlines include the forced-kill grace
+period. Diagnostic or cleanup errors are reported without replacing the
+original failure. The
 `fixture-logs-<broker>-<attempt>` artifact retains startup, test, teardown, and
 any diagnostic output. To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.
