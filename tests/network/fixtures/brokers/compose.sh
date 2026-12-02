@@ -15,3 +15,10 @@ compose_up() {
 compose_down() {
     docker compose down -v
 }
+
+compose_diagnostics() {
+    local status=0
+    collect_diagnostic docker compose ps --all || status=1
+    collect_diagnostic docker compose logs --no-color --timestamps --tail=100 || status=1
+    return "$status"
+}

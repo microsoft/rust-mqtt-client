@@ -9,17 +9,19 @@ source proxy.sh
 SERVER="${1:-${BROKER:-mosquitto}}"
 SERVER_DIR="brokers/$SERVER"
 
-if [[ ! -x "$SERVER_DIR/up.sh" || ! -x "$SERVER_DIR/down.sh" ]]; then
-    echo "error: unknown MQTT server fixture '$SERVER'" >&2
+if [[ ! -x "$SERVER_DIR/up.sh" || ! -x "$SERVER_DIR/down.sh" ||
+    ! -f "$SERVER_DIR/diagnostics.sh" ]]; then
+    echo "error: MQTT server fixture '$SERVER' must provide up.sh, down.sh, and diagnostics.sh" >&2
     exit 1
 fi
 
 cleanup_on_error() {
     local status=$?
     if [[ $status -ne 0 ]]; then
-        proxy_down || echo "error: proxy cleanup failed" >&2
-        run_with_timeout 60s "$SERVER_DIR/down.sh" ||
-            echo "error: MQTT server cleanup failed" >&2
+        echo "error: fixture startup failed (exit $status); collecting diagnostics before teardown" >&2
+        bash ./diagnostics.sh "$SERVER" ||
+            echo "error: fixture diagnostics were incomplete" >&2
+        ./down.sh "$SERVER" || echo "error: fixture cleanup failed" >&2
     fi
     exit "$status"
 }

@@ -28,6 +28,22 @@ proxy_up() {
     fi
 }
 
+proxy_diagnostics() {
+    local status=0
+    printf '\n[proxy diagnostics]\n'
+    if [[ -f "$PROXY_PID_FILE" ]]; then
+        collect_diagnostic cat "$PROXY_PID_FILE" || status=1
+    else
+        echo "Proxy PID file has not been created."
+    fi
+    if [[ -f "$PROXY_LOG_FILE" ]]; then
+        collect_diagnostic tail --lines=100 "$PROXY_LOG_FILE" || status=1
+    else
+        echo "Proxy log has not been created."
+    fi
+    return "$status"
+}
+
 proxy_down() {
     if [[ -f "$PROXY_PID_FILE" ]]; then
         local pid

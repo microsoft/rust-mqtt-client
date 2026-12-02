@@ -50,13 +50,16 @@ automatic reruns to turn intermittent failures green.
 The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
 TCP connects and TLS handshakes as well as the overall polling window. Fixtures
 require GNU `timeout` from coreutils, available on the Ubuntu CI runners.
-AIO MQ also bounds k3d creation/deletion, Helm operations, and Kubernetes
-requests. Cluster-deletion errors are not ignored.
 
-On AIO MQ provisioning failure, bounded diagnostics run before error cleanup
-deletes the cluster. Test failures collect the same diagnostics before teardown.
-The `fixture-logs-<broker>-<attempt>` artifact contains startup, test, teardown,
-and any diagnostic output, including the cluster's containers, Kubernetes
-resources/events, and broker/operator logs. Certificates, private keys, and
-service-account token files are not included. Individual diagnostic failures
-are reported without replacing the original provisioning failure.
+Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
+[diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy
+evidence and invokes the selected broker's hook with a deadline. Hooks reuse
+the shared command collector and gather status and recent logs, not credentials.
+Backend-specific commands belong beside their fixture implementation.
+
+Startup failures collect diagnostics before cleanup; CI uses the same
+entrypoint for test failures before teardown. Diagnostic or cleanup errors are
+reported without replacing the original failure. The
+`fixture-logs-<broker>-<attempt>` artifact retains startup, test, teardown, and
+any diagnostic output. To inspect running fixtures locally, invoke the
+diagnostics entrypoint with the broker name before stopping them.

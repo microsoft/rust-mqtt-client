@@ -16,7 +16,7 @@ fi
 
 status=0
 proxy_down || status=$?
-"$SERVER_DIR/down.sh" || {
+run_with_timeout 60s "$SERVER_DIR/down.sh" || {
     server_status=$?
     if [[ $status -eq 0 ]]; then
         status=$server_status

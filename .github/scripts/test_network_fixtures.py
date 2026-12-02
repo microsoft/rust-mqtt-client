@@ -107,7 +107,6 @@ class FixtureDeadlineTests(unittest.TestCase):
                 ),
                 "kubectl": "exit 41\n",
                 "helm": "exit 0\n",
-                "docker": "exit 0\n",
             }
             for name, script in scripts.items():
                 executable = commands / name
@@ -125,9 +124,122 @@ class FixtureDeadlineTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
             self.assertIn("cluster deletion failed", result.stderr)
-            self.assertIn("[aio-mq diagnostics]", result.stdout)
-            self.assertIn("AIO MQ diagnostics were incomplete", result.stderr)
             self.assertNotIn("cluster create", calls.read_text())
+
+
+class FixtureDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.fixtures = self.directory / "fixtures"
+        for source in FIXTURES.rglob("*.sh"):
+            target = self.fixtures / source.relative_to(FIXTURES)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        self.commands = self.directory / "bin"
+        self.commands.mkdir()
+        self.calls = self.directory / "calls"
+        self.calls.write_text("")
+        (self.directory / "ms-mqtt-network-proxy.log").write_text(
+            "shared proxy failure evidence\n"
+        )
+        self.write_script(
+            self.commands / "docker",
+            'printf "docker:%s:%s\\n" "$PWD" "$*" >>"$CALLS"\n'
+            'echo "docker evidence: $*"\n'
+            'if [[ "$*" == "compose ps --all" && "${FAIL_COMPOSE_PS:-0}" == 1 ]]; then\n'
+            "    exit 41\n"
+            "fi\n",
+        )
+        self.write_script(
+            self.commands / "kubectl",
+            'printf "kubectl:%s:%s\\n" "$PWD" "$*" >>"$CALLS"\n'
+            'echo "kubectl evidence: $*"\n',
+        )
+
+    def write_script(self, path, body):
+        path.write_text("#!/usr/bin/env bash\n" + body)
+        path.chmod(0o755)
+
+    def run_fixture(self, script, broker, **environment):
+        return subprocess.run(
+            ["bash", str(self.fixtures / script), broker],
+            env={
+                **os.environ,
+                "PATH": f"{self.commands}:{os.environ['PATH']}",
+                "TMPDIR": str(self.directory),
+                "CALLS": str(self.calls),
+                "MQ_CLUSTER_NAME": "fixture-diagnostics-test",
+                **environment,
+            },
+            capture_output=True, text=True, timeout=10,
+        )
+
+    def test_all_brokers_include_shared_proxy_and_backend_diagnostics(self):
+        for broker in ("mosquitto", "emqx", "hivemq-ce", "aio-mq", "aio-mq-1.6.1"):
+            with self.subTest(broker=broker):
+                self.calls.write_text("")
+                result = self.run_fixture("diagnostics.sh", broker)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("shared proxy failure evidence", result.stdout)
+                calls = self.calls.read_text()
+                if broker.startswith("aio-mq"):
+                    self.assertIn("--context=k3d-fixture-diagnostics-test", calls)
+                    self.assertIn("get nodes,pods", calls)
+                else:
+                    self.assertIn(
+                        f"docker:{self.fixtures / 'brokers' / broker}:compose ps --all",
+                        calls,
+                    )
+                    self.assertIn("compose logs", calls)
+
+    def test_failed_diagnostic_does_not_skip_other_evidence(self):
+        result = self.run_fixture("diagnostics.sh", "mosquitto", FAIL_COMPOSE_PS="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("shared proxy failure evidence", result.stdout)
+        self.assertIn("compose logs", self.calls.read_text())
+        self.assertIn("exit 41", result.stderr)
+
+    def test_startup_failure_collects_before_cleanup_and_keeps_original_exit(self):
+        broker = self.fixtures / "brokers/failing"
+        broker.mkdir()
+        self.write_script(broker / "up.sh", 'echo up >>"$CALLS"\nexit 23\n')
+        self.write_script(
+            broker / "diagnostics.sh",
+            'echo diagnostics >>"$CALLS"\n'
+            'echo "broker failure evidence"\n'
+            "exit 41\n",
+        )
+        self.write_script(
+            broker / "down.sh",
+            'echo down >>"$CALLS"\n'
+            'echo "cleanup failed" >&2\n'
+            "exit 31\n",
+        )
+        result = self.run_fixture("up.sh", "failing")
+        self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["up", "diagnostics", "down"])
+        self.assertIn("shared proxy failure evidence", result.stdout)
+        self.assertIn("broker failure evidence", result.stdout)
+        self.assertIn("fixture diagnostics were incomplete", result.stderr)
+        self.assertIn("cleanup failed", result.stderr)
+
+    def test_shared_teardown_bounds_a_stalled_broker(self):
+        broker = self.fixtures / "brokers/slow"
+        broker.mkdir()
+        self.write_script(broker / "down.sh", "sleep 2\n")
+        self.write_script(
+            self.commands / "timeout",
+            'shift 2\nexec "$REAL_TIMEOUT" --kill-after=0.1s 0.1s "$@"\n',
+        )
+        started = time.monotonic()
+        result = self.run_fixture(
+            "down.sh", "slow", REAL_TIMEOUT=shutil.which("timeout"),
+        )
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertIn("timed out", result.stderr)
 
 
 if __name__ == "__main__":

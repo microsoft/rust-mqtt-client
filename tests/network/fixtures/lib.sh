@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generic readiness helpers shared by network fixtures. Sourced, not executed.
+# Command, diagnostics, and readiness helpers shared by network fixtures.
 
 run_with_timeout() {
     local duration="$1"
@@ -12,6 +12,11 @@ run_with_timeout() {
         echo "error: command failed (exit $status): $*" >&2
     fi
     return "$status"
+}
+
+collect_diagnostic() {
+    printf '\n[fixture diagnostics] %s\n' "$*"
+    run_with_timeout 8s "$@"
 }
 
 # Blocks until something accepts TCP on the given port.

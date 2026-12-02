@@ -44,21 +44,9 @@ for tool in k3d kubectl helm timeout; do
 done
 
 WORKDIR="$(mktemp -d)"
+trap 'rm -rf "$WORKDIR"' EXIT
 
 log() { echo "$(date +%T) [aio-mq] $*"; }
-
-finish() {
-    local status=$?
-    trap - EXIT
-    if [[ $status -ne 0 ]]; then
-        log "Provisioning failed (exit $status); collecting diagnostics before teardown..."
-        run_with_timeout 90s bash ./diagnostics.sh ||
-            echo "error: AIO MQ diagnostics were incomplete" >&2
-    fi
-    rm -rf "$WORKDIR"
-    exit "$status"
-}
-trap finish EXIT
 
 log "Recreating k3d cluster '$CLUSTER_NAME'..."
 run_with_timeout 60s k3d cluster delete "$CLUSTER_NAME"

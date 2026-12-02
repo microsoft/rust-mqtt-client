@@ -124,12 +124,12 @@ jobs:
         cargo test --features "__network,websockets ${{ matrix.features }}" --test network 2>&1 |
           tee "$RUNNER_TEMP/fixture-logs/tests.log"
 
-    - name: Collect AIO MQ diagnostics
-      if: failure() && matrix.kubernetes && steps.fixtures.outcome == 'success'
+    - name: Collect fixture diagnostics
+      if: failure() && steps.fixtures.outcome == 'success'
       timeout-minutes: 2
       shell: bash
       run: |
-        bash tests/network/fixtures/brokers/aio-mq/diagnostics.sh 2>&1 |
+        bash tests/network/fixtures/diagnostics.sh ${{ matrix.broker }} 2>&1 |
           tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
 
     - name: Stop fixtures
