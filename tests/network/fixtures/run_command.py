@@ -72,10 +72,13 @@ def terminate_children(process, grace):
 
 def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
     interrupted = 0
+    handed_off = False
 
     def cancel(signum, _frame):
         nonlocal interrupted
-        interrupted = 128 + signum
+        # After the committed handoff, teardown owns the live fixtures.
+        if not handed_off:
+            interrupted = 128 + signum
 
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
@@ -95,7 +98,6 @@ def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
         return os.getppid() != parent_pid or bool(select.select([parent_fd], [], [], 0)[0])
 
     process = None
-    handed_off = False
     deadline = time.monotonic() + duration if duration is not None else math.inf
     try:
         if interrupted or caller_exited():
@@ -116,16 +118,23 @@ def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
                 if time.monotonic() >= deadline:
                     status = 124
                     break
+                reap_children(process)
                 result = process.poll()
                 if result is not None:
                     status = result if result >= 0 else 128 - result
-                    if (
-                        handoff_on_success and status == 0
-                        and not caller_exited() and time.monotonic() < deadline
-                        and not interrupted
-                    ):
-                        # Completed startup transfers live fixtures to their teardown hooks.
-                        handed_off = True
+                    if handoff_on_success and status == 0:
+                        # Serialize cancellation delivery with the ownership transfer.
+                        signals = {signal.SIGINT, signal.SIGTERM}
+                        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+                        try:
+                            for signum in signals & signal.sigpending():
+                                interrupted = 128 + signum
+                            if caller_exited():
+                                interrupted = interrupted or 143
+                            if not interrupted and time.monotonic() < deadline:
+                                handed_off = True
+                        finally:
+                            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
                     break
                 time.sleep(0.01)
     finally:

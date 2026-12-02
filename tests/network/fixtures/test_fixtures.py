@@ -106,6 +106,94 @@ class FixtureDeadlineTests(unittest.TestCase):
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_running_command_reaps_the_stopped_proxy_promptly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            started = time.monotonic()
+            result = subprocess.run(
+                [
+                    "bash", "-c", 'source "$1"; shift; run_with_timeout 10s "$@"',
+                    "_", str(FIXTURES / "lib.sh"),
+                    "bash", "-c",
+                    'source "$1"; bash -c \'sleep 30 >/dev/null 2>&1 & echo "$!" >"$1"\' '
+                    '_ "$PROXY_PID_FILE"; proxy_down',
+                    "_", str(FIXTURES / "proxy.sh"),
+                ],
+                env={**os.environ, "TMPDIR": directory},
+                capture_output=True, text=True, timeout=8,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertLess(time.monotonic() - started, 2)
+
+    def test_handoff_serializes_cancellation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            wrapper = directory / "trace.py"
+            wrapper.write_text(
+                "import linecache\nimport os\nfrom pathlib import Path\n"
+                "import runpy\nimport signal\nimport sys\n"
+                f"original = {str(RUNNER)!r}\n"
+                "def trace(frame, event, arg):\n"
+                "    if event == 'line' and frame.f_code.co_filename == original:\n"
+                "        line = linecache.getline(original, frame.f_lineno).strip()\n"
+                "        before = 'handoff_on_success and status == 0' in line\n"
+                "        pending = line == 'for signum in signals & signal.sigpending():'\n"
+                "        commit = line == 'handed_off = True'\n"
+                "        if (os.environ['POINT'] == 'before' and before) or (os.environ['POINT'] == 'pending' and pending) or (os.environ['POINT'] == 'commit' and commit):\n"
+                "            sys.settrace(None)\n"
+                "            os.kill(os.getpid(), int(os.environ['INTERRUPTION']))\n"
+                "            Path(os.environ['OBSERVATION']).write_text(str(frame.f_locals['interrupted']))\n"
+                "    return trace\n"
+                "sys.settrace(trace)\n"
+                "runpy.run_path(original, run_name='__main__')\n"
+            )
+            active = directory / "active.pid"
+            observation = directory / "observation"
+            for point, interruption in (
+                ("before", signal.SIGINT), ("before", signal.SIGTERM),
+                ("pending", signal.SIGINT), ("pending", signal.SIGTERM),
+                ("commit", signal.SIGINT), ("commit", signal.SIGTERM),
+            ):
+                with self.subTest(point=point, signal=interruption):
+                    active.unlink(missing_ok=True)
+                    observation.unlink(missing_ok=True)
+                    child_fd = None
+                    try:
+                        result = subprocess.run(
+                            [
+                                "python3", str(wrapper), "--timeout", "10s",
+                                "--kill-after", "0.1s", "--parent-pid", str(os.getpid()),
+                                "--handoff-on-success", "--", "bash", "-c",
+                                'sleep 30 >/dev/null 2>&1 & echo "$!" >"$1"',
+                                "_", str(active),
+                            ],
+                            env={
+                                **os.environ, "POINT": point,
+                                "INTERRUPTION": str(int(interruption)),
+                                "OBSERVATION": str(observation),
+                            },
+                            capture_output=True, text=True, timeout=5,
+                        )
+                        recorded = int(observation.read_text())
+                        try:
+                            child_fd = os.pidfd_open(int(active.read_text()))
+                        except ProcessLookupError:
+                            pass
+                        if point == "before":
+                            self.assertNotEqual(recorded, 0)
+                        if point != "commit" or recorded or result.returncode:
+                            self.assertEqual(result.returncode, 128 + interruption, result.stderr)
+                            self.assertIsNone(child_fd, "Recorded cancellation left a child alive")
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertIsNotNone(child_fd, "Successful handoff killed its fixture")
+                    finally:
+                        if child_fd is not None:
+                            try:
+                                signal.pidfd_send_signal(child_fd, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            os.close(child_fd)
+
     def test_interruption_stops_timed_process_group_without_continuing(self):
         for group_signal, interruption, caller_trap in (
             (True, signal.SIGINT, False), (True, signal.SIGTERM, False),

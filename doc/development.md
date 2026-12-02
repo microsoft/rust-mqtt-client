@@ -55,6 +55,7 @@ the complete logging pipeline, so step-level cancellation finishes reaping
 before diagnostics or teardown can begin.
 Successful startup explicitly hands long-lived fixtures to the teardown hooks.
 Failure or cancellation before that handoff reaps the entire command tree.
+Signal delivery is serialized with the handoff decision.
 
 The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
 TCP connects and TLS handshakes as well as the overall polling window.
@@ -65,6 +66,8 @@ trees, including nested diagnostics and descendants in other process groups.
 By default it cleans up after every exit, preserves command failures and
 caller signal handlers, and detects caller termination. Interrupted readiness probes abort
 rather than retrying cancelled work; late readiness is not accepted.
+Exited descendants are reaped while the main command runs, so teardown does
+not mistake a stopped process for a live one.
 Startup defers cancellation across command launch and PID registration, then
 stops and awaits the registered work before error cleanup.
 

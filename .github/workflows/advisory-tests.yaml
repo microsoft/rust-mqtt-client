@@ -5,6 +5,7 @@ on:
   pull_request:
     paths: &inputs
       - '.github/workflows/advisory-tests.yaml'
+      - '.github/workflows/interop.yaml'
       - '.github/scripts/**'
       - 'tests/network/fixtures/**'
       - '.python-version'
