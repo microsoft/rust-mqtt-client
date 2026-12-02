@@ -26,6 +26,8 @@ interrupt_startup() {
 
 cleanup_on_error() {
     local status=$?
+    # Finish bounded cleanup after later signals without ignoring them in children.
+    trap ':' INT TERM
     if [[ $status -ne 0 ]]; then
         cancel_fixture_commands
         echo "error: fixture startup failed (exit $status); collecting diagnostics before teardown" >&2

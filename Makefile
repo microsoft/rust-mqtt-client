@@ -60,6 +60,10 @@ network-coverage:
 		--features websockets,__integration,__network \
 		--tests; \
 	test_status=$$?; \
+	if test "$$test_status" -ne 0; then \
+		bash tests/network/fixtures/diagnostics.sh $(BROKER) || \
+			echo "error: fixture diagnostics were incomplete" >&2; \
+	fi; \
 	tests/network/fixtures/down.sh $(BROKER); \
 	down_status=$$?; \
 	if test "$$test_status" -ne 0; then exit "$$test_status"; fi; \

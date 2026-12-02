@@ -75,6 +75,7 @@ Exited descendants are reaped while the main command runs, so teardown does
 not mistake a stopped process for a live one.
 Startup defers cancellation across command launch and PID registration, then
 stops and awaits the registered work before error cleanup.
+The startup failure handler defers later INT/TERM while finishing bounded cleanup.
 
 Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
 [diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy
@@ -87,7 +88,9 @@ Startup failures collect diagnostics before cleanup; CI uses the same
 entrypoint for test failures and as a fallback after startup failure, including
 a startup step timeout. Collection deadlines include the forced-kill grace
 period. Diagnostic or cleanup errors are reported without replacing the
-original failure. The
-`fixture-logs-<broker>-<attempt>` artifact retains startup, test, teardown, and
-any diagnostic output. To inspect running fixtures locally, invoke the
+original failure. Coverage failures collect through the same entrypoint before
+teardown, with a workflow fallback if coverage is interrupted.
+The `fixture-logs-<broker>-<attempt>` and `fixture-logs-coverage-<attempt>`
+artifacts retain lifecycle commands and any diagnostic output.
+To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.

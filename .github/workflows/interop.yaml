@@ -175,8 +175,8 @@ jobs:
   coverage:
     name: Coverage (pinned toolchain)
     runs-on: 'ubuntu-24.04'
-    # Setup 12m + coverage 16m + failure cleanup 2m + upload 1m + post actions 4m.
-    timeout-minutes: 35
+    # Setup 12m + coverage 16m + failure diagnostics/cleanup 4m + uploads 2m + post actions 4m.
+    timeout-minutes: 38
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -217,14 +217,43 @@ jobs:
       # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
       run: |
         exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
-          make network-coverage BROKER=mosquitto
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            make network-coverage BROKER=mosquitto 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/coverage.log"
+          '
+
+    - name: Collect coverage fixture diagnostics
+      if: failure() && steps.coverage.outcome == 'failure'
+      timeout-minutes: 2
+      run: |
+        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            bash tests/network/fixtures/diagnostics.sh mosquitto 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
+          '
 
     - name: Stop coverage fixtures
       if: always() && steps.coverage.outcome != 'success'
       timeout-minutes: 2
       run: |
         exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
-          tests/network/fixtures/down.sh mosquitto
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            tests/network/fixtures/down.sh mosquitto 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/teardown.log"
+          '
+
+    - name: Upload coverage fixture logs
+      if: always()
+      timeout-minutes: 1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fixture-logs-coverage-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/fixture-logs/
+        if-no-files-found: error
+        retention-days: 10
 
     - name: Upload coverage report
       timeout-minutes: 1

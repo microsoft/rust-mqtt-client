@@ -610,6 +610,60 @@ fi
                                 pass
                     process.communicate(timeout=5)
 
+    def test_startup_cleanup_defers_later_cancellation(self):
+        broker = self.fixtures / "brokers/slow"
+        broker.mkdir()
+        self.write_script(broker / "up.sh", "exit 0\n")
+        self.write_script(broker / "down.sh", 'echo down >>"$CALLS"\n')
+        self.write_script(
+            broker / "diagnostics.sh",
+            'echo collecting >"$COLLECTING"\nsleep 1\n',
+        )
+        proxy = self.fixtures / "proxy.sh"
+        proxy.write_text(
+            proxy.read_text() + "\n"
+            "proxy_up() {\n"
+            '    sleep 30 >/dev/null 2>&1 &\n'
+            '    echo "$!" >"$PROXY_PID_FILE"\n'
+            "    return 23\n"
+            "}\n"
+        )
+        collecting = self.directory / "collecting"
+        pid_file = self.directory / "ms-mqtt-network-proxy.pid"
+        for interruption in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=interruption):
+                collecting.unlink(missing_ok=True)
+                pid_file.unlink(missing_ok=True)
+                self.calls.write_text("")
+                _, options = self.workflow_step("Start fixtures")
+                options["env"].update(CALLS=str(self.calls), COLLECTING=str(collecting))
+                process = subprocess.Popen(
+                    ["bash", str(self.fixtures / "up.sh"), "slow"], **options,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                proxy_fd = None
+                try:
+                    deadline = time.monotonic() + 3
+                    while not collecting.exists():
+                        self.assertLess(time.monotonic(), deadline, "Cleanup never started")
+                        time.sleep(0.01)
+                    proxy_fd = os.pidfd_open(int(pid_file.read_text()))
+                    os.kill(process.pid, interruption)
+                    output, errors = process.communicate(timeout=8)
+                    self.assertTrue(select.select([proxy_fd], [], [], 0)[0], "Proxy survived cancellation during cleanup")
+                    self.assertEqual(process.returncode, 23, output + errors)
+                    self.assertIn("down", self.calls.read_text())
+                finally:
+                    if proxy_fd is not None:
+                        try:
+                            signal.pidfd_send_signal(proxy_fd, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        os.close(proxy_fd)
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=8)
+
     def test_workflow_step_cancellation_reaps_the_complete_pipeline(self):
         worker = 'trap "" INT TERM\necho $$ >"$ACTIVE_PID"\necho worker-ready\nexec sleep 30\n'
         for command in ("cargo", "make", "docker"):
@@ -624,6 +678,7 @@ fi
             ("Test", signal.SIGINT), ("Test", signal.SIGTERM),
             ("Collect fixture diagnostics", signal.SIGTERM),
             ("Stop fixtures", signal.SIGTERM), ("Coverage", signal.SIGTERM),
+            ("Collect coverage fixture diagnostics", signal.SIGTERM),
             ("Stop coverage fixtures", signal.SIGTERM),
         ):
             with self.subTest(step=name, signal=interruption):
@@ -669,6 +724,41 @@ fi
         )
         self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
         self.assertIn("intentional test failure", (self.directory / "runner/fixture-logs/tests.log").read_text())
+
+    def test_coverage_failure_collects_before_teardown_and_retains_logs(self):
+        self.write_script(self.fixtures / "up.sh", 'echo startup >>"$CALLS"\n')
+        self.write_script(self.fixtures / "down.sh", 'echo teardown >>"$CALLS"\n')
+        self.write_script(
+            self.fixtures / "diagnostics.sh",
+            'echo diagnostic >>"$CALLS"\necho diagnostic-evidence\nexit "$DIAGNOSTIC_STATUS"\n',
+        )
+        self.write_script(
+            self.commands / "cargo",
+            'if [[ "$*" == *"--no-report"* ]]; then\n'
+            '    echo test >>"$CALLS"\necho coverage-output\nexit "$TEST_STATUS"\n'
+            "fi\n",
+        )
+        command, options = self.workflow_step("Coverage")
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        log = self.directory / "runner/fixture-logs/coverage.log"
+        for status, diagnostic_status in ((23, 0), (23, 41), (0, 0)):
+            with self.subTest(test_status=status, diagnostic_status=diagnostic_status):
+                self.calls.write_text("")
+                log.unlink(missing_ok=True)
+                options["env"].update(
+                    CALLS=str(self.calls), TEST_STATUS=str(status),
+                    DIAGNOSTIC_STATUS=str(diagnostic_status),
+                )
+                result = subprocess.run(
+                    command, **options, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, 2 if status else 0, result.stdout + result.stderr)
+                expected = ["startup", "test", "diagnostic", "teardown"] if status else ["startup", "test", "teardown"]
+                self.assertEqual(self.calls.read_text().splitlines(), expected)
+                self.assertIn("coverage-output", log.read_text())
+                if status:
+                    self.assertIn("Error 23", log.read_text())
+                    self.assertIn("diagnostic-evidence", log.read_text())
 
     def test_workflow_startup_hands_off_the_proxy_until_teardown(self):
         pid_file = self.directory / "ms-mqtt-network-proxy.pid"
