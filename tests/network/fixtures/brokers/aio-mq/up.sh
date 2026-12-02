@@ -36,17 +36,22 @@ WS_PORT="${MQTT_WS_PORT:-8083}"
 WSS_PORT="${MQTT_WSS_PORT:-8084}"
 SAT_PORT="${MQTT_SAT_PORT:-1884}"
 
-for tool in k3d kubectl helm timeout; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "error: '$tool' is required to provision the AIO MQ broker" >&2
-        exit 1
-    fi
-done
+require_commands k3d kubectl helm timeout
 
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
 
 log() { echo "$(date +%T) [aio-mq] $*"; }
+
+wait_for_resource() {
+    local duration="$1"
+    shift
+    run_with_timeout "$duration" bash -c '
+        until kubectl --request-timeout=5s wait --timeout=5s "$@"; do
+            sleep 5
+        done
+    ' _ "$@"
+}
 
 log "Recreating k3d cluster '$CLUSTER_NAME'..."
 run_with_timeout 60s k3d cluster delete "$CLUSTER_NAME"
@@ -57,15 +62,15 @@ run_with_timeout 180s k3d cluster create "$CLUSTER_NAME" \
     --port "${WS_PORT}:8083@loadbalancer" \
     --port "${WSS_PORT}:8084@loadbalancer" \
     --port "${SAT_PORT}:1884@loadbalancer"
-run_with_timeout 150s kubectl wait --for=condition=Ready nodes --all --timeout=120s
+wait_for_resource 120s --for=condition=Ready nodes --all
 
 log "Installing the aio-broker chart ($MQ_CHART_VERSION)..."
 (cd "$WORKDIR" && run_with_timeout 120s helm pull "$MQ_CHART" --version "$MQ_CHART_VERSION" --untar)
 run_with_timeout 330s helm install aio-broker "$WORKDIR/aio-broker" --wait --timeout 5m
 
 log "Waiting for the MQ CRDs..."
-run_with_timeout 75s kubectl wait --for=condition=Established \
-    crd/brokers.mqttbroker.iotoperations.azure.com --timeout=60s
+wait_for_resource 60s --for=condition=Established \
+    crd/brokers.mqttbroker.iotoperations.azure.com
 
 log "Creating the TLS Secrets..."
 run_with_timeout 30s ../generate-certs.sh

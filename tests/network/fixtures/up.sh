@@ -15,6 +15,8 @@ if [[ ! -x "$SERVER_DIR/up.sh" || ! -x "$SERVER_DIR/down.sh" ||
     exit 1
 fi
 
+require_commands timeout
+
 cleanup_on_error() {
     local status=$?
     if [[ $status -ne 0 ]]; then

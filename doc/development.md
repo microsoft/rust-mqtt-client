@@ -54,6 +54,9 @@ automatic reruns to turn intermittent failures green.
 The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
 TCP connects and TLS handshakes as well as the overall polling window. Fixtures
 require GNU `timeout` from coreutils, available on the Ubuntu CI runners.
+Startup checks shared prerequisites before provisioning. Timed commands
+forward interruptions to their watchdog and clean up their process group;
+interrupted readiness probes abort rather than retrying the cancelled command.
 
 Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
 [diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy
