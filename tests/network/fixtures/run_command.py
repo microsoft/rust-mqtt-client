@@ -138,12 +138,15 @@ def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
                     break
                 time.sleep(0.01)
     finally:
+        deadline_expired = time.monotonic() >= deadline
         # Reaping is required even after success or an ordinary command failure.
         try:
             if handed_off:
                 reap_children(process)
             else:
                 terminate_children(process, grace)
+                if caller_exited():
+                    interrupted = interrupted or 143
         finally:
             os.close(parent_fd)
 
@@ -151,7 +154,7 @@ def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
         return 0
     if interrupted:
         status = interrupted
-    if status == 0 and time.monotonic() >= deadline:
+    if status == 0 and deadline_expired:
         status = 124
     if status in (130, 143):
         print(f"error: command interrupted (exit {status}): {shlex.join(command)}", file=sys.stderr)

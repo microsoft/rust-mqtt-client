@@ -8,10 +8,15 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+
+
+if sys.platform != "linux":
+    raise unittest.SkipTest("Fixture regressions require Linux process supervision")
 
 
 FIXTURES = Path(__file__).resolve().parent
@@ -105,6 +110,50 @@ class FixtureDeadlineTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_cleanup_grace_preserves_on_time_command_success(self):
+        started = time.monotonic()
+        result = subprocess.run(
+            [
+                "python3", str(RUNNER), "--timeout", "1s", "--kill-after", "1.5s",
+                "--parent-pid", str(os.getpid()), "--", "bash", "-c",
+                'trap "" TERM; sleep 3 &',
+            ],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(time.monotonic() - started, 1.5)
+
+    def test_owner_exit_during_cleanup_is_still_cancellation(self):
+        code = (
+            "import importlib.util\nimport os\nimport select\nimport signal\nimport sys\n"
+            "spec = importlib.util.spec_from_file_location('fixture_runner', sys.argv[1])\n"
+            "runner = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(runner)\n"
+            "owner = int(sys.argv[2])\n"
+            "cleanup = runner.terminate_children\n"
+            "def terminate_children(process, grace):\n"
+            "    fd = os.pidfd_open(owner)\n"
+            "    try:\n"
+            "        os.kill(owner, signal.SIGTERM)\n"
+            "        assert select.select([fd], [], [], 2)[0], 'Test owner did not exit'\n"
+            "    finally:\n"
+            "        os.close(fd)\n"
+            "    cleanup(process, grace)\n"
+            "runner.terminate_children = terminate_children\n"
+            "sys.exit(runner.run(['true'], 10, 0.1, os.getppid(), owner, False))\n"
+        )
+        owner = subprocess.Popen(["sleep", "30"])
+        try:
+            result = subprocess.run(
+                ["python3", "-B", "-c", code, str(RUNNER), str(owner.pid)],
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 143, result.stderr)
+            self.assertIn("interrupted", result.stderr)
+        finally:
+            owner.terminate()
+            owner.wait(timeout=5)
 
     def test_running_command_reaps_the_stopped_proxy_promptly(self):
         with tempfile.TemporaryDirectory() as directory:

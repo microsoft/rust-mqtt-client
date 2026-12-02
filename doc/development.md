@@ -37,7 +37,8 @@ the global `python3` symlink.
 
 `make test-infra` runs both the repository automation tests and the
 [fixture regression tests](../tests/network/fixtures/test_fixtures.py), without
-provisioning a live broker.
+provisioning a live broker. Fixture regressions require Linux and are explicitly
+skipped on other hosts; the portable automation tests still run.
 
 When changing the Python baseline, update the version file and validate both
 the CI script tests and the fixture tooling. Agentic workflow sources must also
@@ -64,8 +65,12 @@ Startup checks shared prerequisites before provisioning. The standard-library
 child-subreaper and process-descriptor APIs to own and reap complete command
 trees, including nested diagnostics and descendants in other process groups.
 By default it cleans up after every exit, preserves command failures and
-caller signal handlers, and detects caller termination. Interrupted readiness probes abort
-rather than retrying cancelled work; late readiness is not accepted.
+caller signal handlers, and detects caller termination. Command results are
+classified against the deadline before descendant cleanup uses its separate
+grace period, so cleanup cannot turn an on-time success into a timeout.
+Cancellation and caller termination remain authoritative through cleanup.
+Interrupted readiness probes abort rather than retrying cancelled work; late
+readiness is not accepted.
 Exited descendants are reaped while the main command runs, so teardown does
 not mistake a stopped process for a live one.
 Startup defers cancellation across command launch and PID registration, then
