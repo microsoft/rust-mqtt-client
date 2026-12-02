@@ -61,14 +61,23 @@ proxy_diagnostics() {
 }
 
 proxy_down() {
-    local pid="${1:-}"
-    if [[ -z "$pid" ]]; then
+    local pid="${1:-}" from_file=0
+    if [[ $# -eq 0 ]]; then
         if [[ ! -f "$PROXY_PID_FILE" ]]; then
             return 0
         fi
-        pid="$(cat "$PROXY_PID_FILE")"
+        from_file=1
+        if ! pid="$(cat "$PROXY_PID_FILE")"; then
+            echo "error: could not read proxy PID file" >&2
+            return 1
+        fi
     fi
     if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+        if [[ $from_file -eq 1 ]]; then
+            echo "warning: discarding invalid proxy PID file without signaling" >&2
+            rm -f "$PROXY_PID_FILE"
+            return
+        fi
         echo "error: proxy PID must be a positive process identifier" >&2
         return 1
     fi

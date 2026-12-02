@@ -757,8 +757,8 @@ fi
                             pass
                         os.close(worker_fd)
 
-    def test_proxy_rejects_invalid_process_identity(self):
-        for pid in ("0", "-1", "invalid"):
+    def test_proxy_rejects_invalid_explicit_identifiers(self):
+        for pid in ("", "0", "-1", "invalid"):
             with self.subTest(pid=pid):
                 result = subprocess.run(
                     [
@@ -772,6 +772,42 @@ fi
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("unsafe-signal", result.stdout)
                 self.assertIn("positive process identifier", result.stderr)
+
+    def test_proxy_recovers_malformed_metadata_but_preserves_unreadable_files(self):
+        pid_file = self.directory / "ms-mqtt-network-proxy.pid"
+        for value in ("", "0\n", "-1\n", "invalid\n"):
+            with self.subTest(value=value):
+                pid_file.write_text(value)
+                result = subprocess.run(
+                    [
+                        "bash", "-c",
+                        'set -e; source "$1"; kill() { echo unsafe-signal; return 1; }; '
+                        'proxy_down; proxy_down; echo recovered',
+                        "_", str(self.fixtures / "proxy.sh"),
+                    ],
+                    env={**os.environ, "TMPDIR": str(self.directory)},
+                    capture_output=True, text=True, timeout=2,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("recovered", result.stdout)
+                self.assertNotIn("unsafe-signal", result.stdout)
+                self.assertIn("discarding invalid proxy PID file", result.stderr)
+                self.assertFalse(pid_file.exists())
+        pid_file.write_text("12345\n")
+        result = subprocess.run(
+            [
+                "bash", "-c",
+                'set -e; source "$1"; cat() { echo "injected read failure" >&2; return 23; }; '
+                'kill() { echo unsafe-signal; return 1; }; proxy_down',
+                "_", str(self.fixtures / "proxy.sh"),
+            ],
+            env={**os.environ, "TMPDIR": str(self.directory)},
+            capture_output=True, text=True, timeout=2,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("injected read failure", result.stderr)
+        self.assertNotIn("unsafe-signal", result.stdout)
+        self.assertEqual(pid_file.read_text(), "12345\n")
 
     def test_workflow_step_cancellation_reaps_the_complete_pipeline(self):
         worker = 'trap "" INT TERM\necho $$ >"$ACTIVE_PID"\necho worker-ready\nexec sleep 30\n'
