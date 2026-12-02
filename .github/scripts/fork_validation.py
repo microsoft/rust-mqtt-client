@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+from pr_checks import select_checks
+from report_advisories import gh
+
+
+WORKFLOW = "pr.yaml"
+WORKFLOW_PATH = f".github/workflows/{WORKFLOW}"
+APPROVAL = re.compile(r"/ok-to-test ([0-9a-f]{40})")
+BRANCH = re.compile(
+    r"ci-approved/pr-([1-9][0-9]*)/([0-9a-f]{40})/([0-9a-f]{40})/([1-9][0-9]*)"
+)
+AI_JOBS = {
+    "advisory_review": [
+        f"Advisory risk review dry run / {job}"
+        for job in ("prepare", "agent", "detection", "safe_outputs", "finalize", "verify")
+    ],
+    "release_preparation": [
+        f"Release preparation dry run / {job}"
+        for job in ("prepare", "agent", "detection", "preview", "verify")
+    ],
+}
+
+
+def api(repository, endpoint, method="GET", payload=None):
+    arguments = ["api", "--method", method, f"repos/{repository}/{endpoint}"]
+    if payload is not None:
+        arguments += ["--input", "-"]
+    output = gh(*arguments, body=json.dumps(payload) if payload is not None else None)
+    if not output.strip() and method in {"POST", "DELETE"}:
+        return None
+    return json.loads(output)
+
+
+def items(repository, endpoint, key=None, **query):
+    arguments = [
+        "api", "--method", "GET", "--paginate", "--slurp",
+        f"repos/{repository}/{endpoint}", "-f", "per_page=100",
+    ]
+    for name, value in query.items():
+        arguments += ["-f", f"{name}={value}"]
+    pages = json.loads(gh(*arguments))
+    return [item for page in pages for item in (page[key] if key else page)]
+
+
+def full_sha(value):
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{40}", value) is None:
+        raise ValueError("Approval requires a full, lowercase 40-character commit SHA")
+    return value
+
+
+def maintainer(repository, login):
+    permission = api(repository, f"collaborators/{login}/permission")["permission"]
+    if permission not in {"write", "maintain", "admin"}:
+        raise ValueError("Only a maintainer with repository write access can authorize validation")
+
+
+def pull_snapshot(repository, number, head, base=None, dry_run=False):
+    full_sha(head)
+    pull = api(repository, f"pulls/{number}")
+    if pull["state"] != "open" or pull["base"]["repo"]["full_name"] != repository:
+        raise ValueError("Authorization requires an open PR targeting this repository")
+    if pull["head"]["repo"] is None:
+        raise ValueError("The PR's source repository no longer exists")
+    if not dry_run and pull["head"]["repo"]["id"] == pull["base"]["repo"]["id"]:
+        raise ValueError("Same-repository PRs already have authenticated validation")
+    if pull["head"]["sha"] != head or (base is not None and pull["base"]["sha"] != base):
+        raise ValueError("Approval is stale: the PR head or base changed; approve the new head again")
+    full_sha(pull["base"]["sha"])
+    merge = full_sha(pull["merge_commit_sha"])
+    commit = api(repository, f"git/commits/{merge}")
+    parents = [parent["sha"] for parent in commit["parents"]]
+    if len(parents) != 2 or parents[1] != head:
+        raise ValueError("GitHub's test merge is not ready for the current PR head and base")
+    if parents[0] != pull["base"]["sha"]:
+        comparison = api(repository, f"compare/{pull['base']['sha']}...{parents[0]}")
+        if (
+            comparison["status"] not in {"ahead", "identical"}
+            or comparison["merge_base_commit"]["sha"] != pull["base"]["sha"]
+        ):
+            raise ValueError("GitHub's synthesized merge base does not contain the approved target base")
+    if pull["mergeable"] is False:
+        raise ValueError("Resolve the PR's merge conflicts before authorizing validation")
+    return pull
+
+
+def required_ai(repository, pull):
+    files = items(repository, f"pulls/{pull['number']}/files")
+    if len(files) != pull["changed_files"]:
+        raise ValueError("The changed-file inventory is incomplete; authorization cannot proceed")
+    paths = []
+    for entry in files:
+        paths.append(entry["filename"])
+        if "previous_filename" in entry:
+            paths.append(entry["previous_filename"])
+    selected = select_checks(paths)
+    return [check for check in AI_JOBS if selected[check]]
+
+
+def approval_comment(repository, number, comment_id, head):
+    comment = api(repository, f"issues/comments/{comment_id}")
+    expected_issue = f"https://api.github.com/repos/{repository}/issues/{number}"
+    if comment["issue_url"] != expected_issue:
+        raise ValueError("Approval comment belongs to another PR")
+    match = APPROVAL.fullmatch(comment["body"].strip())
+    if match is None or match[1] != head:
+        raise ValueError("Approval must be an unedited /ok-to-test command for this exact head")
+    if comment["created_at"] != comment["updated_at"]:
+        raise ValueError("Edited approval comments are not accepted; post a new command")
+    maintainer(repository, comment["user"]["login"])
+    return comment
+
+
+def validation_branch(number, head, base, comment_id):
+    return f"ci-approved/pr-{number}/{head}/{base}/{comment_id}"
+
+
+def authorize(repository, event, dry_run=False):
+    if event["repository"]["full_name"] != repository or "pull_request" not in event["issue"]:
+        raise ValueError("Approval commands are accepted only on this repository's PRs")
+    if event["action"] != "created":
+        raise ValueError("Only newly created approval comments are accepted")
+    match = APPROVAL.fullmatch(event["comment"]["body"].strip())
+    if match is None:
+        raise ValueError("Use /ok-to-test followed by the full current PR head SHA")
+    number, head = event["issue"]["number"], match[1]
+    comment_id = event["comment"]["id"]
+    comment = approval_comment(repository, number, comment_id, head)
+    if comment["user"]["id"] != event["sender"]["id"]:
+        raise ValueError("The event sender did not author the approval comment")
+    pull = pull_snapshot(repository, number, head, dry_run=dry_run)
+    if not required_ai(repository, pull):
+        raise ValueError("This PR does not require authenticated AI validation")
+    base, merge = pull["base"]["sha"], pull["merge_commit_sha"]
+    branch = validation_branch(number, head, base, comment_id)
+    if dry_run:
+        print(f"Dry run: would validate PR #{number} at head {head}, base {base}, merge {merge}.")
+        print(f"Would create {branch} and dispatch {WORKFLOW}; no state was changed.")
+        return
+    prior = api(repository, f"git/matching-refs/heads/ci-approved/pr-{number}/{head}/")
+    if any(
+        ref["ref"].endswith(f"/{comment_id}") and ref["ref"] != f"refs/heads/{branch}"
+        for ref in prior
+    ):
+        raise ValueError("This comment already approved another base; post a new approval command")
+    refs = [ref for ref in prior if ref["ref"] == f"refs/heads/{branch}"]
+    if refs:
+        if len(refs) != 1 or refs[0]["object"]["sha"] != merge:
+            raise ValueError("The approval branch already exists at another commit; it will not be moved")
+    else:
+        api(repository, "git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": merge})
+    # Ref creation never executes PR code; the independently dispatched run has its own token.
+    api(repository, f"actions/workflows/{WORKFLOW}/dispatches", "POST", {
+        "ref": branch,
+        "inputs": {
+            "fork_pr": str(number), "approved_head": head, "approved_base": base,
+            "approval_comment": str(comment_id),
+        },
+    })
+    api(repository, f"issues/{number}/comments", "POST", {
+        "body": (
+            f"Maintainer-authorized dry-run validation queued for `{head}` against `{base}`.\n\n"
+            "Approval permits validation, not merging or publishing. New commits or a new "
+            "base require fresh approval. The required check remains blocked until validation passes."
+        ),
+    })
+    print(f"Dispatched approved validation for PR #{number} at immutable merge {merge}.")
+
+
+def validate_dispatch(repository, event, sha, ref):
+    values = event["inputs"]
+    number, comment_id = int(values["fork_pr"]), int(values["approval_comment"])
+    if number < 1 or comment_id < 1:
+        raise ValueError("PR and approval comment numbers must be positive")
+    head, base = full_sha(values["approved_head"]), full_sha(values["approved_base"])
+    expected = f"refs/heads/{validation_branch(number, head, base, comment_id)}"
+    if ref != expected:
+        raise ValueError("The dispatch ref does not identify this approved PR snapshot")
+    approval_comment(repository, number, comment_id, head)
+    pull = pull_snapshot(repository, number, head, base)
+    if sha != pull["merge_commit_sha"]:
+        raise ValueError("The dispatch is not running GitHub's approved immutable test merge")
+    print(f"Verified maintainer approval for PR #{number}, head {head}, base {base}.")
+    return pull
+
+
+def verify_run(repository, run, require_success=True):
+    match = BRANCH.fullmatch(run["head_branch"])
+    if match is None or run["event"] != "workflow_dispatch":
+        raise ValueError("Run is not an approved fork-validation dispatch")
+    number, head, base, comment_id = int(match[1]), match[2], match[3], int(match[4])
+    pull = pull_snapshot(repository, number, head, base)
+    repository_id = pull["base"]["repo"]["id"]
+    if (
+        run["repository"]["id"] != repository_id
+        or run["head_repository"]["id"] != repository_id
+        or run["path"] != WORKFLOW_PATH
+        or run["workflow_id"] != api(repository, f"actions/workflows/{WORKFLOW}")["id"]
+        or run["actor"]["login"] != "github-actions[bot]"
+        or run["head_sha"] != pull["merge_commit_sha"]
+    ):
+        raise ValueError("Validation run provenance does not match the authorized repository and snapshot")
+    comment = approval_comment(repository, number, comment_id, head)
+    if run["created_at"] < comment["created_at"]:
+        raise ValueError("Validation ran before the maintainer authorized this snapshot")
+    required = required_ai(repository, pull)
+    if not required:
+        raise ValueError("Validation run does not cover an authenticated workflow requirement")
+    if require_success:
+        if run["status"] != "completed" or run["conclusion"] != "success":
+            raise ValueError("Maintainer authorization is not enough: validation must finish successfully")
+        jobs = items(repository, f"actions/runs/{run['id']}/jobs", key="jobs")
+        names = [
+            "Validate maintainer authorization", "Approved infrastructure validation",
+            *(name for check in required for name in AI_JOBS[check]),
+        ]
+        for name in names:
+            matching = [job for job in jobs if job["name"] == name]
+            if len(matching) != 1 or matching[0]["conclusion"] != "success":
+                raise ValueError(f"Approved validation did not successfully execute {name}")
+        if "release_preparation" in required:
+            for name in ("tags", "write_release_notes"):
+                matching = [
+                    job for job in jobs if job["name"] == f"Release preparation dry run / {name}"
+                ]
+                if len(matching) != 1 or matching[0]["conclusion"] != "skipped":
+                    raise ValueError("Approved validation unexpectedly executed a production release job")
+    return pull, required
+
+
+def evidence(repository, number, head, base):
+    pull = pull_snapshot(repository, number, head, base)
+    prefix = f"ci-approved/pr-{number}/{head}/{base}/"
+    runs = items(
+        repository, f"actions/workflows/{WORKFLOW}/runs", key="workflow_runs",
+        event="workflow_dispatch", status="success", head_sha=pull["merge_commit_sha"],
+        created=f">={pull['created_at']}",
+    )
+    for run in runs:
+        if not run["head_branch"].startswith(prefix):
+            continue
+        _, checks = verify_run(repository, run)
+        print(f"Verified successful authorized AI validation in run {run['id']}.")
+        return {"run_id": run["id"], "checks": checks}
+    raise ValueError(
+        "Required AI validation has no successful maintainer-authorized run for this head and base. "
+        f"A maintainer must post /ok-to-test {head} on PR #{number}."
+    )
+
+
+def complete(repository, run_id, dry_run=False):
+    run = api(repository, f"actions/runs/{run_id}")
+    pull, _ = verify_run(repository, run, require_success=False)
+    number = pull["number"]
+    if run["conclusion"] != "success":
+        if not dry_run:
+            api(repository, f"issues/{number}/comments", "POST", {
+                "body": (
+                    f"Approved validation failed for `{pull['head']['sha']}`. "
+                    f"[Inspect the run](https://github.com/{repository}/actions/runs/{run_id}). "
+                    "The required check remains blocked; approval does not bypass failures."
+                ),
+            })
+        raise ValueError("The approved validation run did not succeed")
+    verify_run(repository, run)
+    retried = 0
+    for source in items(
+        repository, f"actions/workflows/{WORKFLOW}/runs", key="workflow_runs",
+        event="pull_request", head_sha=pull["head"]["sha"],
+    ):
+        if (
+            source["head_repository"]["id"] != pull["head"]["repo"]["id"]
+            or source["head_sha"] != pull["head"]["sha"]
+            or source["head_branch"] != pull["head"]["ref"]
+            or source["path"] != WORKFLOW_PATH or source["event"] != "pull_request"
+            or (
+                source["pull_requests"]
+                and not any(request["number"] == number for request in source["pull_requests"])
+            )
+        ):
+            continue
+        if source["status"] != "completed":
+            print("Original PR validation is still running; its final gate will read the authorization.")
+            continue
+        jobs = items(repository, f"actions/runs/{source['id']}/jobs", key="jobs")
+        for job in jobs:
+            if job["name"] == "Required PR checks" and job["conclusion"] == "failure":
+                if not dry_run:
+                    api(repository, f"actions/jobs/{job['id']}/rerun", "POST")
+                retried += 1
+    if dry_run:
+        print(f"Dry run: would re-request {retried} failed gate(s) and report success; no state changed.")
+        return
+    api(repository, f"issues/{number}/comments", "POST", {
+        "body": (
+            f"Approved dry-run validation passed for `{pull['head']['sha']}` "
+            f"against `{pull['base']['sha']}`. "
+            f"[Validation run](https://github.com/{repository}/actions/runs/{run_id}).\n\n"
+            f"Re-requested {retried} failed required check(s). New commits or a changed base "
+            "invalidate this approval."
+        ),
+    })
+    print(f"Approved validation succeeded; re-requested {retried} failed required gate(s).")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Authorize and verify immutable fork-validation runs.")
+    parser.add_argument("operation", choices=["authorize", "dispatch", "evidence", "complete", "inspect"])
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--event", type=Path)
+    parser.add_argument("--number", type=int)
+    parser.add_argument("--head")
+    parser.add_argument("--base")
+    parser.add_argument("--run-id", type=int)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--dry-run", choices=["true", "false"], default="true")
+    args = parser.parse_args()
+    try:
+        if args.operation in {"authorize", "dispatch"} and args.event is None:
+            raise ValueError("--event is required for approval and dispatch validation")
+        if args.operation in {"evidence", "inspect"} and (
+            args.number is None or args.number < 1 or args.head is None
+        ):
+            raise ValueError("--number and --head must identify the PR snapshot")
+        if args.operation == "evidence" and (args.base is None or args.output is None):
+            raise ValueError("--base and --output are required for evidence")
+        if args.operation == "authorize":
+            event = json.loads(args.event.read_text())
+            dry_run = (
+                args.dry_run == "true" or os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            )
+            if not dry_run and (
+                os.environ.get("GITHUB_EVENT_NAME") != "issue_comment"
+                or os.environ.get("GITHUB_REF") != f"refs/heads/{event['repository']['default_branch']}"
+            ):
+                raise ValueError("Approval writes require the trusted default-branch comment handler")
+            authorize(
+                args.repository, event, dry_run=dry_run,
+            )
+        elif args.operation == "dispatch":
+            validate_dispatch(
+                args.repository, json.loads(args.event.read_text()),
+                os.environ["GITHUB_SHA"], os.environ["GITHUB_REF"],
+            )
+        elif args.operation == "inspect":
+            pull = pull_snapshot(args.repository, args.number, args.head, dry_run=True)
+            print(f"Dry-run authorization inspection: PR #{pull['number']}, "
+                  f"merge {pull['merge_commit_sha']}, AI requirements {required_ai(args.repository, pull)}.")
+        elif args.operation == "evidence":
+            result = evidence(args.repository, args.number, args.head, args.base)
+            args.output.write_text(json.dumps(result))
+        else:
+            if os.environ.get("GITHUB_EVENT_NAME") != "workflow_run" or args.run_id is None:
+                raise ValueError("Completion is permitted only from the trusted workflow_run handler")
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+            if (
+                event["repository"]["full_name"] != args.repository
+                or os.environ.get("GITHUB_REF") != f"refs/heads/{event['repository']['default_branch']}"
+                or event["workflow_run"]["id"] != args.run_id
+            ):
+                raise ValueError("Completion must match the trusted default-branch workflow_run event")
+            complete(args.repository, args.run_id, dry_run=args.dry_run == "true")
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        print(f"Fork validation failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

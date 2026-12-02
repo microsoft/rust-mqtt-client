@@ -137,6 +137,7 @@ are additive; changing the coordinator or selector validates every target.
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
+| Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector |
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
@@ -155,8 +156,61 @@ their changed inputs require either AI validator, it remains selected and
 tests and deterministic regeneration do not substitute for the missing run.
 GitHub's normal workflow-approval button does not grant the missing permission.
 A maintainer must obtain successful same-repository validation; a separate
-commit-scoped authorization flow can provide that path. Fork changes that do
+commit-scoped authorization flow provides that path below. Fork changes that do
 not select authenticated AI validation retain their ordinary checks.
+
+### Authorizing a fork snapshot
+
+After reviewing the **entire current revision**, a maintainer with repository
+write access can comment on the fork PR:
+
+```text
+/ok-to-test <full-40-character-head-SHA>
+```
+
+Use the literal current head SHA, not a branch name or abbreviated hash. Only
+new, unedited comments count, and the controller checks current repository
+permissions rather than trusting author-association or a persistent label.
+This authorization trusts that reviewed snapshot for same-repository CI
+execution; it does not trust future commits, grant merge approval, or permit
+publication.
+
+The [authorization controller](../.github/workflows/fork-validation.yaml) loads
+only default-branch policy code. It reads PR/comment/commit metadata, validates
+GitHub's exact test merge and its relationship to the approved head and target
+base, creates an immutable `ci-approved/pr-...` validation branch, and dispatches
+the PR coordinator on that merge. It never checks out or executes fork code
+with the controller's write token. Validation gets separate job tokens and
+enforced dry-run inputs; production tag/release jobs must be skipped.
+
+The [protocol implementation](../.github/scripts/fork_validation.py) requires a
+successful same-repository dispatch from the expected workflow and bot, a
+matching approval comment, the same source head/base and test merge, successful
+authorization/aggregate jobs, and all actual selected AI generation, detection,
+and finalization/preview jobs. A successful check name or artifact supplied by a
+fork is not authorization evidence. The original fork's gate reads this proof
+with read-only permissions and accepts it only for selected, skipped AI jobs;
+it still requires every ordinary selected check to succeed. Its policy code
+and selector are loaded from the protected default branch, not from the fork.
+
+After successful approved validation, the trusted completion handler re-requests
+the failed original required gate. If the original run is still executing, its
+gate consumes the proof when reached. Failure, cancellation, an incomplete
+inventory, a changed head/base/test merge, edited approval, or lost maintainer
+access never supplies successful evidence. Post a new command after updates;
+an existing approval branch is never moved, and replaying its comment cannot
+approve a different base. Approval branches are retained as audit records.
+
+The controller and dispatch interface must first be merged onto the default
+branch: comment/completion handlers are not activated by a feature-branch PR.
+No PAT, custom app, or fork secrets are required; the controller uses narrowly
+scoped `GITHUB_TOKEN` permissions for metadata, branch creation, dispatch, and
+gate retries. Organization policies and ref rules must allow those operations.
+Keep the default branch and policy workflows protected. When enabling merge
+enforcement, require the trusted PR workflow through a ruleset rather than
+relying solely on a check name that PR-authored YAML could reproduce. Require
+up-to-date validation (or a merge queue) so base advancement re-evaluates the
+gate; an old green check is not a permanent approval of a moving base.
 
 **Fuzz is an explicit exception.** Its current scheduled implementation is
 planned for replacement by OneFuzz. PRs retain the existing Source compile

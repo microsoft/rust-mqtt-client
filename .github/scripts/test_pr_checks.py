@@ -3,6 +3,7 @@
 
 from contextlib import redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -191,6 +192,27 @@ class PRResultTests(unittest.TestCase):
                 results,
             )
 
+    def test_proven_authorized_runs_satisfy_only_selected_skipped_ai_checks(self):
+        selected = select_checks([".github/scripts/report_advisories.py"])
+        results = {
+            check: "success" if required and check not in {"advisory_review", "release_preparation"}
+            else "skipped"
+            for check, required in selected.items()
+        }
+        selected = {check: str(required).lower() for check, required in selected.items()}
+        authorized = ["advisory_review", "release_preparation"]
+        verify_checks("success", selected, results, authorized_checks=authorized)
+        with self.assertRaises(ValueError):
+            verify_checks("success", selected, results, authorized_checks=["source"])
+        with self.assertRaises(ValueError):
+            verify_checks("success", selected, results, authorized_checks=authorized[:1])
+        for result in ("failure", "cancelled", "success"):
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                verify_checks(
+                    "success", selected, {**results, "advisory_review": result},
+                    authorized_checks=authorized,
+                )
+
 
 class PRRevisionTests(unittest.TestCase):
     def setUp(self):
@@ -326,6 +348,36 @@ class PRRevisionTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("maintainer-authorized run", result.stderr)
+
+    def test_cli_accepts_a_verified_ai_proof_but_rejects_malformed_evidence(self):
+        head = self.commit(".github/scripts/report_advisories.py", "Shared reporter change.\n")
+        selected = self.select("pull_request", self.initial, head, trusted_pr=False)
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        selection = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        proof = self.directory / "proof.json"
+        arguments = [
+            sys.executable, "-B", str(SCRIPT), "verify", "--selection-result", "success",
+            "--authorized-checks", str(proof),
+        ]
+        for check in CHECKS:
+            option = check.replace("_", "-")
+            arguments += [
+                f"--{option}", selection[check], f"--{option}-result",
+                "success" if check in {"infrastructure", "advisories"} else "skipped",
+            ]
+        for document, expected in (
+            ({"run_id": 101, "checks": ["advisory_review", "release_preparation"]}, 0),
+            ({"run_id": True, "checks": ["advisory_review", "release_preparation"]}, 1),
+            ({"run_id": 101, "checks": ["source"]}, 1),
+            ({"run_id": 101, "checks": ["advisory_review", "advisory_review"]}, 1),
+        ):
+            with self.subTest(document=document):
+                proof.write_text(json.dumps(document))
+                result = subprocess.run(
+                    arguments, cwd=self.repository, env=self.environment,
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_initial_push_checks_source_and_interop_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)

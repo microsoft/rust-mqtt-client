@@ -94,7 +94,7 @@ jobs:
       run: make -j test
 
   links:
-    name: ${{ github.event_name == 'pull_request' && 'Link action dependency validation' || 'Documentation links (online)' }}
+    name: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && 'Link action dependency validation' || 'Documentation links (online)' }}
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
 
@@ -105,7 +105,7 @@ jobs:
       uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
       with:
         # Test the link-checking action on PRs without depending on external websites.
-        args: ${{ github.event_name == 'pull_request' && '--offline --include-fragments --no-progress' || '--include-fragments --no-progress --timeout 30 --max-retries 2' }} '**/*.md'
+        args: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '--offline --include-fragments --no-progress' || '--include-fragments --no-progress --timeout 30 --max-retries 2' }} '**/*.md'
         fail: true
 
   # Scheduled and manual runs have no PR to turn red and no author watching, so surface

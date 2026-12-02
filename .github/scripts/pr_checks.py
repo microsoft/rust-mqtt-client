@@ -3,6 +3,7 @@
 # Licensed under the MIT License.
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -10,7 +11,11 @@ import subprocess
 import sys
 
 
-ROUTING_INPUTS = {".github/workflows/pr.yaml", ".github/scripts/pr_checks.py"}
+ROUTING_INPUTS = {
+    ".github/workflows/pr.yaml", ".github/scripts/pr_checks.py",
+    ".github/workflows/fork-validation.yaml", ".github/scripts/fork_validation.py",
+}
+AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {
     "source": "Source validation",
     "interop": "Interop",
@@ -20,6 +25,7 @@ CHECKS = {
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
     "release_preparation": "Release preparation",
+    "fork_authorization": "Fork authorization self-validation",
 }
 BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
 SOURCE_INPUTS = {
@@ -65,6 +71,7 @@ PR_INPUTS = {
         ".github/aw/actions-lock.json", ".github/scripts/prepare_release.py",
         ".github/scripts/report_advisories.py", ".python-version", "Cargo.toml",
     },
+    "fork_authorization": {".github/scripts/test_fork_validation.py"},
 }
 
 
@@ -148,12 +155,18 @@ def select_revisions(event, base, head, trusted_pr):
     )
 
 
-def verify_checks(selection_result, selected, results):
+def verify_checks(selection_result, selected, results, authorized_checks=()):
     if selection_result != "success":
         raise ValueError(f"Input selection did not succeed: {selection_result}")
     if set(selected) != set(CHECKS) or set(results) != set(CHECKS):
         raise ValueError("Selection and results must contain every known PR validation workflow")
+    if not set(authorized_checks).issubset(AI_CHECKS):
+        raise ValueError("Authorization may satisfy only authenticated AI validation")
     for check, label in CHECKS.items():
+        if check in authorized_checks:
+            if selected[check] != "true" or results[check] != "skipped":
+                raise ValueError("External authorization must match a selected, skipped AI validator")
+            continue
         expected = {"true": "success", "false": "skipped"}.get(selected[check])
         if expected is None or results[check] != expected:
             if (
@@ -182,6 +195,7 @@ def main():
     select.add_argument("--output", required=True, type=Path)
     verify = operations.add_parser("verify")
     verify.add_argument("--selection-result", required=True)
+    verify.add_argument("--authorized-checks", type=Path)
     for check in CHECKS:
         option = check.replace("_", "-")
         verify.add_argument(f"--{option}", required=True)
@@ -212,12 +226,25 @@ def main():
                             "maintainer-authorized same-repository validation is available. "
                             "Infrastructure tests and generated-workflow validation alone "
                             "do not satisfy the gate. GitHub's normal workflow approval "
-                            "does not grant the missing token permissions.\n"
+                            "does not grant the missing token permissions. A maintainer can "
+                            f"authorize this exact snapshot with `/ok-to-test {args.head}`.\n"
                         )
         else:
             selected = {check: getattr(args, check) for check in CHECKS}
             results = {check: getattr(args, f"{check}_result") for check in CHECKS}
-            verify_checks(args.selection_result, selected, results)
+            authorized = []
+            if args.authorized_checks is not None:
+                proof = json.loads(args.authorized_checks.read_text())
+                if (
+                    not isinstance(proof, dict) or set(proof) != {"run_id", "checks"}
+                    or type(proof["run_id"]) is not int or proof["run_id"] < 1
+                    or not isinstance(proof["checks"], list) or not proof["checks"]
+                    or any(not isinstance(check, str) for check in proof["checks"])
+                    or len(set(proof["checks"])) != len(proof["checks"])
+                ):
+                    raise ValueError("Authorized validation evidence has an invalid shape")
+                authorized = proof["checks"]
+            verify_checks(args.selection_result, selected, results, authorized_checks=authorized)
             print("All selected PR validation workflows passed.")
             if selected["source"] == "false" and selected["interop"] == "false":
                 print("No source or interop inputs changed; no build or broker was required.")
