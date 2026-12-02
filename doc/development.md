@@ -140,11 +140,14 @@ skipped. A missing result, failure, cancellation, unexpected skip, or unexpected
 execution fails the gate. Dry-run AI workflows also require actual generated
 output and successful validation, not just a successful preparation job.
 
-Fork PRs cannot perform authenticated AI dry runs. Affected inputs instead
-select infrastructure tests and deterministic regeneration of the pinned
-agentic workflows. The selection summary explicitly reports this limited
-coverage: it is not end-to-end AI validation. A maintainer still needs a
-same-repository branch to validate the authenticated path.
+Fork PRs cannot perform authenticated AI dry runs with the fork token. When
+their changed inputs require either AI validator, it remains selected and
+**Required PR checks fails** while that validator is skipped. Infrastructure
+tests and deterministic regeneration do not substitute for the missing run.
+GitHub's normal workflow-approval button does not grant the missing permission.
+A maintainer must obtain successful same-repository validation; a separate
+commit-scoped authorization flow can provide that path. Fork changes that do
+not select authenticated AI validation retain their ordinary checks.
 
 **Fuzz is an explicit exception.** Its current scheduled implementation is
 planned for replacement by OneFuzz. PRs retain the existing Source compile

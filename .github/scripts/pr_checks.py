@@ -113,13 +113,10 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             for check, enabled in selected.items()
         }
     if not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
-        selected["advisory_review"] = False
-        selected["release_preparation"] = False
-        selected["infrastructure"] = True
         print(
-            "Fork PR: authenticated AI self-validation is not selected. "
-            "Infrastructure tests and generated-workflow validation run instead; "
-            "this is limited validation, not an end-to-end AI dry run."
+            "Fork PR: authenticated AI self-validation is required but cannot run with "
+            "the fork token. Required PR checks will fail until a maintainer obtains "
+            "successful same-repository validation; reduced coverage is not sufficient."
         )
     return selected
 
@@ -159,6 +156,15 @@ def verify_checks(selection_result, selected, results):
     for check, label in CHECKS.items():
         expected = {"true": "success", "false": "skipped"}.get(selected[check])
         if expected is None or results[check] != expected:
+            if (
+                check in {"advisory_review", "release_preparation"}
+                and selected[check] == "true" and results[check] == "skipped"
+            ):
+                raise ValueError(
+                    f"{label} is required but did not run. Authenticated AI validation "
+                    "requires a same-repository branch or a maintainer-authorized run; "
+                    "limited infrastructure checks do not satisfy this requirement."
+                )
             raise ValueError(
                 f"{label} did not match its selection: "
                 f"selected={selected[check]}, result={results[check]}"
@@ -196,11 +202,17 @@ def main():
                     summary.write("## Selected PR validation\n\n")
                     summary.write("\n".join(f"- {label}" for label in labels) or "None.")
                     summary.write("\n")
-                    if args.event == "pull_request" and args.trusted_pr == "false":
+                    if (
+                        args.event == "pull_request" and args.trusted_pr == "false"
+                        and (selected["advisory_review"] or selected["release_preparation"])
+                    ):
                         summary.write(
-                            "\nFork PR: authenticated AI dry runs are not performed. "
-                            "Affected inputs receive infrastructure tests and generated-workflow "
-                            "validation only; trusted-branch AI validation is still needed.\n"
+                            "\nFork PR: required authenticated AI dry runs cannot use the fork "
+                            "token. **Required PR checks will fail** until successful "
+                            "maintainer-authorized same-repository validation is available. "
+                            "Infrastructure tests and generated-workflow validation alone "
+                            "do not satisfy the gate. GitHub's normal workflow approval "
+                            "does not grant the missing token permissions.\n"
                         )
         else:
             selected = {check: getattr(args, check) for check in CHECKS}

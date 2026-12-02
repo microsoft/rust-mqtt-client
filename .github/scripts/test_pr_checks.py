@@ -111,14 +111,16 @@ class PRSelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assert_selection([path], {"interop", "infrastructure"})
 
-    def test_forks_get_explicit_limited_validation_without_authenticated_ai(self):
+    def test_forks_keep_required_ai_validation_selected_instead_of_accepting_less(self):
         output = io.StringIO()
         with redirect_stdout(output):
             self.assert_selection(
                 [".github/scripts/report_advisories.py"],
-                {"infrastructure", "advisories"}, trusted_pr=False,
+                {"infrastructure", "advisories", "advisory_review", "release_preparation"},
+                trusted_pr=False,
             )
-        self.assertIn("not an end-to-end AI dry run", output.getvalue())
+        self.assertIn("Required PR checks will fail", output.getvalue())
+        self.assert_selection(["src/client.rs"], {"source", "interop", "links"}, trusted_pr=False)
 
     def test_pushes_keep_existing_source_and_interop_coordination_only(self):
         self.assert_selection(
@@ -175,6 +177,19 @@ class PRResultTests(unittest.TestCase):
             results[check] = "success"
             with self.subTest(unexpected=check), self.assertRaises(ValueError):
                 verify_checks("success", dict.fromkeys(CHECKS, "false"), results)
+
+    def test_successful_limited_fork_checks_cannot_replace_required_ai_validation(self):
+        selected = select_checks([".github/scripts/report_advisories.py"])
+        results = {
+            check: "success" if required else "skipped"
+            for check, required in selected.items()
+        }
+        results["advisory_review"] = results["release_preparation"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "maintainer-authorized run"):
+            verify_checks(
+                "success", {check: str(required).lower() for check, required in selected.items()},
+                results,
+            )
 
 
 class PRRevisionTests(unittest.TestCase):
@@ -285,13 +300,32 @@ class PRRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_selected({"links", "nightly"})
 
-    def test_fork_cli_records_limited_validation_without_claiming_an_ai_dry_run(self):
+    def test_fork_cli_records_required_ai_validation_and_fails_the_result_gate(self):
         head = self.commit(".github/scripts/report_advisories.py", "Shared reporter change.\n")
         result = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"infrastructure", "advisories"})
+        self.assert_selected({
+            "infrastructure", "advisories", "advisory_review", "release_preparation",
+        })
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
-        self.assertIn("authenticated AI dry runs are not performed", summary)
+        self.assertIn("Required PR checks will fail", summary)
+        self.assertIn("normal workflow approval", summary)
+        selected = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        arguments = [
+            sys.executable, "-B", str(SCRIPT), "verify", "--selection-result", "success",
+        ]
+        for check in CHECKS:
+            option = check.replace("_", "-")
+            arguments += [
+                f"--{option}", selected[check], f"--{option}-result",
+                "success" if check in {"infrastructure", "advisories"} else "skipped",
+            ]
+        result = subprocess.run(
+            arguments, cwd=self.repository, env=self.environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("maintainer-authorized run", result.stderr)
 
     def test_initial_push_checks_source_and_interop_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)
