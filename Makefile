@@ -72,10 +72,6 @@ interop-coverage:
 	cargo llvm-cov report --summary-only
 
 
-.PHONY: check
-check: check-source
-
-
 .PHONY: test-infra
 test-infra:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'

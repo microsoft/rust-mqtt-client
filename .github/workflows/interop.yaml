@@ -109,7 +109,7 @@ jobs:
         # Swatinem/rust-cache (below) handles caching, including target/.
         cache: false
         # Disable action-level warning-denial; only pinned-toolchain Clippy
-        # (`make check`) should deny warnings (see source.yaml).
+        # (`make check-source`) should deny warnings (see source.yaml).
         rustflags: ''
         build-warnings: ''
 

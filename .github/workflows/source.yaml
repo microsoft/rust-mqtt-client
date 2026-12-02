@@ -58,7 +58,7 @@ jobs:
         cache: false
         # Disable action-level warning-denial. In v2, build-warnings defaults
         # to deny on Cargo 1.97+ independently of rustflags. Only pinned-toolchain
-        # Clippy (`make check`) should deny warnings.
+        # Clippy (`make check-source`) should deny warnings.
         rustflags: ''
         build-warnings: ''
 

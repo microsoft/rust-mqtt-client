@@ -18,7 +18,7 @@ reads the same pin. From the repository root, run:
 uv python install
 uv run --no-project python3 --version
 uv run --no-project python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
-uv run --no-project make check
+uv run --no-project make check-source
 uv run --no-project make test-infra
 ```
 
