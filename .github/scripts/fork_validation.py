@@ -15,6 +15,7 @@ from report_advisories import gh
 
 WORKFLOW = "pr.yaml"
 WORKFLOW_PATH = f".github/workflows/{WORKFLOW}"
+RESULT_CONTEXT = "Approved fork AI validation"
 APPROVAL = re.compile(r"/ok-to-test ([0-9a-f]{40})")
 BRANCH = re.compile(
     r"ci-approved/pr-([1-9][0-9]*)/([0-9a-f]{40})/([0-9a-f]{40})/([1-9][0-9]*)"
@@ -238,17 +239,28 @@ def verify_run(repository, run, require_success=True):
 
 
 def evidence(repository, number, head, base):
-    pull = pull_snapshot(repository, number, head, base)
-    prefix = f"ci-approved/pr-{number}/{head}/{base}/"
-    runs = items(
-        repository, f"actions/workflows/{WORKFLOW}/runs", key="workflow_runs",
-        event="workflow_dispatch", status="success", head_sha=pull["merge_commit_sha"],
-        created=f">={pull['created_at']}",
-    )
-    for run in runs:
-        if not run["head_branch"].startswith(prefix):
+    pull_snapshot(repository, number, head, base)
+    for result in items(repository, f"commits/{head}/statuses"):
+        if (
+            result["context"] != f"{RESULT_CONTEXT} #{number}" or result["state"] != "success"
+            or result["creator"] is None or result["creator"]["login"] != "github-actions[bot]"
+        ):
             continue
-        _, checks = verify_run(repository, run)
+        match = (
+            re.fullmatch(
+                rf"https://github\.com/{re.escape(repository)}/actions/runs/([1-9][0-9]*)",
+                result["target_url"],
+            ) if isinstance(result["target_url"], str) else None
+        )
+        if match is None:
+            raise ValueError("The authorization result does not identify a native validation run")
+        run = api(repository, f"actions/runs/{match[1]}")
+        verified, checks = verify_run(repository, run)
+        if (
+            verified["number"] != number or verified["head"]["sha"] != head
+            or verified["base"]["sha"] != base
+        ):
+            raise ValueError("The authorized result belongs to another PR snapshot")
         print(f"Verified successful authorized AI validation in run {run['id']}.")
         return {"run_id": run["id"], "checks": checks}
     raise ValueError(
@@ -272,16 +284,33 @@ def complete(repository, run_id, dry_run=False):
             })
         raise ValueError("The approved validation run did not succeed")
     verify_run(repository, run)
+    if not dry_run:
+        api(repository, f"statuses/{pull['head']['sha']}", "POST", {
+            "state": "success", "context": f"{RESULT_CONTEXT} #{number}",
+            "target_url": f"https://github.com/{repository}/actions/runs/{run_id}",
+            "description": "Approved snapshot and all required AI dry runs verified",
+        })
     retried = 0
-    for source in items(
-        repository, f"actions/workflows/{WORKFLOW}/runs", key="workflow_runs",
-        event="pull_request", head_sha=pull["head"]["sha"],
+    for check in items(
+        repository, f"commits/{pull['head']['sha']}/check-runs", key="check_runs",
+        check_name="Required PR checks", filter="latest",
     ):
+        if check["app"]["slug"] != "github-actions" or check["conclusion"] != "failure":
+            continue
+        match = re.fullmatch(
+            rf"https://github\.com/{re.escape(repository)}/actions/runs/"
+            r"([1-9][0-9]*)/job/([1-9][0-9]*)", check["details_url"],
+        )
+        if match is None:
+            raise ValueError("The original required check does not identify a native Actions job")
+        source_id, job_id = int(match[1]), int(match[2])
+        source = api(repository, f"actions/runs/{source_id}")
         if (
             source["head_repository"]["id"] != pull["head"]["repo"]["id"]
             or source["head_sha"] != pull["head"]["sha"]
             or source["head_branch"] != pull["head"]["ref"]
             or source["path"] != WORKFLOW_PATH or source["event"] != "pull_request"
+            or source["workflow_id"] != run["workflow_id"]
             or (
                 source["pull_requests"]
                 and not any(request["number"] == number for request in source["pull_requests"])
@@ -291,12 +320,15 @@ def complete(repository, run_id, dry_run=False):
         if source["status"] != "completed":
             print("Original PR validation is still running; its final gate will read the authorization.")
             continue
-        jobs = items(repository, f"actions/runs/{source['id']}/jobs", key="jobs")
-        for job in jobs:
-            if job["name"] == "Required PR checks" and job["conclusion"] == "failure":
-                if not dry_run:
-                    api(repository, f"actions/jobs/{job['id']}/rerun", "POST")
-                retried += 1
+        job = api(repository, f"actions/jobs/{job_id}")
+        if (
+            job["run_id"] != source_id or job["name"] != "Required PR checks"
+            or job["conclusion"] != "failure"
+        ):
+            raise ValueError("The original required job does not match the failed PR check")
+        if not dry_run:
+            api(repository, f"actions/jobs/{job_id}/rerun", "POST")
+        retried += 1
     if dry_run:
         print(f"Dry run: would re-request {retried} failed gate(s) and report success; no state changed.")
         return

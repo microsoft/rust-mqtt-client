@@ -61,10 +61,14 @@ class ForkValidationTests(unittest.TestCase):
         self.sources = [{
             "id": 202, "status": "completed", "head_repository": {"id": 77},
             "head_sha": HEAD, "head_branch": "contribution", "path": ".github/workflows/pr.yaml",
-            "event": "pull_request", "pull_requests": [{"number": 17}],
+            "workflow_id": 9, "event": "pull_request", "pull_requests": [{"number": 17}],
         }]
         self.source_jobs = [{"id": 303, "name": "Required PR checks", "conclusion": "failure"}]
-        self.runs = [self.run]
+        self.results = [{
+            "context": f"{approval.RESULT_CONTEXT} #17", "state": "success",
+            "creator": {"login": "github-actions[bot]"},
+            "target_url": f"https://github.com/{REPOSITORY}/actions/runs/101",
+        }]
         self.files = [{"filename": ".github/scripts/report_advisories.py"}]
         self.permission = "write"
         self.parents = [BASE, HEAD]
@@ -87,6 +91,8 @@ class ForkValidationTests(unittest.TestCase):
             self.mutations.append((endpoint, method, payload))
             if endpoint == "git/refs":
                 self.refs.append({"ref": payload["ref"], "object": {"sha": payload["sha"]}})
+            if endpoint == f"statuses/{HEAD}":
+                self.results.insert(0, {**payload, "creator": {"login": "github-actions[bot]"}})
             return None
         if endpoint == "pulls/17":
             return deepcopy(self.pull)
@@ -100,6 +106,10 @@ class ForkValidationTests(unittest.TestCase):
             return {"id": 9}
         if endpoint == "actions/runs/101":
             return deepcopy(self.run)
+        if endpoint == "actions/runs/202":
+            return deepcopy(self.sources[0])
+        if endpoint == "actions/jobs/303":
+            return {**self.source_jobs[0], "run_id": 202}
         if endpoint.startswith(f"compare/{BASE}..."):
             return {"status": self.comparison_status, "merge_base_commit": {"sha": BASE}}
         if endpoint.startswith("git/matching-refs/heads/ci-approved/"):
@@ -112,10 +122,16 @@ class ForkValidationTests(unittest.TestCase):
             return deepcopy(self.files)
         if endpoint == "actions/runs/101/jobs":
             return deepcopy(self.jobs)
-        if endpoint == "actions/runs/202/jobs":
-            return deepcopy(self.source_jobs)
-        if endpoint == "actions/workflows/pr.yaml/runs":
-            return deepcopy(self.sources if query["event"] == "pull_request" else self.runs)
+        if endpoint == f"commits/{HEAD}/statuses":
+            return deepcopy(self.results)
+        if endpoint == f"commits/{HEAD}/check-runs":
+            return [
+                {
+                    "app": {"slug": "github-actions"}, "conclusion": job["conclusion"],
+                    "details_url": f"https://github.com/{REPOSITORY}/actions/runs/202/job/{job['id']}",
+                }
+                for job in self.source_jobs if job["name"] == "Required PR checks"
+            ]
         self.fail(f"Unexpected paginated read: {endpoint}")
 
     def test_approval_promotes_only_the_exact_merge_and_dispatches_no_publishing_workflow(self):
@@ -267,9 +283,29 @@ class ForkValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     approval.verify_run(REPOSITORY, self.run)
             self.run[field] = previous
-        self.runs = []
+        self.results = []
         with self.assertRaisesRegex(ValueError, f"/ok-to-test {HEAD}"):
             approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_a_green_status_is_only_a_pointer_and_cannot_replace_successful_native_jobs(self):
+        self.run["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "must finish successfully"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.run["conclusion"] = "success"
+        self.results[0]["target_url"] = "https://example.invalid/fake-success"
+        with self.assertRaisesRegex(ValueError, "native validation run"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.results[0]["creator"]["login"] = "contributor"
+        with self.assertRaisesRegex(ValueError, "no successful maintainer-authorized run"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_a_successful_native_run_for_another_pr_cannot_satisfy_this_gate(self):
+        other = {**self.pull, "number": 18}
+        with patch.object(approval, "verify_run", return_value=(other, ["advisory_review"])):
+            with self.assertRaisesRegex(ValueError, "another PR snapshot"):
+                approval.evidence(REPOSITORY, 17, HEAD, BASE)
         self.assertEqual(self.mutations, [])
 
     def test_a_new_head_base_or_revoked_maintainer_access_invalidates_old_results(self):
@@ -289,7 +325,7 @@ class ForkValidationTests(unittest.TestCase):
         self.source_jobs.append({"id": 304, "name": "Source validation", "conclusion": "failure"})
         approval.complete(REPOSITORY, 101)
         self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
-            "actions/jobs/303/rerun", "issues/17/comments",
+            f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
         ])
 
     def test_completion_dry_runs_do_not_post_comments_or_re_request_jobs(self):
@@ -300,6 +336,7 @@ class ForkValidationTests(unittest.TestCase):
         self.assertEqual(self.mutations, [])
 
     def test_approval_dispatch_completion_and_original_gate_share_the_same_snapshot(self):
+        self.results = []
         approval.authorize(REPOSITORY, self.event)
         dispatch = next(
             payload for endpoint, _, payload in self.mutations if endpoint.endswith("/dispatches")
@@ -320,7 +357,7 @@ class ForkValidationTests(unittest.TestCase):
             authorized_checks=proof["checks"],
         )
         self.assertTrue(all(
-            endpoint.startswith(("git/refs", "actions/workflows/", "actions/jobs/", "issues/"))
+            endpoint.startswith(("git/refs", "actions/workflows/", "actions/jobs/", "issues/", "statuses/"))
             for endpoint, _, _ in self.mutations
         ))
 
@@ -328,7 +365,10 @@ class ForkValidationTests(unittest.TestCase):
         self.run["conclusion"] = "failure"
         with self.assertRaisesRegex(ValueError, "did not succeed"):
             approval.complete(REPOSITORY, 101)
-        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], ["issues/17/comments"])
+        self.assertEqual(
+            [endpoint for endpoint, _, _ in self.mutations],
+            ["issues/17/comments"],
+        )
         self.assertIn("remains blocked", self.mutations[0][2]["body"])
 
     def test_completion_never_retries_another_fork_or_a_still_running_gate(self):
@@ -342,7 +382,10 @@ class ForkValidationTests(unittest.TestCase):
                 self.sources = [{**original, **changes}]
                 self.mutations.clear()
                 approval.complete(REPOSITORY, 101)
-                self.assertEqual([endpoint for endpoint, _, _ in self.mutations], ["issues/17/comments"])
+                self.assertEqual(
+                    [endpoint for endpoint, _, _ in self.mutations],
+                    [f"statuses/{HEAD}", "issues/17/comments"],
+                )
 
     def test_cli_forces_no_writes_when_invoked_by_a_pr(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -192,6 +192,10 @@ fork is not authorization evidence. The original fork's gate reads this proof
 with read-only permissions and accepts it only for selected, skipped AI jobs;
 it still requires every ordinary selected check to succeed. Its policy code
 and selector are loaded from the protected default branch, not from the fork.
+The controller publishes a per-PR commit-status pointer to the successful native
+run; the gate follows its run ID and independently verifies provenance and jobs.
+It never accepts the green status itself as proof or depends on the Actions
+run-list search index to discover a newly completed run.
 
 After successful approved validation, the trusted completion handler re-requests
 the failed original required gate. If the original run is still executing, its
