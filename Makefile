@@ -75,6 +75,7 @@ check: check-source
 .PHONY: test-infra
 test-infra:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+	python3 -B -m unittest discover -s tests/network/fixtures -p 'test_*.py'
 
 
 .PHONY: check-source

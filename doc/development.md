@@ -35,6 +35,10 @@ Alternatively, activate a Python 3.12 environment before running the existing
 `python3` and `make` commands. Do not replace Ubuntu's system Python or change
 the global `python3` symlink.
 
+`make test-infra` runs both the repository automation tests and the
+[fixture regression tests](../tests/network/fixtures/test_fixtures.py), without
+provisioning a live broker.
+
 When changing the Python baseline, update the version file and validate both
 the CI script tests and the network proxy. Agentic workflow sources must also
 be recompiled using their documented, pinned gh-aw compiler after workflow

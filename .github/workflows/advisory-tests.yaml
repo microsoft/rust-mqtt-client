@@ -6,6 +6,7 @@ on:
     paths: &inputs
       - '.github/workflows/advisory-tests.yaml'
       - '.github/scripts/**'
+      - 'tests/network/fixtures/**'
       - '.python-version'
       - 'Makefile'
   push:

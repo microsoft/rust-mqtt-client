@@ -12,7 +12,7 @@ import time
 import unittest
 
 
-FIXTURES = Path(__file__).resolve().parents[2] / "tests/network/fixtures"
+FIXTURES = Path(__file__).resolve().parent
 
 
 class FixtureDeadlineTests(unittest.TestCase):
