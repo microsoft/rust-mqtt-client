@@ -61,7 +61,13 @@ cancel_fixture_commands() {
         kill -TERM "$command_pid" 2>/dev/null || true
     done
     for command_pid in "${FIXTURE_COMMAND_PIDS[@]}"; do
-        wait "$command_pid" || true
+        # A trapped signal interrupts wait even when its handler does nothing.
+        while :; do
+            wait "$command_pid" || true
+            if ! kill -0 "$command_pid" 2>/dev/null; then
+                break
+            fi
+        done
     done
 }
 

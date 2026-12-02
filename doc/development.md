@@ -76,6 +76,8 @@ not mistake a stopped process for a live one.
 Startup defers cancellation across command launch and PID registration, then
 stops and awaits the registered work before error cleanup.
 The startup failure handler defers later INT/TERM while finishing bounded cleanup.
+Interrupted shell waits are retried until the registered supervisors exit, so
+diagnostics cannot race ongoing shutdown.
 
 Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
 [diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy

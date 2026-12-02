@@ -563,13 +563,22 @@ if [[ "$$" == "$RACE_OWNER_PID" && "$RACE_STAGE" == registering ]]; then
 fi
 ''')
         marker = self.directory / "race.marker"
+        waiting = self.directory / "cleanup-wait"
+        library = self.fixtures / "lib.sh"
+        # Mark the real cleanup wait without changing its signal handling.
+        library.write_text(library.read_text().replace(
+            'wait "$command_pid" || true',
+            ': >"$CLEANUP_WAIT_MARKER"\n        wait "$command_pid" || true',
+        ))
         for stage, interruption in (
             ("running", signal.SIGINT), ("running", signal.SIGTERM),
             ("registering", signal.SIGINT), ("registering", signal.SIGTERM),
+            ("cleanup", signal.SIGINT), ("cleanup", signal.SIGTERM),
         ):
             with self.subTest(stage=stage, signal=interruption):
                 active.unlink(missing_ok=True)
                 marker.unlink(missing_ok=True)
+                waiting.unlink(missing_ok=True)
                 self.calls.write_text("")
                 process = subprocess.Popen(
                     ["bash", str(self.fixtures / "up.sh"), "slow"],
@@ -582,6 +591,7 @@ fi
                         "RACE_STAGE": stage,
                         "RACE_SIGNAL": interruption.name.removeprefix("SIG"),
                         "RACE_MARKER": str(marker),
+                        "CLEANUP_WAIT_MARKER": str(waiting),
                     },
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     start_new_session=True,
@@ -594,6 +604,17 @@ fi
                         time.sleep(0.01)
                     child_group = os.getpgid(int(active.read_text()))
                     if stage == "running":
+                        os.kill(process.pid, interruption)
+                    elif stage == "cleanup":
+                        os.kill(process.pid, signal.SIGTERM)
+                        deadline = time.monotonic() + 3
+                        while True:
+                            self.assertLess(time.monotonic(), deadline, "Cleanup wait never blocked")
+                            if waiting.exists():
+                                state = Path(f"/proc/{process.pid}/stat").read_text().split(") ", 1)[1].split()[0]
+                                if state == "S":
+                                    break
+                            time.sleep(0.01)
                         os.kill(process.pid, interruption)
                     output, errors = process.communicate(timeout=8)
                     self.assertNotEqual(process.returncode, 0, errors)
