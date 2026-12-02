@@ -15,11 +15,12 @@ if [[ ! -x "$SERVER_DIR/up.sh" || ! -x "$SERVER_DIR/down.sh" ||
     exit 1
 fi
 
-require_commands timeout
+require_commands python3
 
 cleanup_on_error() {
     local status=$?
     if [[ $status -ne 0 ]]; then
+        cancel_fixture_commands
         echo "error: fixture startup failed (exit $status); collecting diagnostics before teardown" >&2
         bash ./diagnostics.sh "$SERVER" ||
             echo "error: fixture diagnostics were incomplete" >&2
@@ -28,8 +29,10 @@ cleanup_on_error() {
     exit "$status"
 }
 trap cleanup_on_error EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-"$SERVER_DIR/up.sh"
+run_supervised -- "$SERVER_DIR/up.sh"
 proxy_up
 
 trap - EXIT

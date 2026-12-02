@@ -1,7 +1,7 @@
 # Development tooling
 
 The client library is Rust. Python is used only for repository automation and
-the network-test proxy fixture; library consumers do not need it.
+network-test fixture tooling; library consumers do not need it.
 
 ## Python
 
@@ -40,7 +40,7 @@ the global `python3` symlink.
 provisioning a live broker.
 
 When changing the Python baseline, update the version file and validate both
-the CI script tests and the network proxy. Agentic workflow sources must also
+the CI script tests and the fixture tooling. Agentic workflow sources must also
 be recompiled using their documented, pinned gh-aw compiler after workflow
 changes; never edit generated lock workflows manually.
 
@@ -52,19 +52,21 @@ actions before the job deadline. A failed operation stays failed; there are no
 automatic reruns to turn intermittent failures green.
 
 The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
-TCP connects and TLS handshakes as well as the overall polling window. Fixtures
-require GNU `timeout` from coreutils, available on the Ubuntu CI runners.
-Startup checks shared prerequisites before provisioning. Timed commands
-forward interruptions to their watchdog and clean up their process group;
-interrupted readiness probes abort rather than retrying the cancelled command.
+TCP connects and TLS handshakes as well as the overall polling window.
+Startup checks shared prerequisites before provisioning. The standard-library
+[command supervisor](../tests/network/fixtures/run_command.py) uses Linux
+child-subreaper and process-descriptor APIs to own and reap complete command
+trees, including nested diagnostics and descendants in other process groups.
+It cleans up after every exit, preserves command failures and caller signal
+handlers, and detects caller termination. Interrupted readiness probes abort
+rather than retrying cancelled work; late readiness is not accepted.
 
 Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
 [diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy
 evidence and invokes the selected broker's hook with a deadline. Hooks reuse
 the shared command collector and gather status and recent logs, not credentials.
 Backend-specific commands belong beside their fixture implementation.
-Teardown hooks use `exec` for their terminal command so the shared timeout
-remains attached through forced termination.
+Teardown hooks use `exec` for their terminal command.
 
 Startup failures collect diagnostics before cleanup; CI uses the same
 entrypoint for test failures and as a fallback after startup failure, including

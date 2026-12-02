@@ -36,7 +36,7 @@ WS_PORT="${MQTT_WS_PORT:-8083}"
 WSS_PORT="${MQTT_WSS_PORT:-8084}"
 SAT_PORT="${MQTT_SAT_PORT:-1884}"
 
-require_commands k3d kubectl helm timeout
+require_commands k3d kubectl helm python3
 
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
@@ -46,11 +46,7 @@ log() { echo "$(date +%T) [aio-mq] $*"; }
 wait_for_resource() {
     local duration="$1"
     shift
-    run_with_timeout "$duration" bash -c '
-        until kubectl --request-timeout=5s wait --timeout=5s "$@"; do
-            sleep 5
-        done
-    ' _ "$@"
+    wait_for_command "$duration" 10s 5 kubectl --request-timeout=5s wait --timeout=5s "$@"
 }
 
 log "Recreating k3d cluster '$CLUSTER_NAME'..."
@@ -90,23 +86,7 @@ else
 fi
 
 log "Waiting for the broker to reach Running..."
-deadline=$((SECONDS + 300))
-status=""
-while (( SECONDS < deadline )); do
-    if status="$(kubectl --request-timeout=10s get broker -o custom-columns=':status.runtimeStatus.status' --no-headers)"; then
-        if [[ "$status" == *Running* ]]; then
-            break
-        fi
-    else
-        status=""
-        echo "warning: could not read broker status; waiting until the readiness deadline" >&2
-    fi
-    sleep 10
-done
-if [[ "${status:-}" != *Running* ]]; then
-    echo "error: broker did not reach Running (last status: ${status:-<none>})" >&2
-    exit 1
-fi
+wait_for_resource 300s --for=jsonpath='{.status.runtimeStatus.status}'=Running broker/broker
 
 # Running only means the CR reconciled; listener readiness can lag behind it.
 log "Waiting for 127.0.0.1:${PORT} to accept connections..."
