@@ -70,7 +70,7 @@ def terminate_children(process, grace):
         time.sleep(0.01)
 
 
-def run(command, duration, grace, parent_pid, owner_pid):
+def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
     interrupted = 0
 
     def cancel(signum, _frame):
@@ -95,6 +95,7 @@ def run(command, duration, grace, parent_pid, owner_pid):
         return os.getppid() != parent_pid or bool(select.select([parent_fd], [], [], 0)[0])
 
     process = None
+    handed_off = False
     deadline = time.monotonic() + duration if duration is not None else math.inf
     try:
         if interrupted or caller_exited():
@@ -118,15 +119,27 @@ def run(command, duration, grace, parent_pid, owner_pid):
                 result = process.poll()
                 if result is not None:
                     status = result if result >= 0 else 128 - result
+                    if (
+                        handoff_on_success and status == 0
+                        and not caller_exited() and time.monotonic() < deadline
+                        and not interrupted
+                    ):
+                        # Completed startup transfers live fixtures to their teardown hooks.
+                        handed_off = True
                     break
                 time.sleep(0.01)
     finally:
         # Reaping is required even after success or an ordinary command failure.
         try:
-            terminate_children(process, grace)
+            if handed_off:
+                reap_children(process)
+            else:
+                terminate_children(process, grace)
         finally:
             os.close(parent_fd)
 
+    if handed_off:
+        return 0
     if interrupted:
         status = interrupted
     if status == 0 and time.monotonic() >= deadline:
@@ -146,6 +159,7 @@ def main():
     parser.add_argument("--kill-after", type=seconds, default=5.0)
     parser.add_argument("--parent-pid", type=int, required=True)
     parser.add_argument("--owner-pid", type=int)
+    parser.add_argument("--handoff-on-success", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -153,7 +167,10 @@ def main():
     if sys.platform != "linux" or not command or args.parent_pid <= 0 or owner_pid <= 0:
         parser.error("Linux, a command, and a positive parent PID are required")
     try:
-        return run(command, args.timeout, args.kill_after, args.parent_pid, owner_pid)
+        return run(
+            command, args.timeout, args.kill_after, args.parent_pid, owner_pid,
+            args.handoff_on_success,
+        )
     except OSError as error:
         print(f"error: fixture command supervision failed: {error}", file=sys.stderr)
         return 1

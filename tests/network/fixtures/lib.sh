@@ -3,6 +3,8 @@
 
 FIXTURE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FIXTURE_COMMAND_PIDS=()
+FIXTURE_COMMAND_LAUNCH_DEPTH=0
+FIXTURE_CANCELLATION_STATUS=0
 
 require_commands() {
     local tool
@@ -17,11 +19,21 @@ require_commands() {
 run_supervised() {
     require_commands python3 || return "$?"
     local status=0 pid="" interrupted=0 caller_pid="$BASHPID"
+    if [[ $FIXTURE_CANCELLATION_STATUS -ne 0 ]]; then
+        return "$FIXTURE_CANCELLATION_STATUS"
+    fi
 
+    # Startup signal handlers defer exiting until the new command is registered.
+    FIXTURE_COMMAND_LAUNCH_DEPTH=$((FIXTURE_COMMAND_LAUNCH_DEPTH + 1))
     python3 "$FIXTURE_LIB_DIR/run_command.py" \
         --kill-after 5s --parent-pid "$caller_pid" --owner-pid "$$" "$@" <&0 &
     pid=$!
     FIXTURE_COMMAND_PIDS+=("$pid")
+    FIXTURE_COMMAND_LAUNCH_DEPTH=$((FIXTURE_COMMAND_LAUNCH_DEPTH - 1))
+    if [[ $FIXTURE_CANCELLATION_STATUS -ne 0 ]]; then
+        interrupted=$FIXTURE_CANCELLATION_STATUS
+        kill -TERM "$pid" 2>/dev/null || true
+    fi
     while :; do
         status=0
         wait "$pid" || status=$?

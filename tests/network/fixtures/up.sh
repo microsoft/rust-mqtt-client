@@ -17,6 +17,13 @@ fi
 
 require_commands python3
 
+interrupt_startup() {
+    FIXTURE_CANCELLATION_STATUS="$1"
+    if [[ $FIXTURE_COMMAND_LAUNCH_DEPTH -eq 0 ]]; then
+        exit "$1"
+    fi
+}
+
 cleanup_on_error() {
     local status=$?
     if [[ $status -ne 0 ]]; then
@@ -29,10 +36,10 @@ cleanup_on_error() {
     exit "$status"
 }
 trap cleanup_on_error EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'interrupt_startup 130' INT
+trap 'interrupt_startup 143' TERM
 
-run_supervised -- "$SERVER_DIR/up.sh"
+run_supervised --handoff-on-success -- "$SERVER_DIR/up.sh"
 proxy_up
 
 trap - EXIT

@@ -50,6 +50,11 @@ The [interop workflow](../.github/workflows/interop.yaml) bounds setup and each
 fixture lifecycle phase separately, leaving time to upload logs and run post
 actions before the job deadline. A failed operation stays failed; there are no
 automatic reruns to turn intermittent failures green.
+CI lifecycle steps execute the supervisor as their entry process, including
+the complete logging pipeline, so step-level cancellation finishes reaping
+before diagnostics or teardown can begin.
+Successful startup explicitly hands long-lived fixtures to the teardown hooks.
+Failure or cancellation before that handoff reaps the entire command tree.
 
 The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
 TCP connects and TLS handshakes as well as the overall polling window.
@@ -57,9 +62,11 @@ Startup checks shared prerequisites before provisioning. The standard-library
 [command supervisor](../tests/network/fixtures/run_command.py) uses Linux
 child-subreaper and process-descriptor APIs to own and reap complete command
 trees, including nested diagnostics and descendants in other process groups.
-It cleans up after every exit, preserves command failures and caller signal
-handlers, and detects caller termination. Interrupted readiness probes abort
+By default it cleans up after every exit, preserves command failures and
+caller signal handlers, and detects caller termination. Interrupted readiness probes abort
 rather than retrying cancelled work; late readiness is not accepted.
+Startup defers cancellation across command launch and PID registration, then
+stops and awaits the registered work before error cleanup.
 
 Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
 [diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy
