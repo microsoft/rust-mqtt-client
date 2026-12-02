@@ -75,6 +75,8 @@ Exited descendants are reaped while the main command runs, so teardown does
 not mistake a stopped process for a live one.
 Startup defers cancellation across command launch and PID registration, then
 stops and awaits the registered work before error cleanup.
+Proxy PID publication uses the same cancellation guard; a publication failure
+stops and reaps the new proxy before error cleanup.
 The startup failure handler defers later INT/TERM while finishing bounded cleanup.
 Interrupted shell waits are retried until the registered supervisors exit, so
 diagnostics cannot race ongoing shutdown.

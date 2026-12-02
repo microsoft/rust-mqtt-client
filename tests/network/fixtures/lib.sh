@@ -16,6 +16,29 @@ require_commands() {
     done
 }
 
+wait_for_fixture_command() {
+    local pid="$1" status=0 interrupted=0
+    # A trapped signal interrupts wait even when its handler does nothing.
+    while :; do
+        status=0
+        wait "$pid" || status=$?
+        if ! kill -0 "$pid" 2>/dev/null; then
+            break
+        fi
+        case "$status" in
+            130|143)
+                interrupted=$status
+                kill -TERM "$pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+
+    if [[ $interrupted -ne 0 ]]; then
+        status=$interrupted
+    fi
+    return "$status"
+}
+
 run_supervised() {
     require_commands python3 || return "$?"
     local status=0 pid="" interrupted=0 caller_pid="$BASHPID"
@@ -34,20 +57,7 @@ run_supervised() {
         interrupted=$FIXTURE_CANCELLATION_STATUS
         kill -TERM "$pid" 2>/dev/null || true
     fi
-    while :; do
-        status=0
-        wait "$pid" || status=$?
-        if ! kill -0 "$pid" 2>/dev/null; then
-            break
-        fi
-        case "$status" in
-            130|143)
-                interrupted=$status
-                kill -TERM "$pid" 2>/dev/null || true
-                ;;
-        esac
-    done
-
+    wait_for_fixture_command "$pid" || status=$?
     if [[ $interrupted -ne 0 ]]; then
         status=$interrupted
     fi
@@ -61,13 +71,7 @@ cancel_fixture_commands() {
         kill -TERM "$command_pid" 2>/dev/null || true
     done
     for command_pid in "${FIXTURE_COMMAND_PIDS[@]}"; do
-        # A trapped signal interrupts wait even when its handler does nothing.
-        while :; do
-            wait "$command_pid" || true
-            if ! kill -0 "$command_pid" 2>/dev/null; then
-                break
-            fi
-        done
+        wait_for_fixture_command "$command_pid" || true
     done
 }
 

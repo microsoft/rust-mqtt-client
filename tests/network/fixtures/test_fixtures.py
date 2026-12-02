@@ -567,8 +567,8 @@ fi
         library = self.fixtures / "lib.sh"
         # Mark the real cleanup wait without changing its signal handling.
         library.write_text(library.read_text().replace(
-            'wait "$command_pid" || true',
-            ': >"$CLEANUP_WAIT_MARKER"\n        wait "$command_pid" || true',
+            'wait_for_fixture_command "$command_pid" || true',
+            ': >"$CLEANUP_WAIT_MARKER"\n        wait_for_fixture_command "$command_pid" || true',
         ))
         for stage, interruption in (
             ("running", signal.SIGINT), ("running", signal.SIGTERM),
@@ -684,6 +684,94 @@ fi
                     if process.poll() is None:
                         process.kill()
                     process.communicate(timeout=8)
+
+    def test_proxy_registration_cannot_leave_an_untracked_process(self):
+        broker = self.fixtures / "brokers/slow"
+        broker.mkdir()
+        for hook in ("up.sh", "down.sh", "diagnostics.sh"):
+            self.write_script(broker / hook, "exit 0\n")
+        (self.fixtures / "proxy.py").write_text(
+            "import os\nfrom pathlib import Path\nimport time\n"
+            "Path(os.environ['ACTIVE_PID']).write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n"
+        )
+        library = self.fixtures / "lib.sh"
+        library.write_text(
+            library.read_text() + "\n"
+            "wait_for_port() { :; }\nwait_for_tls_port() { :; }\n"
+        )
+        bootstrap = self.directory / "proxy-race.sh"
+        bootstrap.write_text(r'''
+export RACE_OWNER_PID="${RACE_OWNER_PID:-$$}"
+if [[ "$$" == "$RACE_OWNER_PID" ]]; then
+    set -T
+    trap '
+        if [[ "${FUNCNAME[0]:-}" == proxy_up &&
+              ( "$BASH_COMMAND" == "pid=\$!" || "$BASH_COMMAND" == *PROXY_PID_FILE* ) &&
+              ! -e "$RACE_MARKER" ]]; then
+            while [[ ! -s "$ACTIVE_PID" ]]; do sleep 0.01; done
+            : >"$RACE_MARKER"
+            if [[ "$FAIL_PID_WRITE" == 1 ]]; then
+                mkdir "$PROXY_PID_FILE"
+            else
+                kill -s "$RACE_SIGNAL" "$$"
+            fi
+        fi
+    ' DEBUG
+fi
+''')
+        active = self.directory / "proxy-worker.pid"
+        marker = self.directory / "proxy-race.marker"
+        for interruption, fail_write in (
+            (signal.SIGINT, False), (signal.SIGTERM, False), (signal.SIGTERM, True),
+        ):
+            with self.subTest(signal=interruption, fail_write=fail_write):
+                active.unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)
+                worker_fd = None
+                try:
+                    result = self.run_fixture(
+                        "up.sh", "slow",
+                        ACTIVE_PID=str(active), BASH_ENV=str(bootstrap),
+                        RACE_MARKER=str(marker),
+                        RACE_SIGNAL=interruption.name.removeprefix("SIG"),
+                        FAIL_PID_WRITE="1" if fail_write else "0",
+                    )
+                    self.assertTrue(marker.exists(), "Proxy registration window was not exercised")
+                    try:
+                        worker_fd = os.pidfd_open(int(active.read_text()))
+                    except ProcessLookupError:
+                        pass
+                    self.assertEqual(result.returncode, 1 if fail_write else 128 + interruption, result.stdout + result.stderr)
+                    self.assertIsNone(worker_fd, "Proxy escaped failed PID registration")
+                finally:
+                    if worker_fd is None and active.exists():
+                        try:
+                            worker_fd = os.pidfd_open(int(active.read_text()))
+                        except ProcessLookupError:
+                            pass
+                    if worker_fd is not None:
+                        try:
+                            signal.pidfd_send_signal(worker_fd, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        os.close(worker_fd)
+
+    def test_proxy_rejects_invalid_process_identity(self):
+        for pid in ("0", "-1", "invalid"):
+            with self.subTest(pid=pid):
+                result = subprocess.run(
+                    [
+                        "bash", "-c",
+                        'source "$1"; kill() { echo unsafe-signal; return 1; }; proxy_down "$2"',
+                        "_", str(self.fixtures / "proxy.sh"), pid,
+                    ],
+                    env={**os.environ, "TMPDIR": str(self.directory)},
+                    capture_output=True, text=True, timeout=2,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("unsafe-signal", result.stdout)
+                self.assertIn("positive process identifier", result.stderr)
 
     def test_workflow_step_cancellation_reaps_the_complete_pipeline(self):
         worker = 'trap "" INT TERM\necho $$ >"$ACTIVE_PID"\necho worker-ready\nexec sleep 30\n'

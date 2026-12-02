@@ -11,13 +11,29 @@ PROXY_LOG_FILE="${TMPDIR:-/tmp}/ms-mqtt-network-proxy.log"
 proxy_up() {
     proxy_down
     : >"$PROXY_LOG_FILE"
+    local pid status=0
+    # Publish teardown ownership before honoring deferred startup cancellation.
+    FIXTURE_COMMAND_LAUNCH_DEPTH=$((FIXTURE_COMMAND_LAUNCH_DEPTH + 1))
     python3 "$FIXTURES_DIR/proxy.py" \
         --http-port "${MQTT_HTTP_PROXY_PORT:-3128}" \
         --https-port "${MQTT_HTTPS_PROXY_PORT:-3129}" \
         --certificate "$FIXTURES_DIR/brokers/certs/server.crt" \
         --private-key "$FIXTURES_DIR/brokers/certs/server.key" \
         >>"$PROXY_LOG_FILE" 2>&1 &
-    echo "$!" >"$PROXY_PID_FILE"
+    pid=$!
+    printf '%s\n' "$pid" >"$PROXY_PID_FILE" || status=$?
+    if [[ $status -ne 0 ]]; then
+        echo "error: proxy PID registration failed; stopping the new proxy" >&2
+        proxy_down "$pid" || echo "error: proxy rollback cleanup was incomplete" >&2
+        wait_for_fixture_command "$pid" || true
+    fi
+    FIXTURE_COMMAND_LAUNCH_DEPTH=$((FIXTURE_COMMAND_LAUNCH_DEPTH - 1))
+    if [[ $FIXTURE_CANCELLATION_STATUS -ne 0 ]]; then
+        return "$FIXTURE_CANCELLATION_STATUS"
+    fi
+    if [[ $status -ne 0 ]]; then
+        return "$status"
+    fi
     wait_for_port 127.0.0.1 "${MQTT_HTTP_PROXY_PORT:-3128}"
     if ! wait_for_tls_port \
         127.0.0.1 \
@@ -45,18 +61,25 @@ proxy_diagnostics() {
 }
 
 proxy_down() {
-    if [[ -f "$PROXY_PID_FILE" ]]; then
-        local pid
+    local pid="${1:-}"
+    if [[ -z "$pid" ]]; then
+        if [[ ! -f "$PROXY_PID_FILE" ]]; then
+            return 0
+        fi
         pid="$(cat "$PROXY_PID_FILE")"
-        kill "$pid" >/dev/null 2>&1 || true
-        for _ in {1..50}; do
-            if ! kill -0 "$pid" >/dev/null 2>&1; then
-                rm -f "$PROXY_PID_FILE"
-                return
-            fi
-            sleep 0.1
-        done
-        kill -KILL "$pid" >/dev/null 2>&1 || true
-        rm -f "$PROXY_PID_FILE"
     fi
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+        echo "error: proxy PID must be a positive process identifier" >&2
+        return 1
+    fi
+    kill "$pid" >/dev/null 2>&1 || true
+    for _ in {1..50}; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$PROXY_PID_FILE"
+            return
+        fi
+        sleep 0.1
+    done
+    kill -KILL "$pid" >/dev/null 2>&1 || true
+    rm -f "$PROXY_PID_FILE"
 }
