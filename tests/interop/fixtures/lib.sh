@@ -10,7 +10,7 @@ require_commands() {
     local tool
     for tool in "$@"; do
         if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "error: '$tool' is required by the network fixtures" >&2
+            echo "error: '$tool' is required by the interop fixtures" >&2
             return 1
         fi
     done
