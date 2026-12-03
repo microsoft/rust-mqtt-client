@@ -368,6 +368,28 @@ class ForkValidationTests(unittest.TestCase):
             f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
         ])
 
+    def test_completion_waits_for_the_approved_run_before_publishing_proof(self):
+        self.run.update(status="in_progress", conclusion=None)
+
+        def finish_run(_):
+            self.assertEqual(self.mutations, [])
+            self.run.update(status="completed", conclusion="success")
+
+        with patch.object(approval.time, "sleep", side_effect=finish_run) as sleep:
+            approval.complete(REPOSITORY, 101)
+        sleep.assert_called_once_with(2)
+        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
+            f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
+        ])
+
+    def test_completion_wait_is_bounded_and_never_publishes_pending_proof(self):
+        self.run.update(status="in_progress", conclusion=None)
+        with patch.object(approval.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "still running.*completion workflow"):
+                approval.complete(REPOSITORY, 101)
+        self.assertEqual(sleep.call_count, 29)
+        self.assertEqual(self.mutations, [])
+
     def test_stale_base_evidence_requires_a_fresh_pr_event(self):
         self.pull["base"]["sha"] = "d" * 40
         with self.assertRaisesRegex(ValueError, "fresh PR run"):

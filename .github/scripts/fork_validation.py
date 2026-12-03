@@ -391,7 +391,17 @@ def complete(repository, run_id, dry_run=False):
     if run["event"] == "pull_request":
         reconcile_original(repository, run, dry_run)
         return
-    pull, _ = verify_run(repository, run, require_success=False)
+    for attempt in range(30):
+        pull, _ = verify_run(repository, run, require_success=False)
+        if run["status"] == "completed":
+            break
+        if attempt == 29:
+            raise ValueError(
+                "Approved validation is still running; retry the protected completion workflow"
+            )
+        print("Approved validation is still finishing; waiting for its final conclusion.")
+        time.sleep(2)
+        run = api(repository, f"actions/runs/{run_id}")
     number = pull["number"]
     if run["conclusion"] != "success":
         if not dry_run:

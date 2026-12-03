@@ -203,10 +203,19 @@ run; the gate follows its run ID and independently verifies provenance and jobs.
 It never accepts the green status itself as proof or depends on the Actions
 run-list search index to discover a newly completed run.
 
+The approved coordinator explicitly dispatches completion on the protected
+default branch using its native run ID. The handler waits for the source run's
+final conclusion with bounded retries, then applies all existing provenance and
+job checks before publishing proof. This does not depend on `workflow_run`
+chaining from a `GITHUB_TOKEN`-dispatched run. Direct completion requests are
+rejected outside the default branch.
+
 After successful approved validation, the trusted completion handler re-requests
 the failed original required gate. If the original run is still executing, its
-completion reconciles the result, including a gate that failed concurrently
-with publication. Completion handlers serialize result updates and retry only
+ordinary fork-PR `workflow_run` completion reconciles the result, including a gate
+that failed concurrently with publication. Approved dispatches use only the
+explicit completion path, avoiding duplicate publication. Completion handlers
+serialize result updates and retry only
 gates started before the authorization was available, so unrelated persistent
 failures do not create an automatic retry loop. The native aggregate step also
 records its captured base SHA, and automatic retries require it to match the

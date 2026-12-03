@@ -317,3 +317,24 @@ jobs:
           --fork-authorization "$FORK_AUTHORIZATION_REQUIRED" \
           --fork-authorization-result "$FORK_AUTHORIZATION_RESULT" \
           "${authorization[@]}"
+
+  completion:
+    name: Request protected completion
+    needs: [authorization, required]
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' &&
+      needs.authorization.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+    - name: Dispatch protected completion on the default branch
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        gh api --method POST \
+          "repos/$GITHUB_REPOSITORY/actions/workflows/fork-validation.yaml/dispatches" \
+          -f "ref=$DEFAULT_BRANCH" \
+          -f "inputs[completion_run_id]=$GITHUB_RUN_ID"
