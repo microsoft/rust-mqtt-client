@@ -199,7 +199,10 @@ run-list search index to discover a newly completed run.
 
 After successful approved validation, the trusted completion handler re-requests
 the failed original required gate. If the original run is still executing, its
-gate consumes the proof when reached. Failure, cancellation, an incomplete
+completion reconciles the result, including a gate that failed concurrently
+with publication. Completion handlers serialize result updates and retry only
+gates started before the authorization was available, so unrelated persistent
+failures do not create an automatic retry loop. Failure, cancellation, an incomplete
 inventory, a changed head/base/test merge, edited approval, or lost maintainer
 access never supplies successful evidence. Post a new command after updates;
 an existing approval branch is never moved, and replaying its comment cannot

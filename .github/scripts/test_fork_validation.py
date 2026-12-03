@@ -60,14 +60,19 @@ class ForkValidationTests(unittest.TestCase):
         ]
         self.sources = [{
             "id": 202, "status": "completed", "head_repository": {"id": 77},
+            "repository": {"id": 42, "full_name": REPOSITORY}, "conclusion": "failure",
             "head_sha": HEAD, "head_branch": "contribution", "path": ".github/workflows/pr.yaml",
             "workflow_id": 9, "event": "pull_request", "pull_requests": [{"number": 17}],
         }]
-        self.source_jobs = [{"id": 303, "name": "Required PR checks", "conclusion": "failure"}]
+        self.source_jobs = [{
+            "id": 303, "run_id": 202, "name": "Required PR checks", "conclusion": "failure",
+            "started_at": "2026-12-01T10:01:30Z",
+        }]
         self.results = [{
             "context": f"{approval.RESULT_CONTEXT} #17", "state": "success",
             "creator": {"login": "github-actions[bot]"},
             "target_url": f"https://github.com/{REPOSITORY}/actions/runs/101",
+            "created_at": "2026-12-01T10:02:00Z",
         }]
         self.files = [{"filename": ".github/scripts/report_advisories.py"}]
         self.permission = "write"
@@ -92,7 +97,12 @@ class ForkValidationTests(unittest.TestCase):
             if endpoint == "git/refs":
                 self.refs.append({"ref": payload["ref"], "object": {"sha": payload["sha"]}})
             if endpoint == f"statuses/{HEAD}":
-                self.results.insert(0, {**payload, "creator": {"login": "github-actions[bot]"}})
+                result = {
+                    **payload, "creator": {"login": "github-actions[bot]"},
+                    "created_at": "2026-12-01T10:02:00Z",
+                }
+                self.results.insert(0, result)
+                return deepcopy(result)
             return None
         if endpoint == "pulls/17":
             return deepcopy(self.pull)
@@ -122,6 +132,10 @@ class ForkValidationTests(unittest.TestCase):
             return deepcopy(self.files)
         if endpoint == "actions/runs/101/jobs":
             return deepcopy(self.jobs)
+        if endpoint == "actions/runs/202/jobs":
+            return deepcopy(self.source_jobs)
+        if endpoint == f"commits/{HEAD}/pulls":
+            return [deepcopy(self.pull)]
         if endpoint == f"commits/{HEAD}/statuses":
             return deepcopy(self.results)
         if endpoint == f"commits/{HEAD}/check-runs":
@@ -330,9 +344,56 @@ class ForkValidationTests(unittest.TestCase):
 
     def test_completion_dry_runs_do_not_post_comments_or_re_request_jobs(self):
         approval.complete(REPOSITORY, 101, dry_run=True)
+        approval.complete(REPOSITORY, 202, dry_run=True)
         self.run["conclusion"] = "failure"
         with self.assertRaisesRegex(ValueError, "did not succeed"):
             approval.complete(REPOSITORY, 101, dry_run=True)
+        self.assertEqual(self.mutations, [])
+
+    def test_original_completion_reconciles_a_gate_failed_while_the_run_was_active(self):
+        self.sources[0]["status"] = "in_progress"
+        approval.complete(REPOSITORY, 101)
+        self.assertFalse(any(endpoint.endswith("/rerun") for endpoint, _, _ in self.mutations))
+        self.sources[0]["status"] = "completed"
+        self.mutations.clear()
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(
+            [endpoint for endpoint, _, _ in self.mutations], ["actions/jobs/303/rerun"],
+        )
+        self.source_jobs[0]["started_at"] = "2026-12-01T10:03:00Z"
+        self.mutations.clear()
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.mutations, [])
+
+    def test_original_completion_catches_a_failure_after_the_approved_scan(self):
+        self.source_jobs[0]["conclusion"] = None
+        approval.complete(REPOSITORY, 101)
+        self.assertFalse(any(endpoint.endswith("/rerun") for endpoint, _, _ in self.mutations))
+        self.source_jobs[0]["conclusion"] = "failure"
+        self.mutations.clear()
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(
+            [endpoint for endpoint, _, _ in self.mutations], ["actions/jobs/303/rerun"],
+        )
+
+    def test_original_completion_before_approval_stays_blocked_with_fork_association_fallback(self):
+        self.results = []
+        self.sources[0]["pull_requests"] = []
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.mutations, [])
+        approval.complete(REPOSITORY, 101)
+        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
+            f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
+        ])
+
+    def test_original_completion_ignores_same_repository_and_rejects_other_workflows(self):
+        self.sources[0]["head_repository"]["id"] = 42
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.mutations, [])
+        self.sources[0]["head_repository"]["id"] = 77
+        self.sources[0]["path"] = ".github/workflows/other.yaml"
+        with self.assertRaisesRegex(ValueError, "PR coordinator"):
+            approval.complete(REPOSITORY, 202)
         self.assertEqual(self.mutations, [])
 
     def test_approval_dispatch_completion_and_original_gate_share_the_same_snapshot(self):

@@ -3,6 +3,7 @@
 # Licensed under the MIT License.
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -238,7 +239,7 @@ def verify_run(repository, run, require_success=True):
     return pull, required
 
 
-def evidence(repository, number, head, base):
+def authorization_result(repository, number, head, base):
     pull_snapshot(repository, number, head, base)
     for result in items(repository, f"commits/{head}/statuses"):
         if (
@@ -262,15 +263,108 @@ def evidence(repository, number, head, base):
         ):
             raise ValueError("The authorized result belongs to another PR snapshot")
         print(f"Verified successful authorized AI validation in run {run['id']}.")
-        return {"run_id": run["id"], "checks": checks}
-    raise ValueError(
-        "Required AI validation has no successful maintainer-authorized run for this head and base. "
-        f"A maintainer must post /ok-to-test {head} on PR #{number}."
-    )
+        return {
+            "run_id": run["id"], "checks": checks,
+            "published_at": datetime.fromisoformat(result["created_at"]),
+        }
+    print(f"No successful authorization result is available yet for PR #{number}.")
+    return None
+
+
+def evidence(repository, number, head, base):
+    result = authorization_result(repository, number, head, base)
+    if result is None:
+        raise ValueError(
+            "Required AI validation has no successful maintainer-authorized run for this head and base. "
+            f"A maintainer must post /ok-to-test {head} on PR #{number}."
+        )
+    return {key: result[key] for key in ("run_id", "checks")}
+
+
+def retry_gate(repository, source, job, pull, published_at, dry_run):
+    if (
+        source["head_repository"]["id"] != pull["head"]["repo"]["id"]
+        or source["head_sha"] != pull["head"]["sha"]
+        or source["head_branch"] != pull["head"]["ref"]
+        or source["path"] != WORKFLOW_PATH or source["event"] != "pull_request"
+        or source["workflow_id"] != api(repository, f"actions/workflows/{WORKFLOW}")["id"]
+        or (
+            source["pull_requests"]
+            and not any(request["number"] == pull["number"] for request in source["pull_requests"])
+        )
+    ):
+        print(f"Ignoring unrelated original run {source['id']}.")
+        return False
+    if source["status"] != "completed":
+        print("Original PR validation is still running; its completion will reconcile authorization.")
+        return False
+    if source["conclusion"] != "failure":
+        print(f"Original run {source['id']} no longer needs a failed-gate retry.")
+        return False
+    if (
+        job["run_id"] != source["id"] or job["name"] != "Required PR checks"
+        or job["conclusion"] != "failure"
+    ):
+        raise ValueError("The original required job does not match the failed PR check")
+    if datetime.fromisoformat(job["started_at"]) > published_at:
+        print("The failed gate already ran after authorization; inspect its failure instead of retrying.")
+        return False
+    if not dry_run:
+        api(repository, f"actions/jobs/{job['id']}/rerun", "POST")
+    return True
+
+
+def reconcile_original(repository, source, dry_run):
+    if (
+        source["path"] != WORKFLOW_PATH or source["repository"]["full_name"] != repository
+        or source["workflow_id"] != api(repository, f"actions/workflows/{WORKFLOW}")["id"]
+    ):
+        raise ValueError("Original-run completion does not come from this repository's PR coordinator")
+    if (
+        source["head_repository"] is None
+        or source["head_repository"]["id"] == source["repository"]["id"]
+        or source["status"] != "completed" or source["conclusion"] != "failure"
+    ):
+        print("Original completion does not need fork-authorization reconciliation.")
+        return
+    requests = source["pull_requests"] or items(repository, f"commits/{source['head_sha']}/pulls")
+    if not requests:
+        raise ValueError("Cannot identify the original fork PR for authorization reconciliation")
+    for number in sorted({request["number"] for request in requests}):
+        pull = api(repository, f"pulls/{number}")
+        if (
+            pull["state"] != "open" or pull["head"]["repo"] is None
+            or pull["head"]["sha"] != source["head_sha"]
+            or pull["head"]["repo"]["id"] != source["head_repository"]["id"]
+            or pull["base"]["repo"]["id"] != source["repository"]["id"]
+        ):
+            print(f"Ignoring superseded original run {source['id']} for PR #{number}.")
+            continue
+        if not required_ai(repository, pull):
+            print(f"PR #{number} does not require authenticated AI validation.")
+            continue
+        result = authorization_result(repository, number, source["head_sha"], pull["base"]["sha"])
+        if result is None:
+            print(f"PR #{number} remains blocked awaiting maintainer authorization.")
+            continue
+        jobs = items(repository, f"actions/runs/{source['id']}/jobs", key="jobs")
+        gates = [
+            job for job in jobs if job["name"] == "Required PR checks" and job["conclusion"] == "failure"
+        ]
+        if len(gates) > 1:
+            raise ValueError("Original run has ambiguous failed required gates")
+        if not gates:
+            print(f"Original run {source['id']} has no failed required gate to retry.")
+            continue
+        if retry_gate(repository, source, gates[0], pull, result["published_at"], dry_run):
+            print(f"Reconciled completed original run {source['id']} with its verified authorization.")
 
 
 def complete(repository, run_id, dry_run=False):
     run = api(repository, f"actions/runs/{run_id}")
+    if run["event"] == "pull_request":
+        reconcile_original(repository, run, dry_run)
+        return
     pull, _ = verify_run(repository, run, require_success=False)
     number = pull["number"]
     if run["conclusion"] != "success":
@@ -284,12 +378,14 @@ def complete(repository, run_id, dry_run=False):
             })
         raise ValueError("The approved validation run did not succeed")
     verify_run(repository, run)
+    published_at = datetime.now(timezone.utc)
     if not dry_run:
-        api(repository, f"statuses/{pull['head']['sha']}", "POST", {
+        result = api(repository, f"statuses/{pull['head']['sha']}", "POST", {
             "state": "success", "context": f"{RESULT_CONTEXT} #{number}",
             "target_url": f"https://github.com/{repository}/actions/runs/{run_id}",
             "description": "Approved snapshot and all required AI dry runs verified",
         })
+        published_at = datetime.fromisoformat(result["created_at"])
     retried = 0
     for check in items(
         repository, f"commits/{pull['head']['sha']}/check-runs", key="check_runs",
@@ -305,30 +401,9 @@ def complete(repository, run_id, dry_run=False):
             raise ValueError("The original required check does not identify a native Actions job")
         source_id, job_id = int(match[1]), int(match[2])
         source = api(repository, f"actions/runs/{source_id}")
-        if (
-            source["head_repository"]["id"] != pull["head"]["repo"]["id"]
-            or source["head_sha"] != pull["head"]["sha"]
-            or source["head_branch"] != pull["head"]["ref"]
-            or source["path"] != WORKFLOW_PATH or source["event"] != "pull_request"
-            or source["workflow_id"] != run["workflow_id"]
-            or (
-                source["pull_requests"]
-                and not any(request["number"] == number for request in source["pull_requests"])
-            )
-        ):
-            continue
-        if source["status"] != "completed":
-            print("Original PR validation is still running; its final gate will read the authorization.")
-            continue
         job = api(repository, f"actions/jobs/{job_id}")
-        if (
-            job["run_id"] != source_id or job["name"] != "Required PR checks"
-            or job["conclusion"] != "failure"
-        ):
-            raise ValueError("The original required job does not match the failed PR check")
-        if not dry_run:
-            api(repository, f"actions/jobs/{job_id}/rerun", "POST")
-        retried += 1
+        if retry_gate(repository, source, job, pull, published_at, dry_run):
+            retried += 1
     if dry_run:
         print(f"Dry run: would re-request {retried} failed gate(s) and report success; no state changed.")
         return

@@ -90,10 +90,16 @@ jobs:
     name: Verify approved results and re-request the required gate
     if: >-
       github.event_name == 'workflow_run' &&
-      github.event.workflow_run.event == 'workflow_dispatch' &&
-      startsWith(github.event.workflow_run.head_branch, 'ci-approved/pr-')
+      ((github.event.workflow_run.event == 'workflow_dispatch' &&
+        startsWith(github.event.workflow_run.head_branch, 'ci-approved/pr-')) ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.id != github.repository_id))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    concurrency:
+      group: fork-authorization-results-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: write
