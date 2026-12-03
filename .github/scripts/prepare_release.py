@@ -147,19 +147,28 @@ def version_bumps(before, after):
     return bumps
 
 
-def validation_revisions(before, after):
+def validation_revisions(repository, before, after):
     if version_bumps(before, after):
         return before, after
     for commit in git("log", "--first-parent", "--format=%H", after, "--", "Cargo.toml").splitlines():
         parents = git("rev-list", "--parents", "-n", "1", commit).split()
         if len(parents) < 2:
             continue
+        if not all(
+            git("ls-tree", "--full-tree", "--name-only", revision, "--", "Cargo.toml")
+            for revision in (parents[1], commit)
+        ):
+            print(
+                f"Skipping invalid historical version-bump sample {commit}: missing Cargo.toml",
+                file=sys.stderr,
+            )
+            continue
         try:
-            bumps = version_bumps(parents[1], commit)
+            releases = release_push(repository, parents[1], commit, dry_run=True)
         except ValueError as error:
             print(f"Skipping invalid historical version-bump sample {commit}: {error}", file=sys.stderr)
             continue
-        if bumps:
+        if releases:
             print(
                 f"Dry run: this change has no version bump; validating the historical "
                 f"version-bump sample {commit} without changing its tag or release."
@@ -297,7 +306,7 @@ def main():
             )
             return 0
         before, after = (
-            validation_revisions(args.before, args.after)
+            validation_revisions(args.repository, args.before, args.after)
             if dry_run else (args.before, args.after)
         )
         releases = release_push(

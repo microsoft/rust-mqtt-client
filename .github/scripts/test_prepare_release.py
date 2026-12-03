@@ -428,7 +428,7 @@ class ReleasePreparationTests(unittest.TestCase):
 
     def test_validation_requires_an_available_version_bump_sample(self):
         with self.assertRaisesRegex(ValueError, "requires a version-bump sample"):
-            prepare_release.validation_revisions(self.base, self.base)
+            prepare_release.validation_revisions(REPOSITORY, self.base, self.base)
         self.assertEqual(self.mutations, [])
 
     def test_validation_skips_invalid_history_but_keeps_its_own_range_strict(self):
@@ -446,11 +446,73 @@ class ReleasePreparationTests(unittest.TestCase):
                 errors = io.StringIO()
                 with redirect_stderr(errors):
                     self.assertEqual(
-                        prepare_release.validation_revisions(before, head), (self.base, bump),
+                        prepare_release.validation_revisions(REPOSITORY, before, head),
+                        (self.base, bump),
                     )
                 self.assertIn("Skipping invalid historical version-bump sample", errors.getvalue())
                 with self.assertRaises(ValueError):
-                    prepare_release.validation_revisions(bump, invalid)
+                    prepare_release.validation_revisions(REPOSITORY, bump, invalid)
+        self.assertEqual(self.mutations, [])
+
+    def test_validation_skips_missing_historical_manifests_but_not_its_own_range(self):
+        bump = self.commit_version("0.1.2")
+        Path("Cargo.toml").unlink()
+        deleted = self.commit("Remove manifest")
+        Path("Cargo.toml").write_text(MANIFEST.format("0.1.2"))
+        restored = self.commit("Restore manifest")
+        Path("workflow.yaml").write_text("name: Workflow-only validation\n")
+        head = self.commit("Workflow-only change")
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            self.assertEqual(
+                prepare_release.validation_revisions(REPOSITORY, restored, head),
+                (self.base, bump),
+            )
+        self.assertIn("missing Cargo.toml", errors.getvalue())
+        with self.assertRaises(RuntimeError):
+            prepare_release.validation_revisions(REPOSITORY, bump, deleted)
+        self.assertEqual(self.mutations, [])
+
+    def test_validation_skips_conflicting_historical_tags_but_not_its_own_range(self):
+        bump = self.commit_version("0.1.2")
+        self.refs["v0.1.2"] = bump
+        reverted = self.commit_version("0.1.1")
+        restored = self.commit_version("0.1.2")
+        Path("workflow.yaml").write_text("name: Workflow-only validation\n")
+        head = self.commit("Workflow-only change")
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            self.assertEqual(
+                prepare_release.validation_revisions(REPOSITORY, restored, head),
+                (self.base, bump),
+            )
+        self.assertIn("different commit", errors.getvalue())
+        self.assertEqual(
+            prepare_release.validation_revisions(REPOSITORY, reverted, restored),
+            (reverted, restored),
+        )
+        with self.assertRaisesRegex(ValueError, "different commit"):
+            prepare_release.release_push(REPOSITORY, reverted, restored, dry_run=True)
+        self.assertEqual(self.refs, {"v0.1.2": bump})
+        self.assertEqual(self.mutations, [])
+
+    def test_validation_does_not_suppress_git_or_api_failures(self):
+        bump = self.commit_version("0.1.2")
+        Path("workflow.yaml").write_text("name: Workflow-only validation\n")
+        head = self.commit("Workflow-only change")
+        original_git = prepare_release.git
+
+        def fail_tree_read(*arguments):
+            if arguments[0] == "ls-tree":
+                raise RuntimeError("Historical tree read failed")
+            return original_git(*arguments)
+
+        with patch.object(prepare_release, "git", side_effect=fail_tree_read):
+            with self.assertRaisesRegex(RuntimeError, "Historical tree read failed"):
+                prepare_release.validation_revisions(REPOSITORY, bump, head)
+        with patch.object(prepare_release, "gh", side_effect=RuntimeError("API unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "API unavailable"):
+                prepare_release.validation_revisions(REPOSITORY, bump, head)
         self.assertEqual(self.mutations, [])
 
     def test_production_plan_does_not_create_tags_before_the_write_job(self):

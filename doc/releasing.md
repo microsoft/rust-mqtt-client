@@ -59,9 +59,10 @@ Dry runs compare GitHub's test merge with its actual first parent, including
 the synthesized base used by native PR stacks, and validate a version bump when
 one exists. A workflow-only change
 instead uses the most recent real version-bump commit in the checked-out
-first-parent history as an explicit test sample. Invalid historical candidates
-are reported and skipped; an invalid version change in the PR itself still
-fails. Existing releases can be
+first-parent history as an explicit test sample. Unusable historical candidates,
+including missing manifests and conflicting tag targets, are reported and
+skipped; invalid versions or tag conflicts in the PR's own range still fail.
+Unrelated Git or API failures remain fatal. Existing releases can be
 redrafted as previews, but their tags, notes, and visibility are never changed.
 Published historical samples use the latest release published before that
 sample, never a later publication as their comparison baseline.
