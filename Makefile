@@ -60,6 +60,10 @@ network-coverage:
 		--features websockets,__integration,__network \
 		--tests; \
 	test_status=$$?; \
+	if test "$$test_status" -ne 0; then \
+		bash tests/network/fixtures/diagnostics.sh $(BROKER) || \
+			echo "error: fixture diagnostics were incomplete" >&2; \
+	fi; \
 	tests/network/fixtures/down.sh $(BROKER); \
 	down_status=$$?; \
 	if test "$$test_status" -ne 0; then exit "$$test_status"; fi; \
@@ -75,6 +79,7 @@ check: check-source
 .PHONY: test-infra
 test-infra:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+	python3 -B -m unittest discover -s tests/network/fixtures -p 'test_*.py'
 
 
 .PHONY: check-source

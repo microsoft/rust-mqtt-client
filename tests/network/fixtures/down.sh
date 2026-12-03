@@ -2,7 +2,7 @@
 # Stops shared network fixtures and the selected MQTT server.
 set -uo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 # shellcheck source=proxy.sh
 source proxy.sh
 
@@ -16,7 +16,7 @@ fi
 
 status=0
 proxy_down || status=$?
-"$SERVER_DIR/down.sh" || {
+run_with_timeout 60s "$SERVER_DIR/down.sh" || {
     server_status=$?
     if [[ $status -eq 0 ]]; then
         status=$server_status

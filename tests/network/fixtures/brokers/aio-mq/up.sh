@@ -36,71 +36,61 @@ WS_PORT="${MQTT_WS_PORT:-8083}"
 WSS_PORT="${MQTT_WSS_PORT:-8084}"
 SAT_PORT="${MQTT_SAT_PORT:-1884}"
 
-for tool in k3d kubectl helm; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "error: '$tool' is required to provision the AIO MQ broker" >&2
-        exit 1
-    fi
-done
+require_commands k3d kubectl helm python3
 
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
 
 log() { echo "$(date +%T) [aio-mq] $*"; }
 
+wait_for_resource() {
+    local duration="$1"
+    shift
+    wait_for_command "$duration" 10s 5 kubectl --request-timeout=5s wait --timeout=5s "$@"
+}
+
 log "Recreating k3d cluster '$CLUSTER_NAME'..."
-k3d cluster delete "$CLUSTER_NAME" >/dev/null 2>&1 || true
-k3d cluster create "$CLUSTER_NAME" \
+run_with_timeout 60s k3d cluster delete "$CLUSTER_NAME"
+run_with_timeout 180s k3d cluster create "$CLUSTER_NAME" \
+    --timeout 120s \
     --port "${PORT}:1883@loadbalancer" \
     --port "${TLS_PORT}:8883@loadbalancer" \
     --port "${WS_PORT}:8083@loadbalancer" \
     --port "${WSS_PORT}:8084@loadbalancer" \
     --port "${SAT_PORT}:1884@loadbalancer"
-kubectl wait --for=condition=Ready nodes --all --timeout=120s
+wait_for_resource 120s --for=condition=Ready nodes --all
+
+# A ready node can precede CoreDNS; controllers need cluster DNS at startup.
+log "Waiting for cluster DNS..."
+wait_for_resource 120s --namespace=kube-system --for=condition=Available deployment/coredns
 
 log "Installing the aio-broker chart ($MQ_CHART_VERSION)..."
-(cd "$WORKDIR" && helm pull "$MQ_CHART" --version "$MQ_CHART_VERSION" --untar)
-helm install aio-broker "$WORKDIR/aio-broker" --wait --timeout 5m
+(cd "$WORKDIR" && run_with_timeout 120s helm pull "$MQ_CHART" --version "$MQ_CHART_VERSION" --untar)
+run_with_timeout 330s helm install aio-broker "$WORKDIR/aio-broker" --wait --timeout 5m
 
 log "Waiting for the MQ CRDs..."
-for _ in $(seq 1 12); do
-    if kubectl get crd brokers.mqttbroker.iotoperations.azure.com >/dev/null 2>&1; then
-        break
-    fi
-    sleep 5
-done
+wait_for_resource 60s --for=condition=Established \
+    crd/brokers.mqttbroker.iotoperations.azure.com
 
 log "Creating the TLS Secrets..."
-../generate-certs.sh
-kubectl create secret tls network-server-tls \
+run_with_timeout 30s ../generate-certs.sh
+kubectl --request-timeout=10s create secret tls network-server-tls \
     --cert=../certs/server.crt \
     --key=../certs/server.key
-kubectl create secret tls network-server-wss-tls \
+kubectl --request-timeout=10s create secret tls network-server-wss-tls \
     --cert=../certs/server.crt \
     --key=../certs/server.key
 
 log "Applying the broker definition..."
 if [[ "$MQ_CHART_VERSION" == 1.7.1 ]]; then
     log "Disabling the AIO 1.7.1 self-check for this test fixture."
-    kubectl apply -k .
+    kubectl --request-timeout=10s apply -k .
 else
-    kubectl apply -f broker.yaml
+    kubectl --request-timeout=10s apply -f broker.yaml
 fi
 
 log "Waiting for the broker to reach Running..."
-for _ in $(seq 1 30); do
-    status="$(kubectl get broker -o custom-columns=':status.runtimeStatus.status' --no-headers 2>/dev/null || true)"
-    if [[ "$status" == *Running* ]]; then
-        break
-    fi
-    sleep 10
-done
-if [[ "${status:-}" != *Running* ]]; then
-    echo "error: broker did not reach Running (last status: ${status:-<none>})" >&2
-    kubectl get broker broker -o yaml
-    kubectl get pods
-    exit 1
-fi
+wait_for_resource 300s --for=jsonpath='{.status.runtimeStatus.status}'=Running broker/broker
 
 # Running only means the CR reconciled; listener readiness can lag behind it.
 log "Waiting for 127.0.0.1:${PORT} to accept connections..."
@@ -112,6 +102,6 @@ wait_for_port 127.0.0.1 "$SAT_PORT"
 
 log "Minting a service account token for K8S-SAT..."
 # The audience must match broker.yaml; 24h outlives a manual up.sh followed by local test runs.
-token="$(kubectl create token default --audience aio-internal --duration 24h)"
+token="$(kubectl --request-timeout=10s create token default --audience aio-internal --duration 24h)"
 printf '%s' "$token" > ../certs/sat.token
 log "Broker is ready."
