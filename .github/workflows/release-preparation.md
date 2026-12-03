@@ -16,6 +16,7 @@ on:
   push:
     branches: [main, 'release/**']
   roles: all
+  needs: [prepare]
   status-comment: false
   stale-check: full
 env:
