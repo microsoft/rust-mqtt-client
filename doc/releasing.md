@@ -39,10 +39,13 @@ the requested tags and bullet shape and creates the draft only after the agent
 and threat detection succeed. It never edits an existing release: maintainer
 edits and publication cannot race with an automated body update.
 AI summaries still need maintainer review for accuracy before publication.
-When no release notes are queued, AI activation and generation are skipped;
+When no release notes are queued, AI generation and draft writing are skipped;
 preparation and the final status check still run. The write-capable tag job
 selects the production queue so existing drafts are visible on retries, even
 though dry-run planning remains read-only.
+A read-only selector waits for the relevant mode's preparation and exposes one
+queue to activation and generation, without making activation depend on the
+conditionally skipped production job.
 
 ## PR self-validation
 
