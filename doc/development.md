@@ -122,7 +122,7 @@ revision's first parent rather than the reported PR target tip.
 
 ## PR validation routing
 
-[PR checks](../.github/workflows/pr.yaml) is the sole PR event coordinator.
+[PR](../.github/workflows/pr.yaml) is the sole PR event coordinator.
 Its [selector](../.github/scripts/pr_checks.py) uses the complete PR diff from
 the merge base, including deleted paths and both sides of renames. Selections
 are additive; changing the coordinator or selector validates every target.
@@ -132,12 +132,18 @@ are additive; changing the coordinator or selector validates every target.
 | Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source or Fuzz workflow |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
 | Infrastructure | Automation scripts, Interop fixtures and workflow, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
-| Local documentation links | Markdown, documentation, workflows, library/example files, root manifest, deny policy, license |
+| Local documentation links | Every PR, regardless of changed paths |
 | Nightly self-validation | Its workflow, root Cargo files, Cargo configuration, Rust pin, Makefile |
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
 | Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector, shared reporter, Python pin |
+
+Local Markdown links and heading anchors are checked on every PR because any
+renamed or deleted file can be a documentation link target, even when no
+Markdown changes. This does not scan URLs inside arbitrary source files or
+check external URL availability. Main-push link checks retain their separate
+path-filtered trigger.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still

@@ -27,26 +27,26 @@ class PRSelectionTests(unittest.TestCase):
     def test_source_changes_select_all_brokers(self):
         for path, expected in (
             ("src/client.rs", {"source", "interop", "links"}),
-            ("tests/simple.rs", {"source", "interop"}),
-            ("Makefile", {"source", "interop", "infrastructure", "nightly"}),
+            ("tests/simple.rs", {"source", "interop", "links"}),
+            ("Makefile", {"source", "interop", "infrastructure", "links", "nightly"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
 
     def test_interop_inputs_select_all_brokers(self):
         for path, expected in (
-            ("tests/interop/common/mod.rs", {"source", "interop"}),
-            ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure"}),
+            ("tests/interop/common/mod.rs", {"source", "interop", "links"}),
+            ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
             (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
             (".python-version", {
-                "source", "interop", "infrastructure", "advisories",
+                "source", "interop", "infrastructure", "links", "advisories",
                 "advisory_review", "release_preparation", "fork_authorization",
             }),
             ("Cargo.toml", {
                 "source", "interop", "links", "nightly", "advisories", "release_preparation",
             }),
-            (".cargo/config.toml", {"source", "interop", "nightly", "advisories"}),
-            ("rust-toolchain.toml", {"source", "interop", "nightly", "advisories"}),
+            (".cargo/config.toml", {"source", "interop", "links", "nightly", "advisories"}),
+            ("rust-toolchain.toml", {"source", "interop", "links", "nightly", "advisories"}),
             (".github/workflows/pr.yaml", set(CHECKS)),
             (".github/scripts/pr_checks.py", set(CHECKS)),
         ):
@@ -56,11 +56,11 @@ class PRSelectionTests(unittest.TestCase):
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
             (".github/workflows/source.yaml", {"source", "links"}),
-            ("clippy.toml", {"source"}),
+            ("clippy.toml", {"source", "links"}),
             ("deny.toml", {"source", "links", "advisories"}),
             ("examples/scenario_1_simple.rs", {"source", "links"}),
-            ("fuzz/fuzz_targets/packet_decode.rs", {"source"}),
-            ("fuzz/Cargo.toml", {"source"}),
+            ("fuzz/fuzz_targets/packet_decode.rs", {"source", "links"}),
+            ("fuzz/Cargo.toml", {"source", "links"}),
             (".github/workflows/fuzz.yaml", {"source", "links"}),
         ):
             with self.subTest(path=path):
@@ -85,23 +85,29 @@ class PRSelectionTests(unittest.TestCase):
                 "infrastructure", "links", "release_preparation",
             }),
             (".github/aw/actions-lock.json", {
-                "infrastructure", "advisory_review", "release_preparation",
+                "infrastructure", "links", "advisory_review", "release_preparation",
             }),
             (".github/scripts/report_advisories.py", {
-                "infrastructure", "advisories", "advisory_review", "release_preparation",
+                "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
                 "fork_authorization",
             }),
-            (".github/scripts/review_advisories.py", {"infrastructure", "advisory_review"}),
-            (".github/scripts/prepare_release.py", {"infrastructure", "release_preparation"}),
-            (".github/scripts/test_pr_checks.py", {"infrastructure"}),
+            (".github/scripts/review_advisories.py", {"infrastructure", "links", "advisory_review"}),
+            (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
+            (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
 
     def test_docs_and_infrastructure_changes_do_not_start_builds_or_brokers(self):
         self.assert_selection(["README.md", "doc/dependency-policy.md"], {"links"})
-        self.assert_selection([".github/scripts/test_pr_checks.py"], {"infrastructure"})
-        self.assert_selection([".github/dependabot.yml"], set())
+        self.assert_selection([".github/scripts/test_pr_checks.py"], {"infrastructure", "links"})
+        self.assert_selection([".github/dependabot.yml"], {"links"})
+
+    def test_every_pr_selects_links_without_recognized_changed_paths(self):
+        for paths in ([], [".gitignore"], ["assets/diagram.svg"]):
+            for trusted_pr in (True, False):
+                with self.subTest(paths=paths, trusted_pr=trusted_pr):
+                    self.assert_selection(paths, {"links"}, trusted_pr=trusted_pr)
 
     def test_fixture_only_edits_run_regressions_without_source_or_ai_validation(self):
         for path in (
@@ -111,7 +117,7 @@ class PRSelectionTests(unittest.TestCase):
             "tests/interop/fixtures/brokers/aio-mq/diagnostics.sh",
         ):
             with self.subTest(path=path):
-                self.assert_selection([path], {"interop", "infrastructure"})
+                self.assert_selection([path], {"interop", "infrastructure", "links"})
 
     def test_forks_keep_required_ai_validation_selected_instead_of_accepting_less(self):
         output = io.StringIO()
@@ -119,7 +125,7 @@ class PRSelectionTests(unittest.TestCase):
             self.assert_selection(
                 [".github/scripts/report_advisories.py"],
                 {
-                    "infrastructure", "advisories", "advisory_review", "release_preparation",
+                    "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
                     "fork_authorization",
                 },
                 trusted_pr=False,
@@ -326,12 +332,28 @@ class PRRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_selected({"links", "nightly"})
 
+    def test_unlisted_link_target_renames_and_deletions_select_links(self):
+        self.commit("assets/target.json", "{}\n")
+        base = self.commit("README.md", "[Target](assets/target.json)\n")
+        for arguments in (
+            ("mv", "assets/target.json", "assets/renamed.json"),
+            ("rm", "assets/renamed.json"),
+        ):
+            with self.subTest(operation=arguments[0]):
+                self.git(*arguments)
+                self.git("commit", "--quiet", "-m", "Change an unlisted link target")
+                head = self.git("rev-parse", "HEAD")
+                result = self.select("pull_request", base, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"links"})
+                base = head
+
     def test_fork_cli_records_required_ai_validation_and_fails_the_result_gate(self):
         head = self.commit(".github/scripts/report_advisories.py", "Shared reporter change.\n")
         result = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_selected({
-            "infrastructure", "advisories", "advisory_review", "release_preparation",
+            "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
             "fork_authorization",
         })
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
@@ -345,7 +367,7 @@ class PRRevisionTests(unittest.TestCase):
             option = check.replace("_", "-")
             arguments += [
                 f"--{option}", selected[check], f"--{option}-result",
-                "success" if check in {"infrastructure", "advisories", "fork_authorization"}
+                "success" if check in {"infrastructure", "links", "advisories", "fork_authorization"}
                 else "skipped",
             ]
         result = subprocess.run(
@@ -369,7 +391,7 @@ class PRRevisionTests(unittest.TestCase):
             option = check.replace("_", "-")
             arguments += [
                 f"--{option}", selection[check], f"--{option}-result",
-                "success" if check in {"infrastructure", "advisories", "fork_authorization"}
+                "success" if check in {"infrastructure", "links", "advisories", "fork_authorization"}
                 else "skipped",
             ]
         for document, expected in (

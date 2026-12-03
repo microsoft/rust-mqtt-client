@@ -22,7 +22,7 @@ on:
   issue_comment:
     types: [created]
   workflow_run:
-    workflows: ['PR checks']
+    workflows: ['PR']
     types: [completed]
 
 permissions:

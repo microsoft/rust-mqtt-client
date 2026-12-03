@@ -50,7 +50,6 @@ PR_INPUTS = {
         ".github/workflows/advisory-tests.yaml", ".github/workflows/interop.yaml",
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
-    "links": {"Cargo.toml", "deny.toml", "LICENSE"},
     "nightly": {
         ".github/workflows/nightly.yaml", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", "Makefile",
@@ -84,6 +83,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
     # The scheduled fuzz workflow is planned for replacement by OneFuzz.
     # PR fuzz validation stays limited to Source's compile guard; no smoke run.
     selected = dict.fromkeys(CHECKS, False)
+    selected["links"] = event == "pull_request"
     for path in paths:
         if path in ROUTING_INPUTS:
             selected = dict.fromkeys(CHECKS, True)
@@ -109,11 +109,6 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
                 selected[check] = True
         if path.startswith((".github/scripts/", "tests/interop/fixtures/")):
             selected["infrastructure"] = True
-        if (
-            path.endswith(".md")
-            or path.startswith((".github/workflows/", "doc/", "src/", "examples/"))
-        ):
-            selected["links"] = True
         if path.startswith(".cargo/"):
             selected["nightly"] = True
             selected["advisories"] = True

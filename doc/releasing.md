@@ -53,7 +53,7 @@ never in activation's dependency ancestry.
 
 ## PR self-validation
 
-[PR checks](development.md#pr-validation-routing) selects a **dry run** when
+[PR](development.md#pr-validation-routing) selects a **dry run** when
 release preparation or its inputs change. Dry-run planning and preview
 validation have read-only repository permissions. The production tag
 and draft-release jobs run only for production pushes, never for PRs.
