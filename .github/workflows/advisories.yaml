@@ -20,7 +20,8 @@ on:
         type: boolean
 
 concurrency:
-  group: dependency-advisories-${{ github.repository }}-${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && 'dry-run-' || '' }}${{ github.event.pull_request.number || github.ref }}
+  # Preserve the native publishing identity; concurrency is already repository-scoped.
+  group: Dependency advisories-${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && 'dry-run-' || '' }}${{ github.event.pull_request.number || github.ref }}
   # Superseded PRs can stop; issue-reporting runs must finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

@@ -46,6 +46,9 @@ be recompiled using their documented, pinned gh-aw compiler after workflow
 changes; never edit generated lock workflows manually.
 Both agentic validators inline their proposed prompts and use full stale checks,
 so body-only prompt edits require regeneration just like configuration edits.
+Dependabot's GitHub Actions version updates exclude generated agentic workflows.
+Update their authored action pins, or the pinned compiler/setup action for
+compiler-owned pins, then regenerate both locks and the action-pin cache.
 
 ## Live fixture failures
 

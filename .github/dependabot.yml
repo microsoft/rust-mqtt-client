@@ -16,6 +16,8 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/" # Location of package manifests
+    exclude-paths:
+      - ".github/workflows/*.lock.yml"
     schedule:
       interval: "weekly"
     groups:
