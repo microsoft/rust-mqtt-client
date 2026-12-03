@@ -652,23 +652,23 @@ def publish_issues(issues, repository):
         print(f"Updated {issue.key}: {current['html_url']}")
 
 
-def report(reports, repository, run_url, scan_result, summary, non_publishing=False):
+def report(reports, repository, run_url, scan_result, summary, dry_run=False):
     findings, failures = collect_scans(reports, scan_result)
     issues = render_issues(findings, failures, run_url)
     if findings:
         attach_review_state(issues, findings, repository)
     with summary.open("a") as output:
         output.write("# Dependency advisory scans\n\n")
-        if non_publishing:
+        if dry_run:
             output.write(
-                "Non-publishing mode: no GitHub issues, comments, or labels are changed.\n\n"
+                "Dry-run mode: no GitHub issues, comments, or labels are changed.\n\n"
             )
         output.write(f"Unhandled dependency findings: **{len(findings)}**\n\n")
         for issue in issues:
             output.write(f"## {issue.title}\n\n{issue.report}\n\n")
         if not issues:
             output.write("Both dependency resolutions completed with no unhandled findings.\n")
-    if not non_publishing:
+    if not dry_run:
         publish_issues(issues, repository)
     return int(bool(issues))
 
@@ -681,14 +681,14 @@ def main():
     parser.add_argument("--scan-result", choices=["success", "failure", "cancelled", "skipped"], required=True)
     parser.add_argument("--summary", type=Path, required=True)
     parser.add_argument(
-        "--non-publishing", choices=["true", "false"], default="false",
+        "--dry-run", choices=["true", "false"], default="false",
         help="Validate scan reporting without creating or changing GitHub issues",
     )
     args = parser.parse_args()
     try:
         return report(
             args.reports, args.repository, args.run_url, args.scan_result, args.summary,
-            non_publishing=args.non_publishing == "true",
+            dry_run=args.dry_run == "true",
         )
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Dependency advisory reporting failed: {error}", file=sys.stderr)

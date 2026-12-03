@@ -1,5 +1,5 @@
-# One of the brokers the live network suite can run against.
-# Brought up and torn down by `make network-test BROKER=mosquitto` (the default).
+# One of the brokers the live interop suite can run against.
+# Brought up and torn down by `make interop-test BROKER=mosquitto` (the default).
 services:
   mosquitto:
     image: eclipse-mosquitto:2.1.4-alpine

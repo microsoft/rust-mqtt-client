@@ -1,14 +1,14 @@
 # Development tooling
 
 The client library is Rust. Python is used only for repository automation and
-network-test fixture tooling; library consumers do not need it.
+interop-test fixture tooling; library consumers do not need it.
 
 ## Python
 
 [`.python-version`](../.python-version) pins the tooling to Python 3.12. We pin
 the minor version, allowing patch updates without changing the project's Python
 baseline. Every CI job that executes repository Python code explicitly runs
-SHA-pinned `actions/setup-python` with this file, including the network fixture
+SHA-pinned `actions/setup-python` with this file, including the interop fixture
 and coverage jobs. Jobs that only build or test Rust do not need Python setup.
 
 For local development, [uv](https://docs.astral.sh/uv/getting-started/installation/)
@@ -18,17 +18,17 @@ reads the same pin. From the repository root, run:
 uv python install
 uv run --no-project python3 --version
 uv run --no-project python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
-uv run --no-project make check
+uv run --no-project make check-source
 uv run --no-project make test-infra
 ```
 
 `--no-project` is intentional: these scripts use only Python's standard library,
 so no Python package project or dependency installation is needed. The selected
 interpreter is on `PATH` for the whole command, including child processes such
-as Make's script tests and the network-test proxy:
+as Make's script tests and the interop-test proxy:
 
 ```bash
-uv run --no-project make network-test BROKER=mosquitto
+uv run --no-project make interop-test BROKER=mosquitto
 ```
 
 Alternatively, activate a Python 3.12 environment before running the existing
@@ -36,7 +36,7 @@ Alternatively, activate a Python 3.12 environment before running the existing
 the global `python3` symlink.
 
 `make test-infra` runs both the repository automation tests and the
-[fixture regression tests](../tests/network/fixtures/test_fixtures.py), without
+[fixture regression tests](../tests/interop/fixtures/test_fixtures.py), without
 provisioning a live broker. Fixture regressions require Linux and are explicitly
 skipped on other hosts; the portable automation tests still run.
 
@@ -44,6 +44,11 @@ When changing the Python baseline, update the version file and validate both
 the CI script tests and the fixture tooling. Agentic workflow sources must also
 be recompiled using their documented, pinned gh-aw compiler after workflow
 changes; never edit generated lock workflows manually.
+Both agentic validators inline their proposed prompts and use full stale checks,
+so body-only prompt edits require regeneration just like configuration edits.
+Dependabot's GitHub Actions version updates exclude generated agentic workflows.
+Update their authored action pins, or the pinned compiler/setup action for
+compiler-owned pins, then regenerate both locks and the action-pin cache.
 
 ## Live fixture failures
 
@@ -58,10 +63,10 @@ Successful startup explicitly hands long-lived fixtures to the teardown hooks.
 Failure or cancellation before that handoff reaps the entire command tree.
 Signal delivery is serialized with the handoff decision.
 
-The shared [readiness probes](../tests/network/fixtures/lib.sh) bound individual
+The shared [readiness probes](../tests/interop/fixtures/lib.sh) bound individual
 TCP connects and TLS handshakes as well as the overall polling window.
 Startup checks shared prerequisites before provisioning. The standard-library
-[command supervisor](../tests/network/fixtures/run_command.py) uses Linux
+[command supervisor](../tests/interop/fixtures/run_command.py) uses Linux
 child-subreaper and process-descriptor APIs to own and reap complete command
 trees, including nested diagnostics and descendants in other process groups.
 By default it cleans up after every exit, preserves command failures and
@@ -84,7 +89,7 @@ Interrupted shell waits are retried until the registered supervisors exit, so
 diagnostics cannot race ongoing shutdown.
 
 Each broker supplies `up.sh`, `down.sh`, and `diagnostics.sh` hooks. The shared
-[diagnostics entrypoint](../tests/network/fixtures/diagnostics.sh) captures proxy
+[diagnostics entrypoint](../tests/interop/fixtures/diagnostics.sh) captures proxy
 evidence and invokes the selected broker's hook with a deadline. Hooks reuse
 the shared command collector and gather status and recent logs, not credentials.
 Backend-specific commands belong beside their fixture implementation.
@@ -100,3 +105,175 @@ The `fixture-logs-<broker>-<attempt>` and `fixture-logs-coverage-<attempt>`
 artifacts retain lifecycle commands and any diagnostic output.
 To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.
+
+## Workflow dry runs
+
+State-changing workflow validation uses **dry run** terminology: `dry_run` for
+workflow inputs, `DRY_RUN` for environment variables, and `--dry-run` for Python
+script options. A dry run executes checks and validates proposed actions without
+changing durable repository or external-service state. Reports and validation
+artifacts are still produced. PR validation must enforce this mode rather than
+allow a caller to enable mutations. Workflows without state-changing actions do
+not need a dry-run option.
+
+Release-preparation dry runs retain the full native push range, including every
+version bump in a multi-commit push. Other validation events use the tested
+revision's first parent rather than the reported PR target tip.
+
+## PR validation routing
+
+[PR](../.github/workflows/pr.yaml) is the sole PR event coordinator.
+Its [selector](../.github/scripts/pr_checks.py) uses the complete PR diff from
+the merge base, including deleted paths and both sides of renames. Selections
+are additive; changing the coordinator or selector validates every target.
+
+| Target | Relevant inputs |
+| --- | --- |
+| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source or Fuzz workflow |
+| Interop | Any library or test file, shared build inputs, Interop workflow |
+| Infrastructure | Automation scripts, Interop fixtures and workflow, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
+| Local documentation links | Every PR, regardless of changed paths |
+| Nightly self-validation | Its workflow, root Cargo files, Cargo configuration, Rust pin, Makefile |
+| Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
+| Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
+| Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
+| Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector, shared reporter, Python pin |
+
+Local Markdown links and heading anchors are checked on every PR because any
+renamed or deleted file can be a documentation link target, even when no
+Markdown changes. This does not scan URLs inside arbitrary source files or
+check external URL availability. Main-push link checks retain their separate
+path-filtered trigger.
+
+Shared build inputs include the root Cargo manifest/lockfile, build script,
+Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
+select the whole Source package for formatting/Clippy, including the library
+matrix and fuzz compile guard; finer-grained selection is deferred.
+
+The final **Required PR checks** result requires selection to succeed, every
+selected reusable workflow to succeed, and every unselected workflow to be
+skipped. A missing result, failure, cancellation, unexpected skip, or unexpected
+execution fails the gate. Dry-run AI workflows also require actual generated
+output and successful validation, not just a successful preparation job.
+
+Fork PRs cannot perform authenticated AI dry runs with the fork token. When
+their changed inputs require either AI validator, it remains selected and
+**Required PR checks fails** while that validator is skipped. Infrastructure
+tests and deterministic regeneration do not substitute for the missing run.
+GitHub's normal workflow-approval button does not grant the missing permission.
+A maintainer must obtain successful same-repository validation; a separate
+commit-scoped authorization flow provides that path below. Fork changes that do
+not select authenticated AI validation retain their ordinary checks.
+
+### Authorizing a fork snapshot
+
+After reviewing the **entire current revision**, a maintainer with repository
+write access can comment on the fork PR:
+
+```text
+/ok-to-test <full-40-character-head-SHA>
+```
+
+Use the literal current head SHA, not a branch name or abbreviated hash. Only
+new, unedited comments count, and the controller checks current repository
+permissions rather than trusting author-association or a persistent label.
+This authorization trusts that reviewed snapshot for same-repository CI
+execution; it does not trust future commits, grant merge approval, or permit
+publication.
+
+Branches must rebase onto the current infrastructure; stale workflow/verifier
+interfaces are not supported. Changes to the protected policy interface itself,
+such as adding or removing validators, require a same-repository maintainer
+branch. The approval comment authorizes reviewed execution; it does not upgrade
+or replace the default-branch policy.
+
+The [authorization controller](../.github/workflows/fork-validation.yaml) loads
+only default-branch policy code. It reads PR/comment/commit metadata, validates
+GitHub's exact test merge and its relationship to the approved head and target
+base, creates an immutable `ci-approved/pr-...` validation branch, and dispatches
+the PR coordinator on that merge. It never checks out or executes fork code
+with the controller's write token. Validation gets separate job tokens and
+enforced dry-run inputs; production tag/release jobs must be skipped.
+
+The [protocol implementation](../.github/scripts/fork_validation.py) requires a
+successful same-repository dispatch from the expected workflow and bot, a
+matching approval comment, the same source head/base and test merge, successful
+authorization/aggregate jobs, and all actual selected AI generation, detection,
+and finalization/preview jobs. A successful check name or artifact supplied by a
+fork is not authorization evidence. The original fork's gate reads this proof
+with read-only permissions and accepts it only for selected, skipped AI jobs;
+it still requires every ordinary selected check to succeed. Its policy code
+and selector are loaded from the protected default branch, not from the fork.
+The controller publishes a per-PR commit-status pointer to the successful native
+run; the gate follows its run ID and independently verifies provenance and jobs.
+It never accepts the green status itself as proof or depends on the Actions
+run-list search index to discover a newly completed run.
+
+The approved coordinator explicitly dispatches completion on the protected
+default branch using its native run ID. The handler waits for the source run's
+final conclusion with bounded retries, then applies all existing provenance and
+job checks before publishing proof. This does not depend on `workflow_run`
+chaining from a `GITHUB_TOKEN`-dispatched run. Direct completion requests are
+rejected outside the default branch.
+The CLI also binds the source run ID to the native dispatch input or workflow-run
+event and independently checks the repository and default-branch identity.
+
+After successful approved validation, the trusted completion handler re-requests
+the failed original required gate. If the original run is still executing, its
+ordinary fork-PR `workflow_run` completion reconciles the result, including a gate
+that failed concurrently with publication. Approved dispatches use only the
+explicit completion path, avoiding duplicate publication. Completion handlers
+serialize result updates and retry only
+gates started before the authorization was available, so unrelated persistent
+failures do not create an automatic retry loop. The native aggregate step also
+records its captured base SHA, and automatic retries require it to match the
+current base. If the base advances or the PR is retargeted, push an updated or
+rebased head to create a fresh PR run, then approve that revision. Another
+approval or a native job rerun alone cannot refresh the old event payload.
+Failure, cancellation, an incomplete
+inventory, a changed head/base/test merge, edited approval, or lost maintainer
+access never supplies successful evidence. Post a new command after updates;
+an existing approval branch is never moved, and replaying its comment cannot
+approve a different base. Approval branches are retained as audit records.
+
+The controller and dispatch interface must first be merged onto the default
+branch: comment/completion handlers are not activated by a feature-branch PR.
+No PAT, custom app, or fork secrets are required; the controller uses narrowly
+scoped `GITHUB_TOKEN` permissions for metadata, branch creation, dispatch, and
+gate retries. Organization policies and ref rules must allow those operations.
+Keep the default branch and policy workflows protected. When enabling merge
+enforcement, require the trusted PR workflow through a ruleset rather than
+relying solely on a check name that PR-authored YAML could reproduce. Require
+up-to-date validation so base advancement re-evaluates the
+gate; an old green check is not a permanent approval of a moving base.
+Merge queues are not currently supported: `merge_group` handling must be added
+before this workflow can be required in a merge queue.
+
+**Fuzz is an explicit exception.** Its current scheduled implementation is
+planned for replacement by OneFuzz. PRs retain the existing Source compile
+guard only; no fuzz smoke run or required fuzz execution is introduced.
+
+Scheduled and manual operational triggers remain on their owning workflows.
+Interop and Nightly also accept `dry_run` to suppress failure-issue creation
+without shortening their Rust test workloads. Nightly dry runs, including
+manual invocations, exercise the link-checking action offline and do not check
+external URLs; normal scheduled/manual runs retain online link checks.
+PR events suppress writes even if a caller passes `false`.
+Dry-run and operational runs have separate concurrency groups so validation
+cannot cancel a live check.
+Main pushes retain coordinated Source/Interop checks and the independent
+Infrastructure/Links push checks. Azure Pipelines crate publication is separate;
+its configured YAML path is unchanged.
+
+Reusable workflows use distinct concurrency groups. Agentic artifact downloads
+use the framework's artifact prefix so simultaneous risk-review and release
+preparation dry runs cannot consume each other's outputs. Custom preview uploads
+use that prefix too. Explicit reusable advisory dry runs also support inherited
+push and schedule events. Both agentic validators isolate dry-run concurrency
+from production, including calls from those events. Deterministic advisory scans
+also isolate dry runs on the default branch. Each agentic call must
+pass a distinct `artifact_namespace`: pinned gh-aw hashes only invocation inputs
+and run attempt, not workflow identity, when choosing that prefix. Infrastructure tests
+also regenerate both workflows with pinned gh-aw v1.2.2 and reject stale locks.
+Both lock workflows and the action-pin cache must exist in the committed tree;
+recreating a deleted artifact as an untracked compiler output does not pass.

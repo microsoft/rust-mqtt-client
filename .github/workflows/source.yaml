@@ -9,8 +9,8 @@
 #      releases, freshly published advisories, dependency drift on unpinned
 #      transitive versions) lives in `nightly.yaml` or `advisories.yaml`, so it never blocks
 #      an unrelated PR. Concretely: MSRV + stable are gated; beta/nightly
-#      toolchains are not. `advisories.yaml` gates advisory-DB scans only for
-#      PRs changing Cargo.toml, deny.toml, or its workflow, toolchain, or reporter.
+#      toolchains are not. The PR coordinator selects advisory-DB validation
+#      only when the advisory workflow or its inputs change.
 #
 #   2. Static analysis vs. running tests. All static analysis (rustfmt, clippy,
 #      cargo-deny, cargo-machete -- via `make check-source`) runs on the SINGLE pinned
@@ -58,7 +58,7 @@ jobs:
         cache: false
         # Disable action-level warning-denial. In v2, build-warnings defaults
         # to deny on Cargo 1.97+ independently of rustflags. Only pinned-toolchain
-        # Clippy (`make check`) should deny warnings.
+        # Clippy (`make check-source`) should deny warnings.
         rustflags: ''
         build-warnings: ''
 

@@ -1,0 +1,573 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+from contextlib import redirect_stderr
+from copy import deepcopy
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import fork_validation as approval
+from pr_checks import CHECKS, select_checks, verify_checks
+
+
+REPOSITORY = "owner/repository"
+HEAD, BASE, MERGE = "a" * 40, "b" * 40, "c" * 40
+
+
+class ForkValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.pull = {
+            "number": 17, "state": "open", "mergeable": True, "changed_files": 1,
+            "created_at": "2026-12-01T09:00:00Z",
+            "merge_commit_sha": MERGE,
+            "head": {"sha": HEAD, "ref": "contribution", "repo": {"id": 77}},
+            "base": {"sha": BASE, "repo": {"id": 42, "full_name": REPOSITORY}},
+        }
+        self.comment = {
+            "id": 29, "body": f"/ok-to-test {HEAD}",
+            "issue_url": f"https://api.github.com/repos/{REPOSITORY}/issues/17",
+            "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z",
+            "user": {"id": 7, "login": "maintainer"},
+        }
+        self.event = {
+            "repository": {"full_name": REPOSITORY, "default_branch": "main"},
+            "action": "created", "issue": {"number": 17, "pull_request": {}},
+            "comment": deepcopy(self.comment), "sender": {"id": 7},
+        }
+        self.branch = approval.validation_branch(17, HEAD, BASE, 29)
+        self.run = {
+            "id": 101, "workflow_id": 9, "path": ".github/workflows/pr.yaml",
+            "head_branch": self.branch, "head_sha": MERGE, "event": "workflow_dispatch",
+            "repository": {"id": 42}, "head_repository": {"id": 42},
+            "actor": {"login": "github-actions[bot]"},
+            "created_at": "2026-12-01T10:01:00Z", "status": "completed", "conclusion": "success",
+        }
+        self.jobs = [
+            {"id": index, "name": name, "conclusion": "success"}
+            for index, name in enumerate((
+                "Validate maintainer authorization", "Approved infrastructure validation",
+                *(name for names in approval.AI_JOBS.values() for name in names),
+            ), 1)
+        ]
+        self.jobs += [
+            {"id": 40 + index, "name": f"Release preparation dry run / {name}", "conclusion": "skipped"}
+            for index, name in enumerate(("tags", "write_release_notes"))
+        ]
+        self.sources = [{
+            "id": 202, "status": "completed", "head_repository": {"id": 77},
+            "repository": {"id": 42, "full_name": REPOSITORY}, "conclusion": "failure",
+            "head_sha": HEAD, "head_branch": "contribution", "path": ".github/workflows/pr.yaml",
+            "workflow_id": 9, "event": "pull_request", "pull_requests": [{"number": 17}],
+        }]
+        self.source_jobs = [{
+            "id": 303, "run_id": 202, "name": "Required PR checks", "conclusion": "failure",
+            "started_at": "2026-12-01T10:01:30Z",
+            "steps": [{"name": f"{approval.GATE_BASE_STEP}{BASE}"}],
+        }]
+        self.results = [{
+            "context": f"{approval.RESULT_CONTEXT} #17", "state": "success",
+            "creator": {"login": "github-actions[bot]"},
+            "target_url": f"https://github.com/{REPOSITORY}/actions/runs/101",
+            "created_at": "2026-12-01T10:02:00Z",
+        }]
+        self.files = [{"filename": ".github/scripts/report_advisories.py"}]
+        self.permission = "write"
+        self.parents = [BASE, HEAD]
+        self.comparison_status = "ahead"
+        self.refs = []
+        self.mutations = []
+        self.api_patch = patch.object(approval, "api", side_effect=self.api)
+        self.items_patch = patch.object(approval, "items", side_effect=self.items)
+        self.api_patch.start()
+        self.items_patch.start()
+        self.addCleanup(self.api_patch.stop)
+        self.addCleanup(self.items_patch.stop)
+        output = patch("sys.stdout", new=io.StringIO())
+        output.start()
+        self.addCleanup(output.stop)
+
+    def api(self, repository, endpoint, method="GET", payload=None):
+        self.assertEqual(repository, REPOSITORY)
+        if method != "GET":
+            self.mutations.append((endpoint, method, payload))
+            if endpoint == "git/refs":
+                self.refs.append({"ref": payload["ref"], "object": {"sha": payload["sha"]}})
+            if endpoint == f"statuses/{HEAD}":
+                result = {
+                    **payload, "creator": {"login": "github-actions[bot]"},
+                    "created_at": "2026-12-01T10:02:00Z",
+                }
+                self.results.insert(0, result)
+                return deepcopy(result)
+            return None
+        if endpoint == "pulls/17":
+            return deepcopy(self.pull)
+        if endpoint == f"git/commits/{MERGE}":
+            return {"parents": [{"sha": sha} for sha in self.parents]}
+        if endpoint == "issues/comments/29":
+            return deepcopy(self.comment)
+        if endpoint == "collaborators/maintainer/permission":
+            return {"permission": self.permission}
+        if endpoint == "actions/workflows/pr.yaml":
+            return {"id": 9}
+        if endpoint == "actions/runs/101":
+            return deepcopy(self.run)
+        if endpoint == "actions/runs/202":
+            return deepcopy(self.sources[0])
+        if endpoint == "actions/jobs/303":
+            return {**self.source_jobs[0], "run_id": 202}
+        if endpoint.startswith(f"compare/{BASE}..."):
+            return {"status": self.comparison_status, "merge_base_commit": {"sha": BASE}}
+        if endpoint.startswith("git/matching-refs/heads/ci-approved/"):
+            return deepcopy(self.refs)
+        self.fail(f"Unexpected API read: {endpoint}")
+
+    def items(self, repository, endpoint, key=None, **query):
+        self.assertEqual(repository, REPOSITORY)
+        if endpoint == "pulls/17/files":
+            return deepcopy(self.files)
+        if endpoint == "actions/runs/101/jobs":
+            return deepcopy(self.jobs)
+        if endpoint == "actions/runs/202/jobs":
+            return deepcopy(self.source_jobs)
+        if endpoint == f"commits/{HEAD}/pulls":
+            return [deepcopy(self.pull)]
+        if endpoint == f"commits/{HEAD}/statuses":
+            return deepcopy(self.results)
+        if endpoint == f"commits/{HEAD}/check-runs":
+            return [
+                {
+                    "app": {"slug": "github-actions"}, "conclusion": job["conclusion"],
+                    "details_url": f"https://github.com/{REPOSITORY}/actions/runs/202/job/{job['id']}",
+                }
+                for job in self.source_jobs if job["name"] == "Required PR checks"
+            ]
+        self.fail(f"Unexpected paginated read: {endpoint}")
+
+    def test_approval_promotes_only_the_exact_merge_and_dispatches_no_publishing_workflow(self):
+        approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations[0], (
+            "git/refs", "POST", {"ref": f"refs/heads/{self.branch}", "sha": MERGE},
+        ))
+        self.assertEqual(self.mutations[1], (
+            "actions/workflows/pr.yaml/dispatches", "POST", {
+                "ref": self.branch,
+                "inputs": {
+                    "fork_pr": "17", "approved_head": HEAD, "approved_base": BASE,
+                    "approval_comment": "29",
+                },
+            },
+        ))
+        self.assertEqual(self.mutations[2][0], "issues/17/comments")
+        self.assertEqual(len(self.mutations), 3)
+
+    def test_permission_and_exact_commit_are_checked_before_any_writes(self):
+        for permission in ("read", "triage", "none"):
+            with self.subTest(permission=permission):
+                self.permission = permission
+                with self.assertRaisesRegex(ValueError, "write access"):
+                    approval.authorize(REPOSITORY, self.event)
+        self.permission = "write"
+        self.pull["head"]["sha"] = "d" * 40
+        with self.assertRaisesRegex(ValueError, "stale"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+
+    def test_edited_or_reused_comments_and_spoofed_senders_do_not_authorize_runs(self):
+        for field, value, message in (
+            ("updated_at", "2026-12-01T11:00:00Z", "Edited"),
+            ("issue_url", f"https://api.github.com/repos/{REPOSITORY}/issues/18", "another PR"),
+            ("body", f"/ok-to-test {'d' * 40}", "exact head"),
+        ):
+            previous = self.comment[field]
+            with self.subTest(field=field):
+                self.comment[field] = value
+                with self.assertRaisesRegex(ValueError, message):
+                    approval.authorize(REPOSITORY, self.event)
+            self.comment[field] = previous
+        self.event["sender"]["id"] = 8
+        with self.assertRaisesRegex(ValueError, "did not author"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+
+    def test_only_a_complete_unambiguous_command_is_accepted(self):
+        for command in (
+            "/ok-to-test", "/ok-to-test main", f"/ok-to-test {HEAD}; echo bad",
+            f"/ok-to-test {HEAD}\nmore commands", f"/ok-to-test {HEAD.upper()}",
+        ):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                self.event["comment"]["body"] = command
+                approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+
+    def test_dry_runs_do_not_create_branches_comments_or_dispatches(self):
+        self.pull["head"]["repo"]["id"] = 42
+        approval.authorize(REPOSITORY, self.event, dry_run=True)
+        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.refs, [])
+        with self.assertRaisesRegex(ValueError, "already have"):
+            approval.authorize(REPOSITORY, self.event)
+
+    def test_merge_parent_and_complete_file_inventories_are_required(self):
+        self.parents = [BASE, "d" * 40]
+        with self.assertRaisesRegex(ValueError, "test merge"):
+            approval.authorize(REPOSITORY, self.event)
+        self.parents = [BASE, HEAD]
+        self.pull["changed_files"] = 2
+        with self.assertRaisesRegex(ValueError, "inventory is incomplete"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+
+    def test_merge_readiness_is_refetched_even_with_a_cached_sha(self):
+        for merge in (None, MERGE):
+            with self.subTest(merge=merge):
+                self.pull.update(mergeable=None, merge_commit_sha=merge)
+
+                def finish_merge(_):
+                    self.pull.update(mergeable=True, merge_commit_sha=MERGE)
+
+                with patch.object(approval.time, "sleep", side_effect=finish_merge) as sleep:
+                    pull = approval.pull_snapshot(REPOSITORY, 17, HEAD, BASE)
+                self.assertIs(pull["mergeable"], True)
+                sleep.assert_called_once_with(2)
+        self.assertEqual(self.mutations, [])
+
+    def test_pending_merge_is_bounded_and_conflicts_do_not_use_a_null_sha(self):
+        self.pull.update(mergeable=None, merge_commit_sha=None)
+        with patch.object(approval.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "still computing.*retry"):
+                approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(sleep.call_count, 4)
+        self.pull["mergeable"] = False
+        with self.assertRaisesRegex(ValueError, "merge conflicts"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+
+    def test_both_sides_of_renames_select_the_original_authenticated_requirement(self):
+        self.files = [{
+            "filename": "doc/archived.txt", "previous_filename": ".github/scripts/prepare_release.py",
+        }]
+        self.assertEqual(approval.required_ai(REPOSITORY, self.pull), ["release_preparation"])
+
+    def test_native_stack_merge_base_must_contain_the_exact_approved_target(self):
+        self.parents = ["d" * 40, HEAD]
+        approval.pull_snapshot(REPOSITORY, 17, HEAD, BASE)
+        self.comparison_status = "diverged"
+        with self.assertRaisesRegex(ValueError, "does not contain"):
+            approval.pull_snapshot(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_existing_approval_refs_are_never_moved(self):
+        self.refs = [{"ref": f"refs/heads/{self.branch}", "object": {"sha": "d" * 40}}]
+        with self.assertRaisesRegex(ValueError, "will not be moved"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+        self.refs[0]["object"]["sha"] = MERGE
+        approval.authorize(REPOSITORY, self.event)
+        self.assertFalse(any(endpoint == "git/refs" for endpoint, _, _ in self.mutations))
+
+    def test_dispatch_requires_matching_approval_ref_and_real_merge_snapshot(self):
+        event = {"inputs": {
+            "fork_pr": "17", "approved_head": HEAD, "approved_base": BASE, "approval_comment": "29",
+        }}
+        approval.validate_dispatch(REPOSITORY, event, MERGE, f"refs/heads/{self.branch}")
+        for sha, ref in ((HEAD, f"refs/heads/{self.branch}"), (MERGE, "refs/heads/main")):
+            with self.subTest(sha=sha, ref=ref), self.assertRaises(ValueError):
+                approval.validate_dispatch(REPOSITORY, event, sha, ref)
+        self.assertEqual(self.mutations, [])
+
+    def test_evidence_is_read_only_and_requires_all_selected_real_ai_jobs(self):
+        self.assertEqual(approval.evidence(REPOSITORY, 17, HEAD, BASE), {
+            "run_id": 101, "checks": ["advisory_review", "release_preparation"],
+        })
+        for job in (item for item in self.jobs if item["conclusion"] == "success"):
+            with self.subTest(name=job["name"]):
+                job["conclusion"] = "skipped"
+                with self.assertRaisesRegex(ValueError, "successfully execute"):
+                    approval.evidence(REPOSITORY, 17, HEAD, BASE)
+                job["conclusion"] = "success"
+        self.assertEqual(self.mutations, [])
+
+    def test_successful_runs_that_execute_production_release_jobs_are_rejected(self):
+        for name in ("tags", "write_release_notes"):
+            job = next(item for item in self.jobs if item["name"].endswith(f" / {name}"))
+            job["conclusion"] = "success"
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "production release job"):
+                approval.verify_run(REPOSITORY, self.run)
+            job["conclusion"] = "skipped"
+        self.assertEqual(self.mutations, [])
+
+    def test_replaying_a_comment_cannot_authorize_a_different_base(self):
+        previous = approval.validation_branch(17, HEAD, "d" * 40, 29)
+        self.refs = [{"ref": f"refs/heads/{previous}", "object": {"sha": MERGE}}]
+        with self.assertRaisesRegex(ValueError, "already approved another base"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+
+    def test_unrelated_or_unsuccessful_runs_cannot_supply_authorization(self):
+        for field, value in (
+            ("head_sha", "d" * 40), ("actor", {"login": "contributor"}),
+            ("repository", {"id": 77}), ("head_repository", {"id": 77}),
+            ("path", ".github/workflows/fake.yaml"), ("workflow_id", 10),
+            ("created_at", "2026-12-01T09:00:00Z"),
+            ("conclusion", "failure"), ("status", "in_progress"),
+        ):
+            previous = self.run[field]
+            with self.subTest(field=field):
+                self.run[field] = value
+                with self.assertRaises(ValueError):
+                    approval.verify_run(REPOSITORY, self.run)
+            self.run[field] = previous
+        self.results = []
+        with self.assertRaisesRegex(ValueError, f"/ok-to-test {HEAD}"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_a_green_status_is_only_a_pointer_and_cannot_replace_successful_native_jobs(self):
+        self.run["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "must finish successfully"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.run["conclusion"] = "success"
+        self.results[0]["target_url"] = "https://example.invalid/fake-success"
+        with self.assertRaisesRegex(ValueError, "native validation run"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.results[0]["creator"]["login"] = "contributor"
+        with self.assertRaisesRegex(ValueError, "no successful maintainer-authorized run"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_a_successful_native_run_for_another_pr_cannot_satisfy_this_gate(self):
+        other = {**self.pull, "number": 18}
+        with patch.object(approval, "verify_run", return_value=(other, ["advisory_review"])):
+            with self.assertRaisesRegex(ValueError, "another PR snapshot"):
+                approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_a_new_head_base_or_revoked_maintainer_access_invalidates_old_results(self):
+        for side in ("head", "base"):
+            original = self.pull[side]["sha"]
+            with self.subTest(side=side):
+                self.pull[side]["sha"] = "d" * 40
+                with self.assertRaisesRegex(ValueError, "stale"):
+                    approval.evidence(REPOSITORY, 17, HEAD, BASE)
+            self.pull[side]["sha"] = original
+        self.permission = "read"
+        with self.assertRaisesRegex(ValueError, "write access"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_completion_retries_only_the_failed_original_gate_after_proven_success(self):
+        self.source_jobs.append({"id": 304, "name": "Source validation", "conclusion": "failure"})
+        approval.complete(REPOSITORY, 101)
+        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
+            f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
+        ])
+
+    def test_completion_waits_for_the_approved_run_before_publishing_proof(self):
+        self.run.update(status="in_progress", conclusion=None)
+
+        def finish_run(_):
+            self.assertEqual(self.mutations, [])
+            self.run.update(status="completed", conclusion="success")
+
+        with patch.object(approval.time, "sleep", side_effect=finish_run) as sleep:
+            approval.complete(REPOSITORY, 101)
+        sleep.assert_called_once_with(2)
+        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
+            f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
+        ])
+
+    def test_completion_wait_is_bounded_and_never_publishes_pending_proof(self):
+        self.run.update(status="in_progress", conclusion=None)
+        with patch.object(approval.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "still running.*completion workflow"):
+                approval.complete(REPOSITORY, 101)
+        self.assertEqual(sleep.call_count, 29)
+        self.assertEqual(self.mutations, [])
+
+    def test_stale_base_evidence_requires_a_fresh_pr_event(self):
+        self.pull["base"]["sha"] = "d" * 40
+        with self.assertRaisesRegex(ValueError, "fresh PR run"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_completion_does_not_retry_a_stale_or_unverifiable_event_base(self):
+        for steps in (
+            [{"name": f"{approval.GATE_BASE_STEP}{'d' * 40}"}],
+            [],
+            [{"name": f"{approval.GATE_BASE_STEP}{BASE}"}] * 2,
+            [{"name": f"{approval.GATE_BASE_STEP}invalid"}],
+        ):
+            with self.subTest(steps=steps):
+                self.source_jobs[0]["steps"] = steps
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    approval.complete(REPOSITORY, 202)
+                self.assertIn("fresh PR run", output.getvalue())
+                self.assertEqual(self.mutations, [])
+
+    def test_completion_dry_runs_do_not_post_comments_or_re_request_jobs(self):
+        approval.complete(REPOSITORY, 101, dry_run=True)
+        approval.complete(REPOSITORY, 202, dry_run=True)
+        self.run["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "did not succeed"):
+            approval.complete(REPOSITORY, 101, dry_run=True)
+        self.assertEqual(self.mutations, [])
+
+    def test_original_completion_reconciles_a_gate_failed_while_the_run_was_active(self):
+        self.sources[0]["status"] = "in_progress"
+        approval.complete(REPOSITORY, 101)
+        self.assertFalse(any(endpoint.endswith("/rerun") for endpoint, _, _ in self.mutations))
+        self.sources[0]["status"] = "completed"
+        self.mutations.clear()
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(
+            [endpoint for endpoint, _, _ in self.mutations], ["actions/jobs/303/rerun"],
+        )
+        self.source_jobs[0]["started_at"] = "2026-12-01T10:03:00Z"
+        self.mutations.clear()
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.mutations, [])
+
+    def test_original_completion_catches_a_failure_after_the_approved_scan(self):
+        self.source_jobs[0]["conclusion"] = None
+        approval.complete(REPOSITORY, 101)
+        self.assertFalse(any(endpoint.endswith("/rerun") for endpoint, _, _ in self.mutations))
+        self.source_jobs[0]["conclusion"] = "failure"
+        self.mutations.clear()
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(
+            [endpoint for endpoint, _, _ in self.mutations], ["actions/jobs/303/rerun"],
+        )
+
+    def test_original_completion_before_approval_stays_blocked_with_fork_association_fallback(self):
+        self.results = []
+        self.sources[0]["pull_requests"] = []
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.mutations, [])
+        approval.complete(REPOSITORY, 101)
+        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
+            f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
+        ])
+
+    def test_original_completion_ignores_same_repository_and_rejects_other_workflows(self):
+        self.sources[0]["head_repository"]["id"] = 42
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.mutations, [])
+        self.sources[0]["head_repository"]["id"] = 77
+        self.sources[0]["path"] = ".github/workflows/other.yaml"
+        with self.assertRaisesRegex(ValueError, "PR coordinator"):
+            approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.mutations, [])
+
+    def test_approval_dispatch_completion_and_original_gate_share_the_same_snapshot(self):
+        self.results = []
+        approval.authorize(REPOSITORY, self.event)
+        dispatch = next(
+            payload for endpoint, _, payload in self.mutations if endpoint.endswith("/dispatches")
+        )
+        approval.validate_dispatch(
+            REPOSITORY, {"inputs": dispatch["inputs"]},
+            self.refs[0]["object"]["sha"], f"refs/heads/{dispatch['ref']}",
+        )
+        approval.complete(REPOSITORY, self.run["id"])
+        proof = approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        selected = select_checks([entry["filename"] for entry in self.files])
+        verify_checks(
+            "success", {check: str(selected[check]).lower() for check in CHECKS},
+            {
+                check: "success" if selected[check] and check not in approval.AI_JOBS else "skipped"
+                for check in CHECKS
+            },
+            authorized_checks=proof["checks"],
+        )
+        self.assertTrue(all(
+            endpoint.startswith(("git/refs", "actions/workflows/", "actions/jobs/", "issues/", "statuses/"))
+            for endpoint, _, _ in self.mutations
+        ))
+
+    def test_failed_validation_never_retries_or_marks_the_original_gate_successful(self):
+        self.run["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "did not succeed"):
+            approval.complete(REPOSITORY, 101)
+        self.assertEqual(
+            [endpoint for endpoint, _, _ in self.mutations],
+            ["issues/17/comments"],
+        )
+        self.assertIn("remains blocked", self.mutations[0][2]["body"])
+
+    def test_completion_never_retries_another_fork_or_a_still_running_gate(self):
+        original = self.sources[0]
+        for changes in (
+            {"head_repository": {"id": 99}},
+            {"status": "in_progress"}, {"head_sha": "d" * 40},
+            {"pull_requests": [{"number": 18}]},
+        ):
+            with self.subTest(changes=changes):
+                self.sources = [{**original, **changes}]
+                self.mutations.clear()
+                approval.complete(REPOSITORY, 101)
+                self.assertEqual(
+                    [endpoint for endpoint, _, _ in self.mutations],
+                    [f"statuses/{HEAD}", "issues/17/comments"],
+                )
+
+    def test_cli_forces_no_writes_when_invoked_by_a_pr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / "event.json"
+            event.write_text(json.dumps(self.event))
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), patch("sys.argv", [
+                "fork_validation.py", "authorize", "--repository", REPOSITORY,
+                "--event", str(event), "--dry-run", "false",
+            ]):
+                self.assertEqual(approval.main(), 0)
+        self.assertEqual(self.mutations, [])
+
+    def test_cli_completion_rejects_non_controller_events(self):
+        errors = io.StringIO()
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), patch("sys.argv", [
+            "fork_validation.py", "complete", "--repository", REPOSITORY, "--run-id", "101",
+        ]), redirect_stderr(errors):
+            self.assertEqual(approval.main(), 1)
+        self.assertIn("trusted completion handler", errors.getvalue())
+        self.assertEqual(self.mutations, [])
+
+    def test_cli_completion_binds_both_protected_event_routes(self):
+        for event_name, payload in (
+            ("workflow_dispatch", {"inputs": {"completion_run_id": "101"}}),
+            ("workflow_run", {"workflow_run": {"id": 101}}),
+        ):
+            for rejection in (None, "run", "repository", "ref"):
+                with self.subTest(event=event_name, rejection=rejection), tempfile.TemporaryDirectory() as directory:
+                    event = {
+                        "repository": {"full_name": REPOSITORY, "default_branch": "main"},
+                        **payload,
+                    }
+                    if rejection == "repository":
+                        event["repository"]["full_name"] = "other/repository"
+                    event_file = Path(directory) / "event.json"
+                    event_file.write_text(json.dumps(event))
+                    errors = io.StringIO()
+                    with patch.dict(os.environ, {
+                        "GITHUB_EVENT_NAME": event_name,
+                        "GITHUB_EVENT_PATH": str(event_file),
+                        "GITHUB_REF": "refs/heads/untrusted" if rejection == "ref" else "refs/heads/main",
+                    }), patch("sys.argv", [
+                        "fork_validation.py", "complete", "--repository", REPOSITORY,
+                        "--run-id", "102" if rejection == "run" else "101", "--dry-run", "false",
+                    ]), patch.object(approval, "complete") as complete, redirect_stderr(errors):
+                        self.assertEqual(approval.main(), int(rejection is not None))
+                    if rejection is None:
+                        complete.assert_called_once_with(REPOSITORY, 101, dry_run=False)
+                    else:
+                        complete.assert_not_called()
+                        self.assertIn("trusted default-branch completion event", errors.getvalue())
+        self.assertEqual(self.mutations, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

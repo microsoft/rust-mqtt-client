@@ -25,15 +25,25 @@ name: 'Interop'
 
 on:
   workflow_call:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        required: true
+        type: boolean
   schedule:
     # 13:00 UTC (06:00 PT) daily -- staggered an hour after `fuzz.yaml` so the
     # scheduled workloads don't pile onto the same runner minute.
     - cron: '0 13 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        default: false
+        type: boolean
 
 # One run per PR or branch at a time.
 concurrency:
-  group: interop-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: interop-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -43,7 +53,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  network:
+  interop:
     name: Test (${{ matrix.broker }})
     runs-on: 'ubuntu-24.04'
     # Setup is capped at 13 minutes for Kubernetes, 9 for Compose. Lifecycle
@@ -99,7 +109,7 @@ jobs:
         # Swatinem/rust-cache (below) handles caching, including target/.
         cache: false
         # Disable action-level warning-denial; only pinned-toolchain Clippy
-        # (`make check`) should deny warnings (see source.yaml).
+        # (`make check-source`) should deny warnings (see source.yaml).
         rustflags: ''
         build-warnings: ''
 
@@ -107,20 +117,20 @@ jobs:
       timeout-minutes: 2
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        shared-key: network
+        shared-key: interop
 
     # The fixture lifecycle is split into explicit steps rather than using
-    # `make network-test`: teardown then gets its own `if: always()` step, so it
+    # `make interop-test`: teardown then gets its own `if: always()` step, so it
     # still runs if the job is cancelled, and each phase fails distinctly.
     - name: Start fixtures
       id: fixtures
       timeout-minutes: ${{ matrix.kubernetes && 12 || 5 }}
       shell: bash
       run: |
-        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" --handoff-on-success -- \
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --handoff-on-success -- \
           bash -e -o pipefail -c '
             mkdir -p "$RUNNER_TEMP/fixture-logs"
-            tests/network/fixtures/up.sh "$1" 2>&1 |
+            tests/interop/fixtures/up.sh "$1" 2>&1 |
               tee "$RUNNER_TEMP/fixture-logs/startup.log"
           ' _ "${{ matrix.broker }}"
 
@@ -130,10 +140,10 @@ jobs:
       env:
         MQTT_SERVER: ${{ matrix.broker }}
       run: |
-        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
           bash -e -o pipefail -c '
             mkdir -p "$RUNNER_TEMP/fixture-logs"
-            cargo test --features "__network,websockets $1" --test network 2>&1 |
+            cargo test --features "__interop,websockets $1" --test interop 2>&1 |
               tee "$RUNNER_TEMP/fixture-logs/tests.log"
           ' _ "${{ matrix.features }}"
 
@@ -142,10 +152,10 @@ jobs:
       timeout-minutes: 2
       shell: bash
       run: |
-        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
           bash -e -o pipefail -c '
             mkdir -p "$RUNNER_TEMP/fixture-logs"
-            bash tests/network/fixtures/diagnostics.sh "$1" 2>&1 |
+            bash tests/interop/fixtures/diagnostics.sh "$1" 2>&1 |
               tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
           ' _ "${{ matrix.broker }}"
 
@@ -154,10 +164,10 @@ jobs:
       timeout-minutes: 2
       shell: bash
       run: |
-        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
           bash -e -o pipefail -c '
             mkdir -p "$RUNNER_TEMP/fixture-logs"
-            tests/network/fixtures/down.sh "$1" 2>&1 |
+            tests/interop/fixtures/down.sh "$1" 2>&1 |
               tee "$RUNNER_TEMP/fixture-logs/teardown.log"
           ' _ "${{ matrix.broker }}"
 
@@ -171,7 +181,7 @@ jobs:
         if-no-files-found: error
         retention-days: 10
 
-  # Coverage stays on the pinned toolchain and includes the live network suite.
+  # Coverage stays on the pinned toolchain and includes the live interop suite.
   coverage:
     name: Coverage (pinned toolchain)
     runs-on: 'ubuntu-24.04'
@@ -214,12 +224,12 @@ jobs:
     - name: Coverage
       id: coverage
       timeout-minutes: 16
-      # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
+      # Interop tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
       run: |
-        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
           bash -e -o pipefail -c '
             mkdir -p "$RUNNER_TEMP/fixture-logs"
-            make network-coverage BROKER=mosquitto 2>&1 |
+            make interop-coverage BROKER=mosquitto 2>&1 |
               tee "$RUNNER_TEMP/fixture-logs/coverage.log"
           '
 
@@ -227,10 +237,10 @@ jobs:
       if: failure() && steps.coverage.outcome == 'failure'
       timeout-minutes: 2
       run: |
-        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
           bash -e -o pipefail -c '
             mkdir -p "$RUNNER_TEMP/fixture-logs"
-            bash tests/network/fixtures/diagnostics.sh mosquitto 2>&1 |
+            bash tests/interop/fixtures/diagnostics.sh mosquitto 2>&1 |
               tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
           '
 
@@ -238,10 +248,10 @@ jobs:
       if: always() && steps.coverage.outcome != 'success'
       timeout-minutes: 2
       run: |
-        exec python3 tests/network/fixtures/run_command.py --parent-pid "$PPID" -- \
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
           bash -e -o pipefail -c '
             mkdir -p "$RUNNER_TEMP/fixture-logs"
-            tests/network/fixtures/down.sh mosquitto 2>&1 |
+            tests/interop/fixtures/down.sh mosquitto 2>&1 |
               tee "$RUNNER_TEMP/fixture-logs/teardown.log"
           '
 
@@ -268,8 +278,8 @@ jobs:
   # failures by opening (or updating) a tracking issue.
   notify:
     name: Report failure
-    needs: [network, coverage]
-    if: failure() && github.event_name != 'pull_request'
+    needs: [interop, coverage]
+    if: failure() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:
@@ -283,8 +293,8 @@ jobs:
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
-        title="Network workflow failed"
-        body="The scheduled network workflow failed. Run: ${RUN_URL}"
+        title="Interop workflow failed"
+        body="The scheduled interop workflow failed. Run: ${RUN_URL}"
         number="$(
           gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
             --json number,title \

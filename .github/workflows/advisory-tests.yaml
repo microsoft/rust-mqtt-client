@@ -1,21 +1,23 @@
 name: 'Infrastructure tests'
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths: &inputs
+  push:
+    branches: [main]
+    paths:
       - '.github/workflows/advisory-tests.yaml'
       - '.github/workflows/interop.yaml'
       - '.github/scripts/**'
-      - 'tests/network/fixtures/**'
+      - 'tests/interop/fixtures/**'
+      - '.github/workflows/*.md'
+      - '.github/workflows/*.lock.yml'
+      - '.github/aw/actions-lock.json'
       - '.python-version'
       - 'Makefile'
-  push:
-    branches: [main]
-    paths: *inputs
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: infrastructure-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -39,3 +41,23 @@ jobs:
 
     - name: Test infrastructure scripts
       run: make test-infra
+
+    - name: Verify generated agentic workflows
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        compiler="$RUNNER_TEMP/gh-aw-v1.2.2"
+        mkdir -p "$compiler"
+        gh release download v1.2.2 --repo github/gh-aw \
+          --pattern linux-amd64 --pattern checksums.txt --dir "$compiler"
+        (cd "$compiler" && sha256sum --check --ignore-missing checksums.txt)
+        chmod u+x "$compiler/linux-amd64"
+        for artifact in .github/workflows/advisory-risk-review.lock.yml \
+          .github/workflows/release-preparation.lock.yml .github/aw/actions-lock.json; do
+          git cat-file -e "HEAD:$artifact"
+        done
+        "$compiler/linux-amd64" compile advisory-risk-review release-preparation \
+          --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14 \
+          --no-check-update
+        git diff --exit-code HEAD -- .github/workflows/*.lock.yml .github/aw/actions-lock.json

@@ -93,7 +93,7 @@ class ReportAdvisoriesTests(unittest.TestCase):
         (directory / "exit-code.txt").write_text(f"{int(bool(unhandled))}\n")
         return directory
 
-    def run_report(self, non_publishing=None, scan_result="success"):
+    def run_report(self, dry_run=None, scan_result="success"):
         arguments = [
             "report_advisories.py",
             "--reports", str(self.reports),
@@ -102,41 +102,41 @@ class ReportAdvisoriesTests(unittest.TestCase):
             "--scan-result", scan_result,
             "--summary", str(self.summary),
         ]
-        if non_publishing is not None:
-            arguments.extend(["--non-publishing", str(non_publishing).lower()])
+        if dry_run is not None:
+            arguments.extend(["--dry-run", str(dry_run).lower()])
         with (
             patch.object(sys, "argv", arguments),
             patch.object(report.subprocess, "check_output", side_effect=["a" * 40, "source tree"]),
         ):
             return report.main()
 
-    def test_non_publishing_accepts_clean_scans_without_github_calls(self):
+    def test_dry_run_accepts_clean_scans_without_github_calls(self):
         self.write_scan("latest")
         self.write_scan("minimal")
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True), 0)
+            self.assertEqual(self.run_report(dry_run=True), 0)
         self.assertIn("Both dependency resolutions completed", self.summary.read_text())
 
-    def test_non_publishing_reports_findings_without_github_calls(self):
+    def test_dry_run_reports_findings_without_github_calls(self):
         self.write_scan("latest", unhandled=(FIRST,))
         self.write_scan("minimal", unhandled=(FIRST,))
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True, scan_result="failure"), 1)
+            self.assertEqual(self.run_report(dry_run=True, scan_result="failure"), 1)
         summary = self.summary.read_text()
         self.assertIn("Unhandled dependency findings: **1**", summary)
         self.assertIn(FIRST, summary)
 
-    def test_non_publishing_reports_missing_scans_without_github_calls(self):
+    def test_dry_run_reports_missing_scans_without_github_calls(self):
         self.write_scan("latest")
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True, scan_result="failure"), 1)
+            self.assertEqual(self.run_report(dry_run=True, scan_result="failure"), 1)
         self.assertIn("Dependency advisory infrastructure failure", self.summary.read_text())
 
-    def test_non_publishing_does_not_hide_failed_scan_jobs(self):
+    def test_dry_run_does_not_hide_failed_scan_jobs(self):
         self.write_scan("latest")
         self.write_scan("minimal")
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True, scan_result="failure"), 1)
+            self.assertEqual(self.run_report(dry_run=True, scan_result="failure"), 1)
         self.assertIn("Scan job result was failure despite clean reports", self.summary.read_text())
 
     def test_default_mode_still_publishes_findings(self):

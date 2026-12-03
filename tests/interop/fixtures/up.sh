@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the selected MQTT server and every shared fixture required by the network suite.
+# Starts the selected MQTT server and every shared fixture required by the interop suite.
 set -euo pipefail
 
 cd "$(dirname "$0")"

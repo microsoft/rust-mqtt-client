@@ -77,10 +77,10 @@ class ReviewAdvisoriesTests(unittest.TestCase):
         }
         self.comments[number] = []
 
-    def prepare(self, issue_number="", non_publishing=False):
+    def prepare(self, issue_number="", dry_run=False):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
-            review.prepare(REPOSITORY, output, issue_number, non_publishing=non_publishing)
+            review.prepare(REPOSITORY, output, issue_number, dry_run=dry_run)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         queue = json.loads(outputs["queue"])
         self.assertEqual(outputs["has_reviews"], str(bool(queue)).lower())
@@ -228,36 +228,36 @@ class ReviewAdvisoriesTests(unittest.TestCase):
         review.finalize(REPOSITORY, [], continuation_ref="main")
         self.assertEqual(self.dispatches, [])
 
-    def test_non_publishing_reviews_closed_completed_finding_without_changing_labels(self):
+    def test_dry_run_reviews_closed_completed_finding_without_changing_labels(self):
         self.add_finding(1)
         _, queue = self.prepare("1")
         self.publish(queue)
         self.issues[1]["state"] = "closed"
         self.issues[1]["labels"] = [{"name": ADVISORY_LABEL}]
 
-        outputs, selected = self.prepare(non_publishing=True)
+        outputs, selected = self.prepare(dry_run=True)
 
         self.assertEqual(selected, queue)
         self.assertEqual(outputs["has_more_reviews"], "false")
         self.assertEqual(self.issues[1]["state"], "closed")
         self.assertEqual(self.issues[1]["labels"], [{"name": ADVISORY_LABEL}])
 
-    def test_non_publishing_selects_one_finding_without_continuation(self):
+    def test_dry_run_selects_one_finding_without_continuation(self):
         for number in range(1, 7):
             self.add_finding(number)
-        outputs, queue = self.prepare(non_publishing=True)
+        outputs, queue = self.prepare(dry_run=True)
         self.assertEqual([entry["issue_number"] for entry in queue], [1])
         self.assertEqual(outputs["has_more_reviews"], "false")
         self.assertTrue(all(
             {"name": REVIEW_LABEL} in issue["labels"] for issue in self.issues.values()
         ))
 
-    def test_non_publishing_requires_a_complete_saved_report(self):
+    def test_dry_run_requires_a_complete_saved_report(self):
         self.add_finding(1, complete=False)
         with self.assertRaisesRegex(ValueError, "requires an existing finding with a complete saved scan report"):
-            self.prepare(non_publishing=True)
+            self.prepare(dry_run=True)
 
-    def test_non_publishing_finalization_never_reads_or_mutates_github(self):
+    def test_dry_run_finalization_never_reads_or_mutates_github(self):
         self.add_finding(1)
         _, queue = self.prepare()
         with tempfile.TemporaryDirectory() as directory:
@@ -276,14 +276,14 @@ class ReviewAdvisoriesTests(unittest.TestCase):
             with patch.object(review, "gh") as github:
                 review.finalize(
                     REPOSITORY, queue, continuation_ref="main",
-                    non_publishing=True, staged_outcomes=outcomes,
+                    dry_run=True, staged_outcomes=outcomes,
                     agent_output=agent_output,
                 )
             github.assert_not_called()
         self.assertEqual(self.dispatches, [])
         self.assertIn({"name": REVIEW_LABEL}, self.issues[1]["labels"])
 
-    def test_non_publishing_rejects_missing_skipped_failed_or_applied_outputs(self):
+    def test_dry_run_rejects_missing_skipped_failed_or_applied_outputs(self):
         self.add_finding(1)
         _, queue = self.prepare()
         cases = [
@@ -306,11 +306,11 @@ class ReviewAdvisoriesTests(unittest.TestCase):
                     outcomes.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
                     with self.assertRaisesRegex(ValueError, "Test review"):
                         review.finalize(
-                            REPOSITORY, queue, non_publishing=True, staged_outcomes=outcomes,
+                            REPOSITORY, queue, dry_run=True, staged_outcomes=outcomes,
                             agent_output=agent_output,
                         )
 
-    def test_non_publishing_rejects_mismatched_assessment_target_or_metadata(self):
+    def test_dry_run_rejects_mismatched_assessment_target_or_metadata(self):
         self.add_finding(1)
         _, queue = self.prepare()
         data = {
@@ -331,7 +331,7 @@ class ReviewAdvisoriesTests(unittest.TestCase):
                     agent_output.write_text(json.dumps({"items": [item]}))
                     with self.assertRaisesRegex(ValueError, "does not match the selected finding"):
                         review.finalize(
-                            REPOSITORY, queue, non_publishing=True,
+                            REPOSITORY, queue, dry_run=True,
                             staged_outcomes=outcomes, agent_output=agent_output,
                         )
 
@@ -346,7 +346,7 @@ class ReviewAdvisoriesTests(unittest.TestCase):
                     self.assertEqual(review.main(), 0)
                 finalize.assert_called_once_with(
                     REPOSITORY, [], continuation_ref=ref,
-                    non_publishing=False, staged_outcomes=None, agent_output=None,
+                    dry_run=False, staged_outcomes=None, agent_output=None,
                 )
 
 
