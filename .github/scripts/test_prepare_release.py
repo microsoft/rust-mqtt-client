@@ -392,6 +392,28 @@ class ReleasePreparationTests(unittest.TestCase):
             prepare_release.validation_revisions(self.base, self.base)
         self.assertEqual(self.mutations, [])
 
+    def test_validation_skips_invalid_history_but_keeps_its_own_range_strict(self):
+        bump = self.commit_version("0.1.2")
+        for index, version in enumerate(("0.1.1", "not-a-version")):
+            with self.subTest(version=version):
+                self.git("checkout", "-b", f"invalid-history-{index}", bump)
+                invalid = self.commit_version(version)
+                if version == "not-a-version":
+                    before = self.commit_version("0.1.2")
+                else:
+                    before = invalid
+                Path("workflow.yaml").write_text("name: Workflow-only validation\n")
+                head = self.commit("Workflow-only change")
+                errors = io.StringIO()
+                with redirect_stderr(errors):
+                    self.assertEqual(
+                        prepare_release.validation_revisions(before, head), (self.base, bump),
+                    )
+                self.assertIn("Skipping invalid historical version-bump sample", errors.getvalue())
+                with self.assertRaises(ValueError):
+                    prepare_release.validation_revisions(bump, invalid)
+        self.assertEqual(self.mutations, [])
+
     def test_production_plan_does_not_create_tags_before_the_write_job(self):
         bump = self.commit_version("0.1.2")
         output = Path("job-output")

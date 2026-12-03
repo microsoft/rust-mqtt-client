@@ -4,6 +4,7 @@
 name: Release preparation
 on:
   pull_request:
+    max-stack: -1
     paths:
       - '.github/workflows/release-preparation.md'
       - '.github/workflows/release-preparation.lock.yml'
@@ -34,6 +35,8 @@ permissions:
   # Uses the same organization Copilot CLI billing policy as advisory risk reviews.
   copilot-requests: write
 engine: copilot
+# Embed the proposed prompt instead of loading the PR base's author file at runtime.
+inlined-imports: true
 timeout-minutes: 20
 max-ai-credits: 200
 checkout:
@@ -116,8 +119,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          AFTER_SHA: ${{ github.sha }}
+          AFTER_SHA: ${{ github.event_name == 'push' && github.event.after || github.sha }}
         run: |
+          if [ "$DRY_RUN" = true ]; then
+            # Native PR stacks can synthesize a first parent beyond the target branch tip.
+            BEFORE_SHA="$(git rev-parse "$AFTER_SHA^")"
+          fi
           python3 -B .github/scripts/prepare_release.py plan \
             --repository "$GITHUB_REPOSITORY" --before "$BEFORE_SHA" --after "$AFTER_SHA" \
             --dry-run "$DRY_RUN" \
@@ -179,7 +186,8 @@ jobs:
       - name: Download generated draft notes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: agent-output-fallback
+          pattern: '{agent,agent-output-fallback}'
+          merge-multiple: true
           path: ${{ runner.temp }}/release-preparation-preview
       - name: Validate draft notes without creating tags or releases
         env:

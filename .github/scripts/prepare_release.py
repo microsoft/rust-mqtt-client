@@ -152,7 +152,14 @@ def validation_revisions(before, after):
         return before, after
     for commit in git("log", "--first-parent", "--format=%H", after, "--", "Cargo.toml").splitlines():
         parents = git("rev-list", "--parents", "-n", "1", commit).split()
-        if len(parents) > 1 and version_bumps(parents[1], commit):
+        if len(parents) < 2:
+            continue
+        try:
+            bumps = version_bumps(parents[1], commit)
+        except ValueError as error:
+            print(f"Skipping invalid historical version-bump sample {commit}: {error}", file=sys.stderr)
+            continue
+        if bumps:
             print(
                 f"Dry run: this change has no version bump; validating the historical "
                 f"version-bump sample {commit} without changing its tag or release."

@@ -49,9 +49,13 @@ preview validation have read-only repository permissions. The production tag
 and draft-release jobs run only for publishing-mode pushes, never for PRs.
 Both the workflow and the Python entry point enforce dry-run mode on PRs.
 
-Dry runs validate the PR's version bump when one exists. A workflow-only change
+Dry runs compare GitHub's test merge with its actual first parent, including
+the synthesized base used by native PR stacks, and validate a version bump when
+one exists. A workflow-only change
 instead uses the most recent real version-bump commit in the checked-out
-first-parent history as an explicit test sample. Existing releases can be
+first-parent history as an explicit test sample. Invalid historical candidates
+are reported and skipped; an invalid version change in the PR itself still
+fails. Existing releases can be
 redrafted as previews, but their tags, notes, and visibility are never changed.
 If no real sample is available, validation fails rather than silently skipping
 the agent. The selected revisions are passed to final validation unchanged.
@@ -61,6 +65,10 @@ preview job validates the same note format and tag targets as production and
 saves its result in the `release-preparation-preview` artifact. The final check
 requires this preview to succeed and both production write jobs to be skipped.
 Authenticated AI validation requires a same-repository PR.
+Every native stack member is validated, not only the top PR. The authored
+prompt is embedded into the generated lock so validation uses the proposed
+instructions rather than the activation job's base checkout. Prompt edits
+therefore require regeneration as well as configuration edits.
 
 Release preparation responds to reviewed version bumps; it does not change the
 crate version itself. It is separate from **crate publication**, performed by
