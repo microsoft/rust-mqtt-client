@@ -116,6 +116,10 @@ artifacts are still produced. PR validation must enforce this mode rather than
 allow a caller to enable mutations. Workflows without state-changing actions do
 not need a dry-run option.
 
+Release-preparation dry runs retain the full native push range, including every
+version bump in a multi-commit push. Other validation events use the tested
+revision's first parent rather than the reported PR target tip.
+
 ## PR validation routing
 
 [PR checks](../.github/workflows/pr.yaml) is the sole PR event coordinator.

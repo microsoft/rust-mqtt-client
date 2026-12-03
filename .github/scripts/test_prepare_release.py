@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -108,6 +109,39 @@ class ReleasePreparationTests(unittest.TestCase):
         self.assertEqual(prepare_release.release_push(REPOSITORY, self.base, dependency_update), [])
         self.assertEqual(prepare_release.release_push(REPOSITORY, "0" * 40, dependency_update), [])
         self.assertEqual(prepare_release.release_push(REPOSITORY, dependency_update, "0" * 40), [])
+        self.assertEqual(self.mutations, [])
+
+    def test_workflow_dry_run_preserves_push_range_and_uses_tested_parent_otherwise(self):
+        first = self.commit_version("0.1.2")
+        tip = self.commit_version("0.1.3")
+        workflow = Path(__file__).resolve().parents[1] / "workflows/release-preparation.md"
+        step = workflow.read_text().split("      - name: Plan dry-run notes", 1)[1]
+        script = textwrap.dedent(
+            step.split("        run: |\n", 1)[1].split("\n  tags:", 1)[0],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            interpreter = Path(directory) / "python3"
+            interpreter.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$RECORDED_ARGUMENTS"\n')
+            interpreter.chmod(0o700)
+            recorded = Path(directory) / "arguments"
+            for event, before in (("push", self.base), ("pull_request", first), ("workflow_dispatch", first)):
+                with self.subTest(event=event):
+                    subprocess.run(
+                        ["bash", "-e", "-c", script], capture_output=True, text=True, check=True,
+                        env={
+                            **os.environ,
+                            "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
+                            "GITHUB_EVENT_NAME": event,
+                            "GITHUB_REF": "refs/heads/main",
+                            "GITHUB_REPOSITORY": REPOSITORY,
+                            "GITHUB_OUTPUT": str(Path(directory) / "output"),
+                            "DRY_RUN": "true", "BEFORE_SHA": self.base, "AFTER_SHA": tip,
+                            "RECORDED_ARGUMENTS": str(recorded),
+                        },
+                    )
+                    arguments = recorded.read_text().splitlines()
+                    self.assertEqual(arguments[arguments.index("--before") + 1], before)
+                    self.assertEqual(arguments[arguments.index("--after") + 1], tip)
         self.assertEqual(self.mutations, [])
 
     def test_version_detection_ignores_keys_inside_multiline_descriptions(self):

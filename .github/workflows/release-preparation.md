@@ -144,8 +144,10 @@ jobs:
             exit 1
           fi
           if [ "$DRY_RUN" = true ]; then
-            # Native PR stacks can synthesize a first parent beyond the target branch tip.
-            BEFORE_SHA="$(git rev-parse "$AFTER_SHA^")"
+            if [ "$GITHUB_EVENT_NAME" != push ]; then
+              # Native PR stacks can synthesize a first parent beyond the target branch tip.
+              BEFORE_SHA="$(git rev-parse "$AFTER_SHA^")"
+            fi
             python3 -B .github/scripts/prepare_release.py plan \
               --repository "$GITHUB_REPOSITORY" --before "$BEFORE_SHA" --after "$AFTER_SHA" \
               --dry-run true --output "$GITHUB_OUTPUT"
