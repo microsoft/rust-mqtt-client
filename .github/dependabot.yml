@@ -18,6 +18,9 @@ updates:
     directory: "/" # Location of package manifests
     exclude-paths:
       - ".github/workflows/*.lock.yml"
+    # Upgrade compiler-owned helpers with gh-aw and regenerated workflows, including security fixes.
+    ignore:
+      - dependency-name: "github/gh-aw-actions/*"
     schedule:
       interval: "weekly"
     groups:
