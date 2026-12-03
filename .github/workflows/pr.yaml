@@ -267,7 +267,7 @@ jobs:
           --head "$HEAD_SHA" --base "$BASE_SHA" \
           --output "$RUNNER_TEMP/authorized-ai.json"
 
-    - name: Require every selected workflow to succeed
+    - name: Require every selected workflow at base ${{ github.event.pull_request.base.sha || inputs.approved_base || github.event.before }}
       env:
         AUTHORIZATION_RESULT: ${{ needs.authorization.result }}
         SELECTION_RESULT: ${{ needs.changes.result }}

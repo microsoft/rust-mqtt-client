@@ -67,6 +67,7 @@ class ForkValidationTests(unittest.TestCase):
         self.source_jobs = [{
             "id": 303, "run_id": 202, "name": "Required PR checks", "conclusion": "failure",
             "started_at": "2026-12-01T10:01:30Z",
+            "steps": [{"name": f"{approval.GATE_BASE_STEP}{BASE}"}],
         }]
         self.results = [{
             "context": f"{approval.RESULT_CONTEXT} #17", "state": "success",
@@ -341,6 +342,26 @@ class ForkValidationTests(unittest.TestCase):
         self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
             f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
         ])
+
+    def test_stale_base_evidence_requires_a_fresh_pr_event(self):
+        self.pull["base"]["sha"] = "d" * 40
+        with self.assertRaisesRegex(ValueError, "fresh PR run"):
+            approval.evidence(REPOSITORY, 17, HEAD, BASE)
+        self.assertEqual(self.mutations, [])
+
+    def test_completion_does_not_retry_a_stale_or_unverifiable_event_base(self):
+        for steps in (
+            [{"name": f"{approval.GATE_BASE_STEP}{'d' * 40}"}],
+            [],
+            [{"name": f"{approval.GATE_BASE_STEP}{BASE}"}] * 2,
+            [{"name": f"{approval.GATE_BASE_STEP}invalid"}],
+        ):
+            with self.subTest(steps=steps):
+                self.source_jobs[0]["steps"] = steps
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    approval.complete(REPOSITORY, 202)
+                self.assertIn("fresh PR run", output.getvalue())
+                self.assertEqual(self.mutations, [])
 
     def test_completion_dry_runs_do_not_post_comments_or_re_request_jobs(self):
         approval.complete(REPOSITORY, 101, dry_run=True)

@@ -17,6 +17,7 @@ from report_advisories import gh
 WORKFLOW = "pr.yaml"
 WORKFLOW_PATH = f".github/workflows/{WORKFLOW}"
 RESULT_CONTEXT = "Approved fork AI validation"
+GATE_BASE_STEP = "Require every selected workflow at base "
 APPROVAL = re.compile(r"/ok-to-test ([0-9a-f]{40})")
 BRANCH = re.compile(
     r"ci-approved/pr-([1-9][0-9]*)/([0-9a-f]{40})/([0-9a-f]{40})/([1-9][0-9]*)"
@@ -75,8 +76,13 @@ def pull_snapshot(repository, number, head, base=None, dry_run=False):
         raise ValueError("The PR's source repository no longer exists")
     if not dry_run and pull["head"]["repo"]["id"] == pull["base"]["repo"]["id"]:
         raise ValueError("Same-repository PRs already have authenticated validation")
-    if pull["head"]["sha"] != head or (base is not None and pull["base"]["sha"] != base):
-        raise ValueError("Approval is stale: the PR head or base changed; approve the new head again")
+    if pull["head"]["sha"] != head:
+        raise ValueError("Approval is stale: the PR head changed; approve the new head again")
+    if base is not None and pull["base"]["sha"] != base:
+        raise ValueError(
+            "Approval is stale: the PR base changed. Push an updated/rebased head to create a "
+            "fresh PR run, then approve it. Re-running an old job retains its original base."
+        )
     full_sha(pull["base"]["sha"])
     merge = full_sha(pull["merge_commit_sha"])
     commit = api(repository, f"git/commits/{merge}")
@@ -306,6 +312,18 @@ def retry_gate(repository, source, job, pull, published_at, dry_run):
         or job["conclusion"] != "failure"
     ):
         raise ValueError("The original required job does not match the failed PR check")
+    captured_bases = [
+        step["name"].removeprefix(GATE_BASE_STEP)
+        for step in job.get("steps", [])
+        if step["name"].startswith(GATE_BASE_STEP)
+    ]
+    if captured_bases != [pull["base"]["sha"]]:
+        print(
+            f"Not retrying original run {source['id']}: its captured base is not verifiably "
+            "current. Push an updated/rebased head to create a fresh PR run, then approve it. "
+            "Re-running an old job retains its original base."
+        )
+        return False
     if datetime.fromisoformat(job["started_at"]) > published_at:
         print("The failed gate already ran after authorization; inspect its failure instead of retrying.")
         return False
@@ -413,7 +431,9 @@ def complete(repository, run_id, dry_run=False):
             f"against `{pull['base']['sha']}`. "
             f"[Validation run](https://github.com/{repository}/actions/runs/{run_id}).\n\n"
             f"Re-requested {retried} failed required check(s). New commits or a changed base "
-            "invalidate this approval."
+            "invalidate this approval. If the base changed, push an updated/rebased head to "
+            "create a fresh PR run before approving it; re-running an old job retains its "
+            "original base."
         ),
     })
     print(f"Approved validation succeeded; re-requested {retried} failed required gate(s).")

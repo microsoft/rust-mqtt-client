@@ -202,7 +202,12 @@ the failed original required gate. If the original run is still executing, its
 completion reconciles the result, including a gate that failed concurrently
 with publication. Completion handlers serialize result updates and retry only
 gates started before the authorization was available, so unrelated persistent
-failures do not create an automatic retry loop. Failure, cancellation, an incomplete
+failures do not create an automatic retry loop. The native aggregate step also
+records its captured base SHA, and automatic retries require it to match the
+current base. If the base advances or the PR is retargeted, push an updated or
+rebased head to create a fresh PR run, then approve that revision. Another
+approval or a native job rerun alone cannot refresh the old event payload.
+Failure, cancellation, an incomplete
 inventory, a changed head/base/test merge, edited approval, or lost maintainer
 access never supplies successful evidence. Post a new command after updates;
 an existing approval branch is never moved, and replaying its comment cannot
