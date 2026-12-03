@@ -170,7 +170,8 @@ use the framework's artifact prefix so simultaneous risk-review and release
 preparation dry runs cannot consume each other's outputs. Custom preview uploads
 use that prefix too. Explicit reusable advisory dry runs also support inherited
 push and schedule events. Both agentic validators isolate dry-run concurrency
-from production, including calls from those events. Each agentic call must
+from production, including calls from those events. Deterministic advisory scans
+also isolate dry runs on the default branch. Each agentic call must
 pass a distinct `artifact_namespace`: pinned gh-aw hashes only invocation inputs
 and run attempt, not workflow identity, when choosing that prefix. Infrastructure tests
 also regenerate both workflows with pinned gh-aw v1.2.2 and reject stale locks.
