@@ -165,6 +165,8 @@ def validation_revisions(repository, before, after):
             continue
         try:
             releases = release_push(repository, parents[1], commit, dry_run=True)
+        except json.JSONDecodeError:
+            raise
         except ValueError as error:
             print(f"Skipping invalid historical version-bump sample {commit}: {error}", file=sys.stderr)
             continue

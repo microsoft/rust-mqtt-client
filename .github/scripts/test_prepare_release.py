@@ -497,7 +497,8 @@ class ReleasePreparationTests(unittest.TestCase):
         self.assertEqual(self.mutations, [])
 
     def test_validation_does_not_suppress_git_or_api_failures(self):
-        bump = self.commit_version("0.1.2")
+        self.commit_version("0.1.2")
+        before = self.commit_version("0.1.3")
         Path("workflow.yaml").write_text("name: Workflow-only validation\n")
         head = self.commit("Workflow-only change")
         original_git = prepare_release.git
@@ -509,10 +510,13 @@ class ReleasePreparationTests(unittest.TestCase):
 
         with patch.object(prepare_release, "git", side_effect=fail_tree_read):
             with self.assertRaisesRegex(RuntimeError, "Historical tree read failed"):
-                prepare_release.validation_revisions(REPOSITORY, bump, head)
+                prepare_release.validation_revisions(REPOSITORY, before, head)
         with patch.object(prepare_release, "gh", side_effect=RuntimeError("API unavailable")):
             with self.assertRaisesRegex(RuntimeError, "API unavailable"):
-                prepare_release.validation_revisions(REPOSITORY, bump, head)
+                prepare_release.validation_revisions(REPOSITORY, before, head)
+        with patch.object(prepare_release, "gh", side_effect=["invalid JSON", "[]"]):
+            with self.assertRaises(json.JSONDecodeError):
+                prepare_release.validation_revisions(REPOSITORY, before, head)
         self.assertEqual(self.mutations, [])
 
     def test_production_plan_does_not_create_tags_before_the_write_job(self):
