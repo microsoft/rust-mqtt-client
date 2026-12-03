@@ -10,7 +10,7 @@
 #      their own workflow (`advisories.yaml`) so triage cannot obscure test failures.
 #      Since a scheduled run has no PR to turn red, the `notify` job opens a tracking
 #      issue on failure. Deterministic, code-caused checks belong in the gate.
-#      PRs changing this workflow or its inputs also run these jobs, with offline links.
+#      Self-validation, including manual dry runs, uses offline links.
 #
 #   2. Static analysis vs. running tests. Same split as the gate: static
 #      analysis is a single-toolchain concern and is NOT re-run per toolchain
@@ -23,7 +23,7 @@ on:
   workflow_call:
     inputs:
       dry_run:
-        description: Run validation without posting failure issues
+        description: Run the full test matrix and offline link checks without posting failure issues
         required: true
         type: boolean
   schedule:
@@ -31,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run validation without posting failure issues
+        description: Run the full test matrix and offline link checks without posting failure issues
         default: false
         type: boolean
 
@@ -104,7 +104,7 @@ jobs:
     - name: Check Markdown links
       uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
       with:
-        # Test the link-checking action on PRs without depending on external websites.
+        # Exercise the action in dry runs without depending on external websites.
         args: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '--offline --include-fragments --no-progress' || '--include-fragments --no-progress --timeout 30 --max-retries 2' }} '**/*.md'
         fail: true
 

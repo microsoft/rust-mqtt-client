@@ -225,8 +225,10 @@ guard only; no fuzz smoke run or required fuzz execution is introduced.
 
 Scheduled and manual operational triggers remain on their owning workflows.
 Interop and Nightly also accept `dry_run` to suppress failure-issue creation
-without shortening their test workloads; PR events suppress those writes even
-if a caller passes `false`.
+without shortening their Rust test workloads. Nightly dry runs, including
+manual invocations, exercise the link-checking action offline and do not check
+external URLs; normal scheduled/manual runs retain online link checks.
+PR events suppress writes even if a caller passes `false`.
 Dry-run and operational runs have separate concurrency groups so validation
 cannot cancel a live check.
 Main pushes retain coordinated Source/Interop checks and the independent
