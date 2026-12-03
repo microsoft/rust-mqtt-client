@@ -36,9 +36,9 @@ if: &trusted-trigger >-
   (github.event_name == 'pull_request' &&
    github.event.pull_request.head.repo.full_name == github.repository) ||
   (github.event_name == 'issues' && github.event.label.name == 'copilot-risk-review') ||
-  github.event_name == 'workflow_dispatch'
+  github.event_name == 'workflow_dispatch' || inputs.dry_run == true
 concurrency:
-  group: dependency-advisory-risk-review-${{ github.repository }}-${{ github.event.pull_request.number || 'production' }}
+  group: dependency-advisory-risk-review-${{ github.repository }}-${{ github.event.pull_request.number || (inputs.dry_run == true && format('dry-run-{0}', github.ref)) || 'production' }}
   job-discriminator: ${{ github.run_id }}
   cancel-in-progress: false
 permissions:

@@ -27,7 +27,7 @@ if: >-
   (github.event_name != 'pull_request' ||
    github.event.pull_request.head.repo.full_name == github.repository)
 concurrency:
-  group: release-metadata-${{ github.repository }}${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  group: release-metadata-${{ github.repository }}${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || ((github.event_name != 'push' || inputs.dry_run == true) && format('-dry-run-{0}', github.ref)) || '' }}
   job-discriminator: ${{ github.run_id }}
   cancel-in-progress: false
   queue: max
@@ -238,7 +238,7 @@ jobs:
       - name: Upload validated dry-run notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-preparation-preview
+          name: ${{ needs.agent.outputs.artifact_prefix }}release-preparation-preview
           path: ${{ runner.temp }}/release-preparation-preview
           if-no-files-found: error
   verify:

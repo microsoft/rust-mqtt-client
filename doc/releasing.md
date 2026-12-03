@@ -75,7 +75,8 @@ the agent. The selected revisions are passed to final validation unchanged.
 
 The agent still generates real notes and threat detection must succeed. The
 preview job validates the same note format and tag targets as production and
-saves its result in the `release-preparation-preview` artifact. The final check
+saves its result in a `release-preparation-preview` artifact with the invocation's
+artifact prefix. The final check
 requires this preview to succeed and both production write jobs to be skipped.
 Authenticated AI validation requires a same-repository PR.
 Every native stack member is validated, not only the top PR. The authored
