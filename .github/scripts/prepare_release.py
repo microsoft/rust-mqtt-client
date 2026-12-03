@@ -181,13 +181,18 @@ def prepare_notes(repository, releases, dry_run=False):
     existing = repository_releases(repository)
     queue = []
     for tag, commit in releases:
-        if find_release(existing, tag) is not None and not dry_run:
+        current = find_release(existing, tag)
+        if current is not None and not dry_run:
             print(f"Preserving existing notes and visibility for {tag}.")
             continue
         published = [
             item for item in existing
             if not item["draft"] and item["published_at"] and item["tag_name"] != tag
         ]
+        if dry_run and current is not None and not current["draft"]:
+            published = [
+                item for item in published if item["published_at"] < current["published_at"]
+            ]
         previous = max(published, key=lambda item: item["published_at"]) if published else None
         previous_tag = previous["tag_name"] if previous else None
         previous_commit = tag_commit(repository, previous_tag) if previous_tag else None

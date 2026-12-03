@@ -40,12 +40,14 @@ and threat detection succeed. It never edits an existing release: maintainer
 edits and publication cannot race with an automated body update.
 AI summaries still need maintainer review for accuracy before publication.
 When no release notes are queued, AI activation and generation are skipped;
-preparation and the final status check still run.
+preparation and the final status check still run. The write-capable tag job
+selects the production queue so existing drafts are visible on retries, even
+though dry-run planning remains read-only.
 
 ## PR self-validation
 
-PRs changing release preparation or its inputs run a **dry run**. Planning and
-preview validation have read-only repository permissions. The production tag
+PRs changing release preparation or its inputs run a **dry run**. Dry-run
+planning and preview validation have read-only repository permissions. The production tag
 and draft-release jobs run only for publishing-mode pushes, never for PRs.
 Both the workflow and the Python entry point enforce dry-run mode on PRs.
 
@@ -57,6 +59,8 @@ first-parent history as an explicit test sample. Invalid historical candidates
 are reported and skipped; an invalid version change in the PR itself still
 fails. Existing releases can be
 redrafted as previews, but their tags, notes, and visibility are never changed.
+Published historical samples use the latest release published before that
+sample, never a later publication as their comparison baseline.
 If no real sample is available, validation fails rather than silently skipping
 the agent. The selected revisions are passed to final validation unchanged.
 
@@ -68,7 +72,8 @@ Authenticated AI validation requires a same-repository PR.
 Every native stack member is validated, not only the top PR. The authored
 prompt is embedded into the generated lock so validation uses the proposed
 instructions rather than the activation job's base checkout. Prompt edits
-therefore require regeneration as well as configuration edits.
+therefore require regeneration as well as configuration edits; a full stale
+check rejects body-only edits without a matching regenerated lock.
 
 Release preparation responds to reviewed version bumps; it does not change the
 crate version itself. It is separate from **crate publication**, performed by
@@ -118,7 +123,7 @@ separate work.
   status check still runs when the agent, detector, or writer fails or is skipped.
 
 Release tooling uses the shared [Python 3.12 pin](../.python-version), selected
-explicitly in both release jobs. See [Development tooling](development.md) for
+explicitly in the release-tooling jobs. See [Development tooling](development.md) for
 local setup. Its offline tests run with the existing CI script tests:
 
 ```bash

@@ -296,6 +296,45 @@ class ReleasePreparationTests(unittest.TestCase):
         releases = prepare_release.release_push(REPOSITORY, self.base, bump)
         self.assertEqual(prepare_release.prepare_notes(REPOSITORY, releases)[0]["previous_tag"], "v0.2.0-rc.1")
 
+    def test_published_historical_sample_ignores_later_publications(self):
+        sample = self.commit_version("0.1.2")
+        newer = self.commit_version("0.1.3")
+        unpublished = self.commit_version("0.1.4")
+        self.refs.update({"v0.1.1": self.base, "v0.1.2": sample, "v0.1.3": newer})
+        self.releases.extend([
+            {
+                "tag_name": "v0.1.1", "draft": False,
+                "published_at": "2026-10-01T00:00:00Z",
+            },
+            {
+                "tag_name": "v0.1.2", "draft": False,
+                "published_at": "2026-11-01T00:00:00Z",
+            },
+            {
+                "tag_name": "v0.1.3", "draft": False,
+                "published_at": "2026-12-01T00:00:00Z",
+            },
+        ])
+        for has_previous in (True, False):
+            with self.subTest(has_previous=has_previous):
+                queue = prepare_release.prepare_notes(
+                    REPOSITORY, [("v0.1.2", sample)], dry_run=True,
+                )
+                self.assertEqual(queue, [{
+                    "tag": "v0.1.2", "source_revision": sample,
+                    "previous_tag": "v0.1.1" if has_previous else None,
+                    "previous_revision": self.base if has_previous else None,
+                }])
+                if has_previous:
+                    self.releases.pop(0)
+        self.assertEqual(
+            prepare_release.prepare_notes(
+                REPOSITORY, [("v0.1.4", unpublished)],
+            )[0]["previous_revision"],
+            newer,
+        )
+        self.assertEqual(self.mutations, [])
+
     def test_staged_creation_and_existing_releases_are_preserved(self):
         bump = self.commit_version("0.1.2")
         releases = prepare_release.release_push(REPOSITORY, self.base, bump)
