@@ -44,6 +44,8 @@ When changing the Python baseline, update the version file and validate both
 the CI script tests and the fixture tooling. Agentic workflow sources must also
 be recompiled using their documented, pinned gh-aw compiler after workflow
 changes; never edit generated lock workflows manually.
+Both agentic validators inline their proposed prompts and use full stale checks,
+so body-only prompt edits require regeneration just like configuration edits.
 
 ## Live fixture failures
 

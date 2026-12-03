@@ -5,6 +5,9 @@ creates a `v<version>` tag and a **draft GitHub release with generated release
 notes** when `[package].version` increases in [Cargo.toml](../Cargo.toml) on `main`
 or `release/*`. Merge a version-bump PR through the normal review process; no
 special label or release button is required.
+The branch restriction is also enforced for reusable calls: callers outside
+these production pushes must request `dry_run: true`; publishing-mode calls
+fail before any write.
 
 The tag points to the exact commit that introduced the version, even if the
 branch has advanced by the time the workflow runs. Multiple version bumps in a

@@ -28,6 +28,7 @@ on:
         type: boolean
   roles: all
   status-comment: false
+  stale-check: full
 env:
   # PRs never publish. Manual runs use the option; other triggers publish.
   DRY_RUN: &dry-run ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}

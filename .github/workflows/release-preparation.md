@@ -79,6 +79,7 @@ safe-outputs:
       description: Validate user-facing bullets and create missing draft releases without editing existing releases.
       if: >-
         github.event_name == 'push' && inputs.dry_run != true &&
+        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
         needs.agent.result == 'success' &&
         needs.detection.outputs.detection_conclusion == 'success'
       runs-on: ubuntu-24.04
@@ -136,6 +137,12 @@ jobs:
           BEFORE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           AFTER_SHA: ${{ github.event_name == 'push' && github.event.after || github.sha }}
         run: |
+          if [[ "$DRY_RUN" == false &&
+                ( "$GITHUB_EVENT_NAME" != push ||
+                  ( "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/heads/release/* ) ) ]]; then
+            echo "::error::Release writes require a push to main or release/**."
+            exit 1
+          fi
           if [ "$DRY_RUN" = true ]; then
             # Native PR stacks can synthesize a first parent beyond the target branch tip.
             BEFORE_SHA="$(git rev-parse "$AFTER_SHA^")"
@@ -149,7 +156,9 @@ jobs:
           fi
   tags:
     needs: prepare
-    if: github.event_name == 'push' && needs.prepare.outputs.dry_run == 'false'
+    if: >-
+      github.event_name == 'push' && needs.prepare.outputs.dry_run == 'false' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
