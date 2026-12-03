@@ -137,7 +137,7 @@ are additive; changing the coordinator or selector validates every target.
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
-| Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector |
+| Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector, shared reporter, Python pin |
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
@@ -174,6 +174,12 @@ permissions rather than trusting author-association or a persistent label.
 This authorization trusts that reviewed snapshot for same-repository CI
 execution; it does not trust future commits, grant merge approval, or permit
 publication.
+
+Branches must rebase onto the current infrastructure; stale workflow/verifier
+interfaces are not supported. Changes to the protected policy interface itself,
+such as adding or removing validators, require a same-repository maintainer
+branch. The approval comment authorizes reviewed execution; it does not upgrade
+or replace the default-branch policy.
 
 The [authorization controller](../.github/workflows/fork-validation.yaml) loads
 only default-branch policy code. It reads PR/comment/commit metadata, validates
@@ -221,8 +227,10 @@ gate retries. Organization policies and ref rules must allow those operations.
 Keep the default branch and policy workflows protected. When enabling merge
 enforcement, require the trusted PR workflow through a ruleset rather than
 relying solely on a check name that PR-authored YAML could reproduce. Require
-up-to-date validation (or a merge queue) so base advancement re-evaluates the
+up-to-date validation so base advancement re-evaluates the
 gate; an old green check is not a permanent approval of a moving base.
+Merge queues are not currently supported: `merge_group` handling must be added
+before this workflow can be required in a merge queue.
 
 **Fuzz is an explicit exception.** Its current scheduled implementation is
 planned for replacement by OneFuzz. PRs retain the existing Source compile

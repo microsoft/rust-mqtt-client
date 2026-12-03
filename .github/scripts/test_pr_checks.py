@@ -40,7 +40,7 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
             (".python-version", {
                 "source", "interop", "infrastructure", "advisories",
-                "advisory_review", "release_preparation",
+                "advisory_review", "release_preparation", "fork_authorization",
             }),
             ("Cargo.toml", {
                 "source", "interop", "links", "nightly", "advisories", "release_preparation",
@@ -89,6 +89,7 @@ class PRSelectionTests(unittest.TestCase):
             }),
             (".github/scripts/report_advisories.py", {
                 "infrastructure", "advisories", "advisory_review", "release_preparation",
+                "fork_authorization",
             }),
             (".github/scripts/review_advisories.py", {"infrastructure", "advisory_review"}),
             (".github/scripts/prepare_release.py", {"infrastructure", "release_preparation"}),
@@ -117,7 +118,10 @@ class PRSelectionTests(unittest.TestCase):
         with redirect_stdout(output):
             self.assert_selection(
                 [".github/scripts/report_advisories.py"],
-                {"infrastructure", "advisories", "advisory_review", "release_preparation"},
+                {
+                    "infrastructure", "advisories", "advisory_review", "release_preparation",
+                    "fork_authorization",
+                },
                 trusted_pr=False,
             )
         self.assertIn("Required PR checks will fail", output.getvalue())
@@ -328,6 +332,7 @@ class PRRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_selected({
             "infrastructure", "advisories", "advisory_review", "release_preparation",
+            "fork_authorization",
         })
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Required PR checks will fail", summary)
@@ -340,7 +345,8 @@ class PRRevisionTests(unittest.TestCase):
             option = check.replace("_", "-")
             arguments += [
                 f"--{option}", selected[check], f"--{option}-result",
-                "success" if check in {"infrastructure", "advisories"} else "skipped",
+                "success" if check in {"infrastructure", "advisories", "fork_authorization"}
+                else "skipped",
             ]
         result = subprocess.run(
             arguments, cwd=self.repository, env=self.environment,
@@ -363,7 +369,8 @@ class PRRevisionTests(unittest.TestCase):
             option = check.replace("_", "-")
             arguments += [
                 f"--{option}", selection[check], f"--{option}-result",
-                "success" if check in {"infrastructure", "advisories"} else "skipped",
+                "success" if check in {"infrastructure", "advisories", "fork_authorization"}
+                else "skipped",
             ]
         for document, expected in (
             ({"run_id": 101, "checks": ["advisory_review", "release_preparation"]}, 0),

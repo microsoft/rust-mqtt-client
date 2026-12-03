@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 from pr_checks import select_checks
 from report_advisories import gh
@@ -69,20 +70,29 @@ def maintainer(repository, login):
 
 def pull_snapshot(repository, number, head, base=None, dry_run=False):
     full_sha(head)
-    pull = api(repository, f"pulls/{number}")
-    if pull["state"] != "open" or pull["base"]["repo"]["full_name"] != repository:
-        raise ValueError("Authorization requires an open PR targeting this repository")
-    if pull["head"]["repo"] is None:
-        raise ValueError("The PR's source repository no longer exists")
-    if not dry_run and pull["head"]["repo"]["id"] == pull["base"]["repo"]["id"]:
-        raise ValueError("Same-repository PRs already have authenticated validation")
-    if pull["head"]["sha"] != head:
-        raise ValueError("Approval is stale: the PR head changed; approve the new head again")
-    if base is not None and pull["base"]["sha"] != base:
-        raise ValueError(
-            "Approval is stale: the PR base changed. Push an updated/rebased head to create a "
-            "fresh PR run, then approve it. Re-running an old job retains its original base."
-        )
+    for attempt in range(5):
+        pull = api(repository, f"pulls/{number}")
+        if pull["state"] != "open" or pull["base"]["repo"]["full_name"] != repository:
+            raise ValueError("Authorization requires an open PR targeting this repository")
+        if pull["head"]["repo"] is None:
+            raise ValueError("The PR's source repository no longer exists")
+        if not dry_run and pull["head"]["repo"]["id"] == pull["base"]["repo"]["id"]:
+            raise ValueError("Same-repository PRs already have authenticated validation")
+        if pull["head"]["sha"] != head:
+            raise ValueError("Approval is stale: the PR head changed; approve the new head again")
+        if base is not None and pull["base"]["sha"] != base:
+            raise ValueError(
+                "Approval is stale: the PR base changed. Push an updated/rebased head to create a "
+                "fresh PR run, then approve it. Re-running an old job retains its original base."
+            )
+        if pull["mergeable"] is False:
+            raise ValueError("Resolve the PR's merge conflicts before authorizing validation")
+        if pull["mergeable"] is True and pull["merge_commit_sha"] is not None:
+            break
+        if attempt == 4:
+            raise ValueError("GitHub is still computing the test merge; retry validation shortly")
+        print("GitHub is still computing the test merge; retrying the metadata lookup.")
+        time.sleep(2)
     full_sha(pull["base"]["sha"])
     merge = full_sha(pull["merge_commit_sha"])
     commit = api(repository, f"git/commits/{merge}")
@@ -96,8 +106,6 @@ def pull_snapshot(repository, number, head, base=None, dry_run=False):
             or comparison["merge_base_commit"]["sha"] != pull["base"]["sha"]
         ):
             raise ValueError("GitHub's synthesized merge base does not contain the approved target base")
-    if pull["mergeable"] is False:
-        raise ValueError("Resolve the PR's merge conflicts before authorizing validation")
     return pull
 
 

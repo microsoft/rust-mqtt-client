@@ -223,6 +223,31 @@ class ForkValidationTests(unittest.TestCase):
             approval.authorize(REPOSITORY, self.event)
         self.assertEqual(self.mutations, [])
 
+    def test_merge_readiness_is_refetched_even_with_a_cached_sha(self):
+        for merge in (None, MERGE):
+            with self.subTest(merge=merge):
+                self.pull.update(mergeable=None, merge_commit_sha=merge)
+
+                def finish_merge(_):
+                    self.pull.update(mergeable=True, merge_commit_sha=MERGE)
+
+                with patch.object(approval.time, "sleep", side_effect=finish_merge) as sleep:
+                    pull = approval.pull_snapshot(REPOSITORY, 17, HEAD, BASE)
+                self.assertIs(pull["mergeable"], True)
+                sleep.assert_called_once_with(2)
+        self.assertEqual(self.mutations, [])
+
+    def test_pending_merge_is_bounded_and_conflicts_do_not_use_a_null_sha(self):
+        self.pull.update(mergeable=None, merge_commit_sha=None)
+        with patch.object(approval.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "still computing.*retry"):
+                approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(sleep.call_count, 4)
+        self.pull["mergeable"] = False
+        with self.assertRaisesRegex(ValueError, "merge conflicts"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.mutations, [])
+
     def test_both_sides_of_renames_select_the_original_authenticated_requirement(self):
         self.files = [{
             "filename": "doc/archived.txt", "previous_filename": ".github/scripts/prepare_release.py",

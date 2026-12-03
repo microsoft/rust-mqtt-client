@@ -71,7 +71,10 @@ PR_INPUTS = {
         ".github/aw/actions-lock.json", ".github/scripts/prepare_release.py",
         ".github/scripts/report_advisories.py", ".python-version", "Cargo.toml",
     },
-    "fork_authorization": {".github/scripts/test_fork_validation.py"},
+    "fork_authorization": {
+        ".github/scripts/test_fork_validation.py", ".github/scripts/report_advisories.py",
+        ".python-version",
+    },
 }
 
 
