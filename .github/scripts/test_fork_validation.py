@@ -533,7 +533,39 @@ class ForkValidationTests(unittest.TestCase):
             "fork_validation.py", "complete", "--repository", REPOSITORY, "--run-id", "101",
         ]), redirect_stderr(errors):
             self.assertEqual(approval.main(), 1)
-        self.assertIn("trusted workflow_run handler", errors.getvalue())
+        self.assertIn("trusted completion handler", errors.getvalue())
+        self.assertEqual(self.mutations, [])
+
+    def test_cli_completion_binds_both_protected_event_routes(self):
+        for event_name, payload in (
+            ("workflow_dispatch", {"inputs": {"completion_run_id": "101"}}),
+            ("workflow_run", {"workflow_run": {"id": 101}}),
+        ):
+            for rejection in (None, "run", "repository", "ref"):
+                with self.subTest(event=event_name, rejection=rejection), tempfile.TemporaryDirectory() as directory:
+                    event = {
+                        "repository": {"full_name": REPOSITORY, "default_branch": "main"},
+                        **payload,
+                    }
+                    if rejection == "repository":
+                        event["repository"]["full_name"] = "other/repository"
+                    event_file = Path(directory) / "event.json"
+                    event_file.write_text(json.dumps(event))
+                    errors = io.StringIO()
+                    with patch.dict(os.environ, {
+                        "GITHUB_EVENT_NAME": event_name,
+                        "GITHUB_EVENT_PATH": str(event_file),
+                        "GITHUB_REF": "refs/heads/untrusted" if rejection == "ref" else "refs/heads/main",
+                    }), patch("sys.argv", [
+                        "fork_validation.py", "complete", "--repository", REPOSITORY,
+                        "--run-id", "102" if rejection == "run" else "101", "--dry-run", "false",
+                    ]), patch.object(approval, "complete") as complete, redirect_stderr(errors):
+                        self.assertEqual(approval.main(), int(rejection is not None))
+                    if rejection is None:
+                        complete.assert_called_once_with(REPOSITORY, 101, dry_run=False)
+                    else:
+                        complete.assert_not_called()
+                        self.assertIn("trusted default-branch completion event", errors.getvalue())
         self.assertEqual(self.mutations, [])
 
 

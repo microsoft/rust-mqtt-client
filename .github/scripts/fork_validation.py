@@ -504,15 +504,21 @@ def main():
             result = evidence(args.repository, args.number, args.head, args.base)
             args.output.write_text(json.dumps(result))
         else:
-            if os.environ.get("GITHUB_EVENT_NAME") != "workflow_run" or args.run_id is None:
-                raise ValueError("Completion is permitted only from the trusted workflow_run handler")
+            event_name = os.environ.get("GITHUB_EVENT_NAME")
+            if event_name not in {"workflow_run", "workflow_dispatch"} or args.run_id is None:
+                raise ValueError("Completion is permitted only from a trusted completion handler")
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+            run_matches = (
+                event["inputs"]["completion_run_id"] == str(args.run_id)
+                if event_name == "workflow_dispatch"
+                else event["workflow_run"]["id"] == args.run_id
+            )
             if (
                 event["repository"]["full_name"] != args.repository
                 or os.environ.get("GITHUB_REF") != f"refs/heads/{event['repository']['default_branch']}"
-                or event["workflow_run"]["id"] != args.run_id
+                or not run_matches
             ):
-                raise ValueError("Completion must match the trusted default-branch workflow_run event")
+                raise ValueError("Completion must match the trusted default-branch completion event")
             complete(args.repository, args.run_id, dry_run=args.dry_run == "true")
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         print(f"Fork validation failed: {error}", file=sys.stderr)

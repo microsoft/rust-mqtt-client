@@ -209,6 +209,8 @@ final conclusion with bounded retries, then applies all existing provenance and
 job checks before publishing proof. This does not depend on `workflow_run`
 chaining from a `GITHUB_TOKEN`-dispatched run. Direct completion requests are
 rejected outside the default branch.
+The CLI also binds the source run ID to the native dispatch input or workflow-run
+event and independently checks the repository and default-branch identity.
 
 After successful approved validation, the trusted completion handler re-requests
 the failed original required gate. If the original run is still executing, its
