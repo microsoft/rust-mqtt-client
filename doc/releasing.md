@@ -43,9 +43,10 @@ When no release notes are queued, AI generation and draft writing are skipped;
 preparation and the final status check still run. The write-capable tag job
 selects the production queue so existing drafts are visible on retries, even
 though dry-run planning remains read-only.
-A read-only selector waits for the relevant mode's preparation and exposes one
-queue to activation and generation, without making activation depend on the
-conditionally skipped production job.
+Activation depends only on read-only preflight. The agent waits for the relevant
+mode's preparation, then stages its authoritative queue in Git metadata so the
+framework's later PR checkout cannot replace it. A skipped production job is
+never in activation's dependency ancestry.
 
 ## PR self-validation
 
