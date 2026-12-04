@@ -66,7 +66,10 @@ def workflow_jobs(repository, run_id):
     return [job for page in pages for job in page["jobs"]]
 
 
-def publish(repository, identity, title, labels, issue_type, evidence, run_url, *, report=None, remove_labels=()):
+def publish(
+    repository, identity, title, labels, issue_type, evidence, run_url, *,
+    report=None, remove_labels=(), infrastructure=None,
+):
     ensure_reporting_allowed()
     pages = json.loads(gh(
         "api", "--method", "GET", "--paginate", "--slurp",
@@ -123,7 +126,9 @@ def publish(repository, identity, title, labels, issue_type, evidence, run_url, 
         gh, repository, issue, issue_comments(repository, issue["number"]),
         identity=identity, evidence=evidence, body=body,
     )
-    update_issue_metadata(gh, repository, issue, labels, issue_type, remove_labels)
+    update_issue_metadata(
+        gh, repository, issue, labels, issue_type, remove_labels, infrastructure,
+    )
 
 
 def main():
@@ -145,14 +150,16 @@ def main():
         if args.evidence_file is not None:
             evidence["details"] = json.loads(args.evidence_file.read_text())
         labels = list(args.label)
-        if args.check_step and any(
+        infrastructure = any(
             not job["steps"] or any(step["name"] not in args.check_step for step in job["steps"])
             for job in evidence["failed_checks"]
-        ):
+        ) if args.check_step else None
+        if infrastructure and "infrastructure" not in labels:
             labels.append("infrastructure")
         publish(
             args.repository, args.identity, args.title, labels, args.issue_type, evidence,
             f"https://github.com/{args.repository}/actions/runs/{args.run_id}",
+            infrastructure=infrastructure,
         )
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Workflow failure reporting failed: {error}", file=sys.stderr)

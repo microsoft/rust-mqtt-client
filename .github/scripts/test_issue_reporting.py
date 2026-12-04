@@ -344,6 +344,41 @@ class WorkflowFailureTests(unittest.TestCase):
 
 
 class IssueMetadataTests(unittest.TestCase):
+    def test_automation_owned_infrastructure_is_cleared_on_check_only_recurrence(self):
+        event = {
+            "id": 7, "created_at": "2026-01-01T00:00:00Z", "event": "labeled",
+            "label": {"name": "infrastructure"}, "actor": {"login": "github-actions[bot]"},
+        }
+        for state in ("open", "closed"):
+            current = {
+                **issue("Owned report", state=state), "type": {"name": "Bug"},
+                "labels": [{"name": "infrastructure"}],
+            }
+            github = Mock(return_value=json.dumps([[event]]))
+            with self.subTest(state=state):
+                update_issue_metadata(
+                    github, "owner/repository", current, [], "Bug", infrastructure=False,
+                )
+                self.assertEqual(github.call_args.args[-2:], ("--remove-label", "infrastructure"))
+
+    def test_human_infrastructure_triage_is_not_reversed_by_automation(self):
+        for present, desired, event_name in ((True, False, "labeled"), (False, True, "unlabeled")):
+            current = {
+                **issue("Owned report"), "type": {"name": "Bug"},
+                "labels": [{"name": "infrastructure"}] if present else [],
+            }
+            event = {
+                "id": 7, "created_at": "2026-01-01T00:00:00Z", "event": event_name,
+                "label": {"name": "infrastructure"}, "actor": {"login": "maintainer"},
+            }
+            github = Mock(return_value=json.dumps([[event]]))
+            with self.subTest(present=present, desired=desired):
+                update_issue_metadata(
+                    github, "owner/repository", current,
+                    ["infrastructure"] if desired else [], "Bug", infrastructure=desired,
+                )
+                self.assertEqual(github.call_count, 1)
+
     def test_existing_triage_is_preserved_when_origin_labels_are_aligned(self):
         current = {
             **issue("Owned report"), "type": {"name": "Task"},

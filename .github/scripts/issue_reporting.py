@@ -36,8 +36,30 @@ def ensure_labels(github, repository, labels):
             existing.add(label.casefold())
 
 
-def update_issue_metadata(github, repository, issue, labels, issue_type=None, remove_labels=()):
+def update_issue_metadata(
+    github, repository, issue, labels, issue_type=None, remove_labels=(), infrastructure=None,
+):
     existing = {label["name"].casefold() for label in issue.get("labels", [])}
+    labels = list(labels)
+    remove_labels = list(remove_labels)
+    if infrastructure is None and "infrastructure" in labels:
+        infrastructure = True
+    if infrastructure is not None and infrastructure != ("infrastructure" in existing):
+        pages = json.loads(github(
+            "api", "--method", "GET", "--paginate", "--slurp",
+            f"repos/{repository}/issues/{issue['number']}/events", "-f", "per_page=100",
+        ))
+        events = [
+            event for page in pages for event in page
+            if event.get("event") in {"labeled", "unlabeled"}
+            and (event.get("label") or {}).get("name") == "infrastructure"
+        ]
+        latest = max(events, key=lambda event: (event["created_at"], event["id"]), default=None)
+        automated = latest is not None and (latest.get("actor") or {}).get("login") == "github-actions[bot]"
+        if not infrastructure and automated:
+            remove_labels.append("infrastructure")
+        elif infrastructure and latest is not None and not automated:
+            labels = [label for label in labels if label != "infrastructure"]
     has_priority = any(label.startswith("priority:") for label in existing)
     updates = []
     for label in labels:
