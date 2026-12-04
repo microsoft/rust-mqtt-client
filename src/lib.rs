@@ -131,7 +131,7 @@
 //! - **Multiple-client supervision:** independently reconnect clients and coordinate shutdown. See
 //!   the [message-relay example](https://github.com/microsoft/rust-mqtt-client/blob/main/examples/scenario_3_relay.rs).
 
-// Low-level modules
+// Low-level client modules
 // TODO: Revisit the exposed API of these modules, and remove the linting suppressions as necessary
 #[cfg(not(any(feature = "__integration", feature = "__fuzzing")))]
 pub(crate) mod buffer_pool;
