@@ -57,13 +57,17 @@ class InfrastructureLintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, \
              patch.object(lint_infra.subprocess, "run") as process, redirect_stdout(io.StringIO()):
             root = Path(temporary)
-            for name in ("first.sh", "second.sh", "unselected.sh"):
-                (root / name).write_text("#!/bin/bash\ntrue\n")
-            lint_infra.lint(root, ["first.sh", "second.sh"])
+            helper = ".github/workflows/helper.sh"
+            for name in ("first.sh", "second.sh", "unselected.sh", helper):
+                script = root / name
+                script.parent.mkdir(parents=True, exist_ok=True)
+                script.write_text("#!/bin/bash\ntrue\n")
+            lint_infra.lint(root, ["first.sh", "second.sh", helper])
             self.assertEqual([call.args[0] for call in process.call_args_list], [
+                ["bash", "-n", "--", helper],
                 ["bash", "-n", "--", "first.sh"],
                 ["bash", "-n", "--", "second.sh"],
-                ["shellcheck", "--external-sources", "--source-path=SCRIPTDIR", "--", "first.sh", "second.sh"],
+                ["shellcheck", "--external-sources", "--source-path=SCRIPTDIR", "--", helper, "first.sh", "second.sh"],
             ])
 
     def test_schema_exceptions_require_the_exact_supported_feature_and_value(self):

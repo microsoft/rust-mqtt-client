@@ -49,7 +49,10 @@ def lint(root, paths):
             or not candidate.is_file() or not lintable_path(path)
         ):
             raise ValueError(f"Unsupported validation path: {path}")
-    workflows = [path for path in paths if Path(path).parent == Path(".github/workflows")]
+    workflows = [
+        path for path in paths
+        if Path(path).parent == Path(".github/workflows") and Path(path).suffix in {".yaml", ".yml"}
+    ]
     if workflows:
         result = subprocess.run(
             ["actionlint", "-pyflakes=", "-format", "{{json .}}", "--", *workflows],
