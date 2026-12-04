@@ -152,21 +152,25 @@ def latest_reopening(github, repository, number):
     return latest["id"]
 
 
+def latest_failure_state(issue, comments, identity):
+    reports = []
+    for item in [issue, *comments]:
+        if workflow_authored(item):
+            state = failure_state(item.get("body"), identity)
+            if state is not None:
+                reports.append((item, state))
+    if not reports:
+        raise InvalidFailureState("Missing generated failure-report state", identity)
+    return max(reports, key=lambda report: (report[0]["created_at"], report[0]["id"]))[1]
+
+
 def publish_changed_failure(
     github, repository, issue, comments, *, identity, evidence, body,
 ):
-    reports = [
-        item for item in [issue, *comments]
-        if workflow_authored(item) and failure_state(item.get("body"), identity) is not None
-    ]
-    if not reports:
-        raise InvalidFailureState("Missing generated failure-report state", identity)
-    latest = max(reports, key=lambda item: (item["created_at"], item["id"]))
-    previous = failure_state(latest["body"], identity)["fingerprint"]
+    previous = latest_failure_state(issue, comments, identity)
     current = failure_fingerprint(identity, evidence)
     recurrence = latest_reopening(github, repository, issue["number"])
-    reported_recurrence = failure_state(latest["body"], identity)["recurrence"]
-    if previous == current and reported_recurrence == recurrence and issue["state"] == "open":
+    if previous["fingerprint"] == current and previous["recurrence"] == recurrence and issue["state"] == "open":
         print(f"Failure evidence unchanged for #{issue['number']}; no comment posted.")
         return False
     github(

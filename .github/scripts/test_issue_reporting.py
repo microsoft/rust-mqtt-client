@@ -251,6 +251,20 @@ class WorkflowFailureTests(unittest.TestCase):
             self.assertEqual(issues[0]["state"], "open")
             self.assertEqual(len(posts), 2)
 
+    def test_corrupt_owned_comment_fails_before_reopening(self):
+        current = issue(annotate_failure("Previous", IDENTITY, ["same"]), state="closed")
+        comment = {
+            **current, "id": 2, "created_at": "2026-01-02T00:00:00Z",
+            "body": f'<!-- ci-failure-state:{json.dumps({"identity": IDENTITY, "fingerprint": "a" * 64})} -->',
+        }
+        with patch.object(workflow, "gh", return_value=json.dumps([[current]])) as github, \
+             patch.object(workflow, "issue_comments", return_value=[comment]), \
+             self.assertRaisesRegex(ValueError, "generated failure-report state"):
+            workflow.publish(
+                "owner/repository", IDENTITY, "Workflow failed", [], None, ["same"], "run",
+            )
+        self.assertEqual(github.call_count, 1)
+
     def test_pr_execution_rejects_publication_before_any_github_call(self):
         arguments = [
             "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",

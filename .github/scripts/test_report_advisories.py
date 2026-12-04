@@ -308,16 +308,33 @@ class ScanFailurePublicationTests(unittest.TestCase):
     def test_missing_current_state_is_rejected_before_reopening(self):
         repository = "owner/repository"
         failure = report.render_issues({}, ["latest: timeout"], "https://example.test/run")[0]
-        current = {
-            "number": 1, "id": 1, "state": "closed",
-            "user": {"login": "github-actions[bot]"},
-            "body": report.issue_body(failure, repository).split("\n\n<!-- ci-failure-state:", 1)[0],
-        }
-        with patch.object(report, "gh", return_value=json.dumps([[current]])) as github, \
-             patch.object(report, "ensure_labels"), \
-             self.assertRaisesRegex(ValueError, "lacks generated failure-report state"):
-            report.publish_issues([failure], repository)
-        self.assertEqual(github.call_count, 1)
+        for invalid in ("issue", "comment"):
+            current = {
+                "number": 1, "id": 1, "state": "closed",
+                "created_at": "2026-01-01T00:00:00Z",
+                "user": {"login": "github-actions[bot]"},
+                "body": report.issue_body(failure, repository),
+            }
+            comments = []
+            if invalid == "issue":
+                current["body"] = current["body"].split("\n\n<!-- ci-failure-state:", 1)[0]
+            else:
+                state = {"identity": "dependency-advisory:scan-failure", "fingerprint": "a" * 64}
+                comments.append({
+                    **current, "id": 2, "created_at": "2026-01-02T00:00:00Z",
+                    "body": (
+                        f"{report.scan_comment_marker('scan-failure')}\n"
+                        f"{report.REPORT_START}\n{failure.report}\n{report.REPORT_END}\n\n"
+                        f"<!-- ci-failure-state:{json.dumps(state)} -->"
+                    ),
+                })
+            with self.subTest(invalid=invalid), \
+                 patch.object(report, "gh", return_value=json.dumps([[current]])) as github, \
+                 patch.object(report, "ensure_labels"), \
+                 patch.object(report, "issue_comments", return_value=comments), \
+                 self.assertRaisesRegex(ValueError, "generated failure-report state"):
+                report.publish_issues([failure], repository)
+            self.assertEqual(github.call_count, 1)
 
     def test_same_failure_on_another_run_does_not_comment_but_changed_failure_does(self):
         repository = "owner/repository"

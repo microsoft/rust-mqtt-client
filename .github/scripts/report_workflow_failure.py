@@ -10,7 +10,7 @@ import sys
 
 from issue_reporting import (
     InvalidFailureState, annotate_failure, ensure_labels, failure_state,
-    publish_changed_failure, update_issue_metadata, workflow_authored,
+    latest_failure_state, publish_changed_failure, update_issue_metadata, workflow_authored,
 )
 from report_advisories import gh, issue_comments
 
@@ -97,6 +97,10 @@ def publish(
     if len(opened) > 1:
         raise ValueError("Multiple open tracking issues match the workflow failure")
     issue = opened[0] if opened else max(matches, key=lambda item: item["id"], default=None)
+    comments = []
+    if issue is not None:
+        comments = issue_comments(repository, issue["number"])
+        latest_failure_state(issue, comments, identity)
     ensure_labels(gh, repository, labels)
     details = json.dumps(evidence if report is None else report, sort_keys=True, indent=2)
     if len(details) > 48000:
@@ -121,7 +125,7 @@ def publish(
     if issue["state"] == "closed":
         gh("issue", "reopen", str(issue["number"]), "--repo", repository)
     publish_changed_failure(
-        gh, repository, issue, issue_comments(repository, issue["number"]),
+        gh, repository, issue, comments,
         identity=identity, evidence=evidence, body=body,
     )
     update_issue_metadata(

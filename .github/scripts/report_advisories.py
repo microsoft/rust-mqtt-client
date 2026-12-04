@@ -13,7 +13,7 @@ import sys
 
 from github_api import gh
 from issue_reporting import (
-    annotate_failure, ensure_labels, failure_state, publish_changed_failure, update_issue_metadata,
+    annotate_failure, ensure_labels, latest_failure_state, publish_changed_failure, update_issue_metadata,
     workflow_authored,
 )
 
@@ -618,12 +618,10 @@ def publish_issues(issues, repository):
             print(f"Created {issue.key}: {current['html_url']}")
         else:
             current = matches[0]
-        if issue.key == "scan-failure" and failure_state(
-            current["body"], "dependency-advisory:scan-failure",
-        ) is None:
-            raise ValueError(f"Issue #{current['number']} lacks generated failure-report state")
         number = str(current["number"])
         comments = issue_comments(repository, number)
+        if issue.key == "scan-failure":
+            latest_failure_state(current, comments, "dependency-advisory:scan-failure")
         published = current_scan(current, comments)
         changed = published["body"].strip() != issue.report.strip()
         state = issue.review
