@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -126,3 +127,16 @@ class ExternalLinkEvidenceTests(unittest.TestCase):
                 json.loads((root / "external-link-evidence.json").read_text()),
                 {"evidence_error": "invalid JSON"},
             )
+
+    def test_notifier_retry_reuses_the_producers_failure_evidence(self):
+        workflow = (Path(__file__).parents[1] / "workflows/external-links.yaml").read_text()
+        upload = workflow.split("    - name: Preserve failure evidence\n", 1)[1].split("  notify:", 1)[0]
+        download = workflow.split("    - name: Download failure evidence\n", 1)[1].split(
+            "    - name: Open or update tracking issue\n", 1,
+        )[0]
+        uploaded = re.search(r"(?m)^        name: (.+)$", upload).group(1)
+        downloaded = re.search(r"(?m)^        name: (.+)$", download).group(1)
+        producer_artifacts = {uploaded.replace("${{ github.run_attempt }}", "1"): "URL evidence"}
+        notifier_retry = downloaded.replace("${{ github.run_attempt }}", "2")
+        self.assertIn(notifier_retry, producer_artifacts)
+        self.assertIn("overwrite: true", upload)
