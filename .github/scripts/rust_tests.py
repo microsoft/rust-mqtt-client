@@ -22,28 +22,37 @@ CHANNELS = {
 }
 
 
-def informational(channel):
+def test_suite(channel, deps="latest"):
     if channel not in CHANNELS:
-        raise ValueError(f"Unknown Canary channel: {channel}")
+        raise ValueError(f"Unknown Rust test channel: {channel}")
+    suite = "canary" if channel in {"beta", "nightly"} else "build"
+    if deps not in {"latest", "minimal"} or (suite == "canary" and deps != "latest"):
+        raise ValueError(f"Unsupported {suite} dependency resolution: {deps}")
+    return suite
+
+
+def informational(channel):
+    suite = test_suite(channel)
     dry_run = os.environ.get("DRY_RUN", "false")
     if dry_run not in {"true", "false"}:
         raise ValueError("DRY_RUN must be true or false")
     validation = os.environ.get("GITHUB_EVENT_NAME") == "pull_request" or dry_run == "true"
-    return validation and channel in {"beta", "nightly"}
+    return validation and suite == "canary"
 
 
-def record_snapshot(workspace, directory, channel, rust, outcome, attempt):
+def record_snapshot(workspace, directory, channel, rust, deps, outcome, attempt):
+    suite = test_suite(channel, deps)
     if attempt < 1:
         raise ValueError("The producer attempt must be positive")
     directory.mkdir(parents=True, exist_ok=True)
     compiler_file = directory / "rustc.txt"
     compiler = compiler_file.read_text().strip() if compiler_file.exists() else ""
     lock = workspace / "Cargo.lock"
-    dependencies = {"status": "unavailable"}
+    dependencies = {"status": "unavailable", "resolution": deps}
     if lock.exists():
         contents = lock.read_bytes()
         (directory / "Cargo.lock").write_bytes(contents)
-        dependencies = {"status": "recorded", "lock_sha256": hashlib.sha256(contents).hexdigest()}
+        dependencies.update(status="recorded", lock_sha256=hashlib.sha256(contents).hexdigest())
     snapshot = {
         "channel": channel, "rust": rust, "producer_attempt": attempt,
         "compiler": {"status": "recorded", "verbose": compiler} if compiler else {"status": "unavailable"},
@@ -53,7 +62,8 @@ def record_snapshot(workspace, directory, channel, rust, outcome, attempt):
     (directory / "metadata.json").write_text(json.dumps(snapshot, sort_keys=True, indent=2) + "\n")
     policy = "informational in PR/dry-run validation" if snapshot["test"]["informational"] else "required"
     summary = (
-        f"## Canary: {CHANNELS[channel][0]}\n\nTests: **{outcome}** ({policy}).\n\n"
+        f"## {suite.title()}: {CHANNELS[channel][0]} ({deps} deps)\n\n"
+        f"Tests: **{outcome}** ({policy}).\n\n"
         f"Compiler:\n```text\n{compiler or 'Unavailable; see failed setup steps.'}\n```\n\n"
         f"Dependency lock: `{dependencies.get('lock_sha256', 'unavailable')}`.\n"
     )
@@ -71,11 +81,12 @@ def record_snapshot(workspace, directory, channel, rust, outcome, attempt):
     return snapshot
 
 
-def read_snapshot(repository, run_id, directory, channel, rust, producer):
+def read_snapshot(repository, run_id, directory, channel, rust, deps, producer):
+    suite = test_suite(channel, deps)
     attempt = producer.get("run_attempt")
     if type(attempt) is not int or attempt < 1:
         raise ValueError("Native job metadata does not identify a positive producer attempt")
-    artifact = f"canary-{channel}-{attempt}"
+    artifact = f"{suite}-{channel}-{deps}-{attempt}"
     destination = directory / artifact
     workflow.gh(
         "run", "download", str(run_id), "--repo", repository,
@@ -85,17 +96,19 @@ def read_snapshot(repository, run_id, directory, channel, rust, producer):
     if not isinstance(snapshot, dict) or (
         snapshot.get("channel"), snapshot.get("rust"), snapshot.get("producer_attempt")
     ) != (channel, rust, attempt) or type(snapshot.get("producer_attempt")) is not int:
-        raise ValueError("Canary diagnostics do not match the failed native producer")
+        raise ValueError("Rust test diagnostics do not match the failed native producer")
     for field, value in (("compiler", "verbose"), ("dependencies", "lock_sha256")):
         section = snapshot.get(field)
         if not isinstance(section, dict) or not isinstance(section.get("status"), str) or (
             section["status"] not in {"recorded", "unavailable"}
         ):
-            raise ValueError(f"Invalid Canary {field} evidence")
+            raise ValueError(f"Invalid Rust test {field} evidence")
         if section["status"] == "recorded" and (
             not isinstance(section.get(value), str) or not section[value].strip()
         ):
-            raise ValueError(f"Missing recorded Canary {field} evidence")
+            raise ValueError(f"Missing recorded Rust test {field} evidence")
+    if snapshot["dependencies"].get("resolution") != deps:
+        raise ValueError("Rust test diagnostics do not match the dependency resolution")
     if snapshot["compiler"]["status"] == "recorded":
         if (destination / "rustc.txt").read_text().strip() != snapshot["compiler"]["verbose"]:
             raise ValueError("Recorded compiler evidence does not match rustc.txt")
@@ -107,7 +120,7 @@ def read_snapshot(repository, run_id, directory, channel, rust, producer):
     if not isinstance(test, dict) or not isinstance(test.get("outcome"), str) or test["outcome"] not in {
         "success", "failure", "skipped", "cancelled",
     } or type(test.get("informational")) is not bool:
-        raise ValueError("Invalid Canary test outcome evidence")
+        raise ValueError("Invalid Rust test outcome evidence")
     native_tests = [step for step in producer["steps"] if step["name"] == "Test"]
     if len(native_tests) > 1:
         raise ValueError("Native producer has ambiguous Test steps")
@@ -121,26 +134,31 @@ def read_snapshot(repository, run_id, directory, channel, rust, producer):
     return snapshot
 
 
-def report_failures(repository, run_id, directory, msrv, reporter):
+def report_failures(repository, run_id, directory, msrv, reporter, suite):
+    if suite not in {"build", "canary"}:
+        raise ValueError(f"Unknown Rust test suite: {suite}")
     jobs = workflow.workflow_jobs(repository, run_id)
     failures = workflow.failed_jobs(jobs, reporter)
     producers = {job["name"]: job for job in workflow.scoped_jobs(jobs, reporter)}
-    selectors = {msrv: "msrv", **{channel: channel for channel in ("stable", "beta", "nightly")}}
+    selectors = {msrv: "msrv", "stable": "stable"} if suite == "build" else {
+        "beta": "beta", "nightly": "nightly",
+    }
     incomplete = False
     for failure in failures:
-        match = re.fullmatch(r"Test \(rust ([^)]+)\)", failure["job"])
+        match = re.fullmatch(r"Tests / Test \(rust ([^,]+), (latest|minimal) deps\)", failure["job"])
         if match is None or match[1] not in selectors:
-            raise ValueError(f"Cannot classify the failed Canary arm: {failure['job']}")
-        rust = match[1]
+            raise ValueError(f"Cannot classify the failed {suite.title()} arm: {failure['job']}")
+        rust, deps = match.groups()
         channel = selectors[rust]
+        test_suite(channel, deps)
         label, priority, guidance = CHANNELS[channel]
         try:
             snapshot = read_snapshot(
-                repository, run_id, directory, channel, rust, producers[failure["job"]],
+                repository, run_id, directory, channel, rust, deps, producers[failure["job"]],
             )
             diagnostics_error = None
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"Canary {channel} diagnostics unavailable: {error}", file=sys.stderr)
+            print(f"{suite.title()} {channel} ({deps} deps) diagnostics unavailable: {error}", file=sys.stderr)
             snapshot = {"status": "unavailable", "error": str(error)}
             diagnostics_error = "unavailable"
             incomplete = True
@@ -155,34 +173,42 @@ def report_failures(repository, run_id, directory, msrv, reporter):
             evidence = {"failed_checks": [{**failure, "steps": steps}]}
             if kind == "infrastructure" and diagnostics_error:
                 evidence["diagnostics"] = diagnostics_error
-            labels = ["ci-failure", "workflow:canary", f"priority:{priority}"]
+            labels = ["ci-failure", f"workflow:{suite}", f"priority:{priority}"]
             if kind == "infrastructure":
                 labels.append("infrastructure")
+            arm = f"{channel}:{deps}" if suite == "build" else channel
+            description = f"{label}, {deps} deps" if suite == "build" else label
             workflow.publish(
-                repository, f"workflow:canary:{channel}:{kind}",
-                f"Canary: {label} {kind} failed", labels, "Bug", evidence,
+                repository, f"workflow:{suite}:{arm}:{kind}",
+                f"{suite.title()}: {description} {kind} failed", labels, "Bug", evidence,
                 f"https://github.com/{repository}/actions/runs/{run_id}",
                 report={
                     **evidence, "diagnostics": snapshot,
                     "triage": guidance, "classification": kind,
-                    "dependency_resolution": "Latest compatible dependencies; no committed root lockfile.",
+                    "dependency_resolution": (
+                        "Minimum direct dependencies; transitive dependencies resolve normally."
+                        if deps == "minimal" else
+                        "Latest compatible dependencies; no committed root lockfile."
+                    ),
                 },
             )
     return 1 if incomplete else 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Apply Canary validation and failure-reporting policy.")
+    parser = argparse.ArgumentParser(description="Apply shared Rust test and failure-reporting policy.")
     commands = parser.add_subparsers(dest="command", required=True)
     policy = commands.add_parser("policy")
     policy.add_argument("--channel", choices=CHANNELS, required=True)
     record = commands.add_parser("record")
     record.add_argument("--channel", choices=CHANNELS, required=True)
     record.add_argument("--rust", required=True)
+    record.add_argument("--deps", choices=("latest", "minimal"), required=True)
     record.add_argument("--test-outcome", choices=("success", "failure", "skipped", "cancelled"), required=True)
     record.add_argument("--attempt", type=int, required=True)
     record.add_argument("--directory", type=Path, required=True)
     report = commands.add_parser("report")
+    report.add_argument("--suite", choices=("build", "canary"), required=True)
     report.add_argument("--repository", required=True)
     report.add_argument("--run-id", type=int, required=True)
     report.add_argument("--reporter-job", required=True)
@@ -193,13 +219,15 @@ def main():
             print(f"informational={str(informational(args.channel)).lower()}")
         elif args.command == "record":
             record_snapshot(
-                Path.cwd(), args.directory, args.channel, args.rust, args.test_outcome, args.attempt,
+                Path.cwd(), args.directory, args.channel, args.rust, args.deps, args.test_outcome, args.attempt,
             )
         else:
             msrv = tomllib.loads(Path("Cargo.toml").read_text())["package"]["rust-version"]
-            return report_failures(args.repository, args.run_id, args.directory, msrv, args.reporter_job)
+            return report_failures(
+                args.repository, args.run_id, args.directory, msrv, args.reporter_job, args.suite,
+            )
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"Canary {args.command} failed: {error}", file=sys.stderr)
+        print(f"Rust test {args.command} failed: {error}", file=sys.stderr)
         return 1
     return 0
 

@@ -114,8 +114,9 @@ pass the unused-ignore check described above.
 
 Unhandled findings fail the advisory workflow and open or update tracking issues.
 Scanner failures are reported separately as infrastructure problems.
-[Canary](../.github/workflows/canary.yaml) remains responsible for compiler and
-dependency test failures; External links owns scheduled URL availability. A newly
+[Build](../.github/workflows/build.yaml) owns supported compiler/dependency test
+failures, [Canary](../.github/workflows/canary.yaml) owns prerelease compiler
+compatibility, and External links owns scheduled URL availability. A newly
 published advisory must not obscure those failures or turn unrelated PR checks
 red. Advisory triage is separate from
 tests, not optional remediation for applicable vulnerabilities.

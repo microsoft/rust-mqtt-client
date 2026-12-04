@@ -34,6 +34,10 @@ FAILURE_REPORT_INPUTS = {
 }
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
+    ".github/workflows/build.yaml",
+    ".github/workflows/rust-tests.yaml",
+    ".github/scripts/rust_tests.py",
+    *FAILURE_REPORT_INPUTS,
     ".github/workflows/fuzz.yaml",
     ".gitignore",
     ".gitattributes",
@@ -59,7 +63,8 @@ PR_INPUTS = {
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
     "canary": {
-        ".github/workflows/canary.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
+        ".github/workflows/canary.yaml", ".github/workflows/rust-tests.yaml",
+        ".github/scripts/rust_tests.py", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
     },
     "advisories": {
