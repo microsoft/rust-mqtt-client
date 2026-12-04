@@ -304,4 +304,5 @@ jobs:
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
           --identity workflow:interop --reporter-job "Report Interop failure" \
-          --title "Interop workflow failed"
+          --title "Interop workflow failed" --issue-type Bug \
+          --label ci-failure --label workflow:interop --check-step Test --check-step Coverage

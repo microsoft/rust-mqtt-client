@@ -322,7 +322,19 @@ class ScanFailurePublicationTests(unittest.TestCase):
 
             def github(*arguments, body=None):
                 if arguments[:3] == ("api", "--method", "GET"):
+                    if "repos/owner/repository/labels" in arguments:
+                        return json.dumps([[{"name": name} for name in (
+                            "dependencies", "ci-failure", "workflow:advisories", "infrastructure",
+                        )]])
                     return json.dumps([[current]])
+                if arguments[:3] == ("api", "--method", "PATCH"):
+                    current["type"] = {"name": json.loads(body)["type"]}
+                    return "{}"
+                if arguments[:2] == ("issue", "edit"):
+                    current["labels"] = [{"name": name} for name in (
+                        "dependencies", "ci-failure", "workflow:advisories", "infrastructure",
+                    )]
+                    return ""
                 if arguments[:3] == ("api", "--method", "POST"):
                     posts.append(json.loads(body))
                     return "{}"

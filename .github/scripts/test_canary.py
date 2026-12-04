@@ -160,7 +160,7 @@ class CanaryTests(unittest.TestCase):
                 self.assertEqual(len(reports), 1)
                 self.assertEqual(reports[0].args[1], f"workflow:compatibility:{channel}:checks")
                 self.assertEqual(set(reports[0].args[3]), {
-                    "ci-failure", "workflow:compatibility", f"priority:{priority}",
+                    "ci-failure", "workflow:canary", f"priority:{priority}",
                 })
                 self.assertEqual(reports[0].args[4], "Bug")
                 self.assertNotIn("compiler", reports[0].args[5])

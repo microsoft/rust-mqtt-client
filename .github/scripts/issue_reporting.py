@@ -15,6 +15,46 @@ class InvalidFailureState(ValueError):
         self.identity = identity
 
 
+def ensure_labels(github, repository, labels):
+    if not labels:
+        return
+    pages = json.loads(github(
+        "api", "--method", "GET", "--paginate", "--slurp",
+        f"repos/{repository}/labels", "-f", "per_page=100",
+    ))
+    existing = {label["name"].casefold() for page in pages for label in page}
+    for label in labels:
+        if label.casefold() not in existing:
+            github(
+                "label", "create", label, "--repo", repository,
+                "--color", "b60205" if label == "ci-failure" else "1d76db",
+                "--description", (
+                    "A CI check failed and needs investigation" if label == "ci-failure"
+                    else f"Failure reported by {label}"
+                ),
+            )
+            existing.add(label.casefold())
+
+
+def update_issue_metadata(github, repository, issue, labels, issue_type=None, remove_labels=()):
+    existing = {label["name"].casefold() for label in issue.get("labels", [])}
+    has_priority = any(label.startswith("priority:") for label in existing)
+    updates = []
+    for label in labels:
+        if label.casefold() not in existing and not (has_priority and label.startswith("priority:")):
+            updates.extend(["--add-label", label])
+    for label in remove_labels:
+        if label.casefold() in existing:
+            updates.extend(["--remove-label", label])
+    if updates:
+        github("issue", "edit", str(issue["number"]), "--repo", repository, *updates)
+    if issue_type and issue.get("type") is None:
+        github(
+            "api", "--method", "PATCH", f"repos/{repository}/issues/{issue['number']}",
+            "--input", "-", body=json.dumps({"type": issue_type}),
+        )
+
+
 def workflow_authored(item):
     return (item.get("user") or {}).get("login") == "github-actions[bot]"
 

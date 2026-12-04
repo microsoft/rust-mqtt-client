@@ -12,7 +12,9 @@ import subprocess
 import sys
 
 from github_api import gh
-from issue_reporting import annotate_failure, publish_changed_failure, workflow_authored
+from issue_reporting import (
+    annotate_failure, ensure_labels, publish_changed_failure, update_issue_metadata, workflow_authored,
+)
 
 
 ADVISORY_CODES = {"vulnerability", "unsound", "unmaintained", "notice"}
@@ -601,19 +603,18 @@ def publish_issues(issues, repository):
         if "pull_request" not in item and workflow_authored(item)
     }.values()
     for issue in issues:
+        labels = ["dependencies", "ci-failure", "workflow:advisories"]
+        labels.extend([ADVISORY_LABEL] if issue.review else ["infrastructure"])
+        ensure_labels(gh, repository, labels)
+        issue_type = ADVISORY_ISSUE_TYPE if issue.review else "Bug"
         matches = [item for item in existing if tracking_key(item["body"] or "") == issue.key]
         if len(matches) > 1:
             raise ValueError(f"Multiple tracking issues match {issue.key}")
         if not matches:
-            labels = ["dependencies"]
-            labels.extend(
-                [ADVISORY_LABEL, REVIEW_LABEL] if issue.review else ["infrastructure"]
-            )
             payload = {
-                "title": issue.title, "body": issue_body(issue, repository), "labels": labels,
+                "title": issue.title, "body": issue_body(issue, repository),
+                "labels": [*labels, *([REVIEW_LABEL] if issue.review else [])], "type": issue_type,
             }
-            if issue.review:
-                payload["type"] = ADVISORY_ISSUE_TYPE
             current = json.loads(gh(
                 "api", "--method", "POST", f"repos/{repository}/issues",
                 "--input", "-", body=json.dumps(payload),
@@ -621,6 +622,7 @@ def publish_issues(issues, repository):
             print(f"Created {issue.key}: {current['html_url']}")
         else:
             current = matches[0]
+            update_issue_metadata(gh, repository, current, labels, issue_type)
         number = str(current["number"])
         comments = issue_comments(repository, number)
         published = current_scan(current, comments)

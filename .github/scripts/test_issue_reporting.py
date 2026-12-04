@@ -10,7 +10,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from issue_reporting import annotate_failure, publish_changed_failure
+from issue_reporting import annotate_failure, publish_changed_failure, update_issue_metadata
 import report_workflow_failure as workflow
 
 
@@ -257,6 +257,24 @@ class WorkflowFailureTests(unittest.TestCase):
                 workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
         github.assert_not_called()
 
+    def test_infrastructure_label_requires_a_failed_step_outside_the_check(self):
+        for step, infrastructure in (("Test", False), ("Install tools", True)):
+            jobs = [
+                {"id": 1, "name": "Test job", "status": "completed", "conclusion": "failure",
+                 "steps": [{"name": step, "conclusion": "failure"}]},
+                {"id": 2, "name": "Report failure", "status": "in_progress", "conclusion": None, "steps": []},
+            ]
+            arguments = [
+                "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
+                "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Failure",
+                "--check-step", "Test", "--label", "ci-failure",
+            ]
+            with self.subTest(step=step), patch.object(sys, "argv", arguments), \
+                 patch.object(workflow, "workflow_jobs", return_value=jobs), \
+                 patch.object(workflow, "publish") as publisher:
+                self.assertEqual(workflow.main(), 0)
+                self.assertEqual("infrastructure" in publisher.call_args.args[3], infrastructure)
+
     def test_failed_reopen_does_not_post_a_duplicate_before_retrying(self):
         current = issue(annotate_failure("Previous", IDENTITY, ["same"]), state="closed")
         comments = []
@@ -323,6 +341,35 @@ class WorkflowFailureTests(unittest.TestCase):
             workflow.publish(*arguments)
         self.assertEqual(len(comments), 1)
         self.assertEqual(post_attempts, 2)
+
+
+class IssueMetadataTests(unittest.TestCase):
+    def test_existing_triage_is_preserved_when_origin_labels_are_aligned(self):
+        current = {
+            **issue("Owned report"), "type": {"name": "Task"},
+            "labels": [{"name": name} for name in (
+                "priority:low", "maintainer-triaged", "workflow:compatibility",
+            )],
+        }
+        github = Mock()
+        update_issue_metadata(
+            github, "owner/repository", current,
+            ["ci-failure", "workflow:canary", "priority:high"], "Bug",
+            remove_labels=("workflow:compatibility",),
+        )
+        self.assertEqual(github.call_count, 1)
+        arguments = github.call_args.args
+        self.assertIn("workflow:canary", arguments)
+        self.assertIn("--remove-label", arguments)
+        self.assertNotIn("priority:high", arguments)
+        self.assertNotIn("priority:low", arguments)
+        self.assertNotIn("maintainer-triaged", arguments)
+
+    def test_untyped_legacy_issue_gets_the_default_type_without_rewriting_its_body(self):
+        github = Mock()
+        update_issue_metadata(github, "owner/repository", issue("Maintainer notes"), [], "Bug")
+        self.assertEqual(github.call_args.args[:3], ("api", "--method", "PATCH"))
+        self.assertEqual(json.loads(github.call_args.kwargs["body"]), {"type": "Bug"})
 
 
 if __name__ == "__main__":

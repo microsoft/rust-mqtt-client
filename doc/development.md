@@ -184,7 +184,7 @@ Any operational arm failure makes Canary red. MSRV/stable require immediate
 triage (`priority:high`), beta investigation before promotion (`priority:medium`),
 and nightly lower-priority investigation (`priority:low`). Red means unhealthy,
 not equally urgent. Tracking issues have native Bug type, `ci-failure`, and
-`workflow:compatibility`, with stable identities per arm and check/infrastructure
+`workflow:canary`, with stable identities per arm and check/infrastructure
 category. Only setup, runner, or evidence/reporting failures receive
 `infrastructure`; a test/build failure alone does not establish its cause.
 No compiler-version/channel or upstream-blame labels are applied.
