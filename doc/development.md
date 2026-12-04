@@ -40,11 +40,11 @@ the global `python3` symlink.
 provisioning a live broker. Fixture regressions require Linux and are explicitly
 skipped on other hosts; the portable automation tests still run.
 
-Automation linting uses actionlint 1.7.12, ShellCheck 0.12.0, and the pinned
+Infrastructure checks use actionlint 1.7.12, ShellCheck 0.12.0, and the pinned
 Azure YAML validator. With the first two tools on `PATH`, run:
 
 ```bash
-uv run --no-project --with-requirements .github/requirements-lint.txt make lint-infra
+uv run --no-project --with-requirements .github/requirements-lint.txt make check-infra
 ```
 
 When changing the Python baseline, update the version file and validate both
@@ -149,7 +149,7 @@ The inventory comes from Git, including for forks, without executing proposed co
 | --- | --- |
 | Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source or Fuzz workflow |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
-| Infrastructure | Automation scripts, Interop fixtures and workflow, Internal/External links workflow configuration, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
+| Infrastructure | Workflow YAML, automation Python/Bash, Interop fixtures, Azure pipeline YAML, Python/linter pins, Makefile, agentic sources/locks and action-pin cache |
 | Internal links | Every PR, regardless of changed paths |
 | Canary self-validation | Its workflow/policy reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
@@ -340,7 +340,8 @@ push and schedule events. Both agentic validators isolate dry-run concurrency
 from production, including calls from those events. Deterministic advisory scans
 also isolate dry runs on the default branch. Each agentic call must
 pass a distinct `artifact_namespace`: pinned gh-aw hashes only invocation inputs
-and run attempt, not workflow identity, when choosing that prefix. Infrastructure tests
-also regenerate both workflows with pinned gh-aw v1.2.2 and reject stale locks.
+and run attempt, not workflow identity, when choosing that prefix.
+Infrastructure validation also regenerates both workflows with pinned gh-aw v1.2.2
+and rejects stale locks.
 Both lock workflows and the action-pin cache must exist in the committed tree;
 recreating a deleted artifact as an untracked compiler output does not pass.

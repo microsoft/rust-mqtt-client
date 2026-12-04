@@ -1,4 +1,4 @@
-name: 'Infrastructure tests'
+name: 'Infrastructure validation'
 
 on:
   workflow_call:
@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   test:
-    name: Infrastructure tests
+    name: Infrastructure checks and tests
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
 
@@ -81,15 +81,10 @@ jobs:
         echo "$tools/shellcheck-v0.12.0" >> "$GITHUB_PATH"
     - name: Install the Azure YAML validator
       run: python3 -m pip install --disable-pip-version-check -r .github/requirements-lint.txt
-    - name: Validate routed automation files
+    - name: Check infrastructure
       env:
         LINT_PATHS: ${{ inputs.lint_paths }}
-      run: |
-        if [ -n "$LINT_PATHS" ]; then
-          python3 -B .github/scripts/lint_infra.py --paths-json "$LINT_PATHS"
-        else
-          python3 -B .github/scripts/lint_infra.py --all
-        fi
+      run: make check-infra
 
     - name: Verify generated agentic workflows
       env:
