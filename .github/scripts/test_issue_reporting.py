@@ -1,0 +1,246 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+import os
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+from issue_reporting import annotate_failure, publish_changed_failure
+import report_workflow_failure as workflow
+
+
+IDENTITY = "workflow:test"
+
+
+def issue(body, state="open"):
+    return {
+        "id": 1, "number": 1, "created_at": "2026-01-01T00:00:00Z",
+        "user": {"login": "github-actions[bot]"}, "state": state,
+        "title": "Workflow failed", "body": body,
+    }
+
+
+class FailureCommentTests(unittest.TestCase):
+    def publish(self, current, comments, evidence, github, **options):
+        with redirect_stdout(io.StringIO()):
+            return publish_changed_failure(
+                github, "owner/repository", current, comments,
+                identity=IDENTITY, evidence=evidence, body="Changed report", **options,
+            )
+
+    def test_unchanged_evidence_does_not_post_for_another_run(self):
+        current = issue(annotate_failure("Run: first", IDENTITY, {"test": "failed"}))
+        github = Mock(return_value="[[]]")
+        self.assertFalse(self.publish(current, [], {"test": "failed"}, github))
+        self.assertFalse(any(
+            call.args[:3] == ("api", "--method", "POST") for call in github.call_args_list
+        ))
+
+    def test_latest_state_not_any_historical_match_controls_reporting(self):
+        current = issue(annotate_failure("Initial", IDENTITY, ["first"]))
+        comments = [
+            {**current, "id": 3, "created_at": "2026-01-03T00:00:00Z",
+             "body": annotate_failure("Latest", IDENTITY, ["first"])},
+            {**current, "id": 2, "created_at": "2026-01-02T00:00:00Z",
+             "body": annotate_failure("Older", IDENTITY, ["second"])},
+        ]
+        github = Mock(return_value="[[]]")
+        self.assertTrue(self.publish(current, comments, ["second"], github))
+        self.assertEqual(sum(
+            call.args[:3] == ("api", "--method", "POST") for call in github.call_args_list
+        ), 1)
+
+    def test_human_metadata_cannot_suppress_a_bot_report(self):
+        current = issue("Legacy issue")
+        forged = {
+            **current, "id": 2, "user": {"login": "human"},
+            "body": annotate_failure("Copied marker", IDENTITY, ["new"]),
+        }
+        github = Mock(return_value="[[]]")
+        self.assertTrue(self.publish(current, [forged], ["new"], github))
+        self.assertEqual(sum(
+            call.args[:3] == ("api", "--method", "POST") for call in github.call_args_list
+        ), 1)
+
+    def test_recurrence_after_closure_is_reported_again(self):
+        current = issue(annotate_failure("Old failure", IDENTITY, ["same"]), state="closed")
+        github = Mock(return_value="[[]]")
+        self.assertTrue(self.publish(current, [], ["same"], github))
+        self.assertEqual(sum(
+            call.args[:3] == ("api", "--method", "POST") for call in github.call_args_list
+        ), 1)
+
+    def test_invalid_generated_state_is_not_treated_as_unchanged(self):
+        current = issue('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":"bad"} -->')
+        github = Mock()
+        with self.assertRaisesRegex(ValueError, "Invalid generated"):
+            self.publish(current, [], ["same"], github)
+        github.assert_not_called()
+
+
+class WorkflowFailureTests(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule", "DRY_RUN": "false"})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_job_evidence_is_scoped_to_its_reusable_invocation(self):
+        jobs = [
+            {"id": 1, "name": "Source / Test", "status": "completed", "conclusion": "failure",
+             "steps": [{"name": "Unrelated failure", "conclusion": "failure"}]},
+            {"id": 2, "name": "Interop / Test (broker)", "status": "completed",
+             "conclusion": "failure", "steps": [{"name": "Test", "conclusion": "failure"}]},
+            {"id": 3, "name": "Interop / Report Interop failure", "status": "in_progress",
+             "conclusion": None, "steps": []},
+        ]
+        expected = [{
+            "job": "Test (broker)", "conclusion": "failure",
+            "steps": [{"name": "Test", "conclusion": "failure"}],
+        }]
+        self.assertEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+        changed_metadata = deepcopy(jobs)
+        for job in changed_metadata:
+            job["id"] += 100
+            job["started_at"] = "2026-01-02T00:00:00Z"
+            job["run_attempt"] = 2
+        self.assertEqual(workflow.failed_jobs(changed_metadata, "Report Interop failure"), expected)
+        jobs[1]["steps"][0]["name"] = "Start fixtures"
+        self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+
+    def test_new_existing_changed_and_reopened_issue_lifecycle(self):
+        issues, comments, posts = [], [], []
+
+        def github(*arguments, body=None):
+            if arguments[:3] == ("api", "--method", "GET"):
+                return json.dumps([issues])
+            if arguments[:3] == ("api", "--method", "POST"):
+                payload = json.loads(body)
+                if f"repos/owner/repository/issues" in arguments:
+                    created = issue(payload["body"])
+                    issues.append(created)
+                    return json.dumps(created)
+                comment = {
+                    **issues[0], "id": len(comments) + 2,
+                    "created_at": f"2026-01-0{len(comments) + 2}T00:00:00Z",
+                    "body": payload["body"],
+                }
+                comments.append(comment)
+                posts.append(comment)
+                return "{}"
+            if arguments[:2] == ("issue", "reopen"):
+                issues[0]["state"] = "open"
+                return ""
+            raise AssertionError(arguments)
+
+        def publish(evidence, run):
+            with redirect_stdout(io.StringIO()):
+                workflow.publish(
+                    "owner/repository", IDENTITY, "Workflow failed", [], None, evidence,
+                    f"https://example.test/runs/{run}",
+                    report={"failed_checks": evidence, "compiler": f"compiler-{run}"},
+                )
+
+        with patch.object(workflow, "gh", side_effect=github), \
+             patch.object(workflow, "issue_comments", side_effect=lambda *args: list(comments)):
+            publish(["first"], 1)
+            publish(["first"], 2)
+            self.assertEqual(len(issues), 1)
+            self.assertEqual(len(posts), 0)
+            self.assertIn("compiler-1", issues[0]["body"])
+            publish(["changed"], 3)
+            publish(["changed"], 4)
+            self.assertEqual(len(posts), 1)
+            issues[0]["state"] = "closed"
+            publish(["changed"], 5)
+            self.assertEqual(len(issues), 1)
+            self.assertEqual(issues[0]["state"], "open")
+            self.assertEqual(len(posts), 2)
+
+    def test_pr_execution_rejects_publication_before_any_github_call(self):
+        arguments = [
+            "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
+            "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Failure",
+        ]
+        with patch.object(sys, "argv", arguments), \
+             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), \
+             patch.object(workflow, "gh") as github:
+            self.assertEqual(workflow.main(), 1)
+            with self.assertRaisesRegex(ValueError, "cannot publish"):
+                workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
+        github.assert_not_called()
+
+    def test_failed_reopen_does_not_post_a_duplicate_before_retrying(self):
+        current = issue(annotate_failure("Previous", IDENTITY, ["same"]), state="closed")
+        comments = []
+        reopen_attempts = 0
+
+        def github(*arguments, body=None):
+            nonlocal reopen_attempts
+            if arguments[:3] == ("api", "--method", "GET"):
+                return json.dumps([[current]])
+            if arguments[:2] == ("issue", "reopen"):
+                reopen_attempts += 1
+                if reopen_attempts == 1:
+                    raise RuntimeError("Temporary reopen failure")
+                current["state"] = "open"
+                return ""
+            if arguments[:3] == ("api", "--method", "POST"):
+                comments.append(json.loads(body))
+                return "{}"
+            raise AssertionError(arguments)
+
+        with patch.object(workflow, "gh", side_effect=github), \
+             patch.object(workflow, "issue_comments", return_value=[]), \
+             redirect_stdout(io.StringIO()):
+            arguments = ("owner/repository", IDENTITY, "Workflow failed", [], None, ["same"], "run")
+            with self.assertRaises(RuntimeError):
+                workflow.publish(*arguments)
+            self.assertEqual(comments, [])
+            workflow.publish(*arguments)
+            self.assertEqual(len(comments), 1)
+
+    def test_successful_reopen_failed_comment_retries_without_losing_recurrence(self):
+        current = issue(annotate_failure("Previous", IDENTITY, ["same"]), state="closed")
+        comments, events = [], []
+        post_attempts = 0
+
+        def github(*arguments, body=None):
+            nonlocal post_attempts
+            if arguments[:3] == ("api", "--method", "GET"):
+                data = [events] if f"repos/owner/repository/issues/1/events" in arguments else [[current]]
+                return json.dumps(data)
+            if arguments[:2] == ("issue", "reopen"):
+                current["state"] = "open"
+                events.append({"id": 100, "event": "reopened", "created_at": "2026-01-02T00:00:00Z"})
+                return ""
+            if arguments[:3] == ("api", "--method", "POST"):
+                post_attempts += 1
+                if post_attempts == 1:
+                    raise RuntimeError("Temporary comment failure")
+                comments.append({
+                    **current, "id": 2, "created_at": "2026-01-02T00:00:00Z",
+                    "body": json.loads(body)["body"],
+                })
+                return "{}"
+            raise AssertionError(arguments)
+
+        with patch.object(workflow, "gh", side_effect=github), \
+             patch.object(workflow, "issue_comments", side_effect=lambda *args: list(comments)), \
+             redirect_stdout(io.StringIO()):
+            arguments = ("owner/repository", IDENTITY, "Workflow failed", [], None, ["same"], "run")
+            with self.assertRaises(RuntimeError):
+                workflow.publish(*arguments)
+            self.assertEqual(current["state"], "open")
+            workflow.publish(*arguments)
+            workflow.publish(*arguments)
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(post_attempts, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

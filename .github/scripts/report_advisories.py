@@ -11,6 +11,8 @@ import re
 import subprocess
 import sys
 
+from issue_reporting import annotate_failure, publish_changed_failure, workflow_authored
+
 
 ADVISORY_CODES = {"vulnerability", "unsound", "unmaintained", "notice"}
 ADVISORY_CHECK_CODES = ADVISORY_CODES | {
@@ -49,10 +51,6 @@ class Issue:
 class Scan:
     findings: list[dict]
     unused_ignores: set[str]
-
-
-def workflow_authored(item):
-    return (item.get("user") or {}).get("login") == "github-actions[bot]"
 
 
 def from_review_workflow(body):
@@ -473,7 +471,7 @@ def render_issues(findings, failures, run_url):
             "Dependency advisory scan failed",
             "## Dependency advisory infrastructure failure\n\n"
             "One or more scans did not complete successfully. This is **not a clean "
-            "security scan** and is separate from Nightly test failures.\n\n"
+            "security scan** and is separate from Canary test failures.\n\n"
             f"[Workflow logs and available artifacts]({run_url})\n\n"
             "```text\n" + bounded("\n".join(failures)) + "\n```",
         ))
@@ -490,6 +488,15 @@ def render_issues(findings, failures, run_url):
     return issues
 
 
+def scan_failure_evidence(report):
+    header, fence, details = re.sub(
+        r"(?m)^\[Workflow logs and available artifacts\]\([^\r\n]*\)\n", "", report,
+    ).partition("```text\n")
+    # Preserve the v1 canonical banner when the displayed workflow is renamed.
+    header = header.replace("separate from Canary test failures.", "separate from Nightly test failures.", 1)
+    return (header + fence + details).strip()
+
+
 def issue_body(issue, repository):
     marker = f"<!-- dependency-advisory:{issue.key} -->"
     body = (
@@ -499,10 +506,13 @@ def issue_body(issue, repository):
         f"{REPORT_START}\n{issue.report}\n{REPORT_END}\n\n"
     )
     if issue.key == "scan-failure":
-        return body + (
+        body += (
             "## Maintainer follow-up\n\n"
             "- [ ] Inspect the failed scan/setup/reporting steps.\n"
             "- [ ] Restore scanning and confirm a complete subsequent run.\n"
+        )
+        return annotate_failure(
+            body, "dependency-advisory:scan-failure", scan_failure_evidence(issue.report),
         )
     return body + (
         "## Maintainer assessment\n\n"
@@ -635,20 +645,27 @@ def publish_issues(issues, repository):
             if changed or not completed_review(comments, state):
                 updates.extend(["--add-label", REVIEW_LABEL])
             gh("issue", "edit", number, "--repo", repository, *updates)
-        if changed:
-            comment_body = (
-                f"{scan_comment_marker(issue.key)}\n"
-                "## Updated dependency finding\n\n"
-                "This report supersedes the earlier scan details. Keep maintainer "
-                "notes in the issue description.\n\n"
-                f"{REPORT_START}\n{issue.report}\n{REPORT_END}"
+        if current["state"] == "closed":
+            gh("issue", "reopen", number, "--repo", repository)
+        comment_body = (
+            f"{scan_comment_marker(issue.key)}\n"
+            "## Updated dependency finding\n\n"
+            "This report supersedes the earlier scan details. Keep maintainer "
+            "notes in the issue description.\n\n"
+            f"{REPORT_START}\n{issue.report}\n{REPORT_END}"
+        )
+        if issue.key == "scan-failure":
+            publish_changed_failure(
+                gh, repository, current, comments,
+                identity="dependency-advisory:scan-failure",
+                evidence=scan_failure_evidence(issue.report), body=comment_body,
+                previous_evidence=scan_failure_evidence(published["body"]) if published else None,
             )
+        elif changed:
             gh(
                 "api", "--method", "POST", f"repos/{repository}/issues/{number}/comments",
                 "--input", "-", body=json.dumps({"body": comment_body}),
             )
-        if current["state"] == "closed":
-            gh("issue", "reopen", number, "--repo", repository)
         print(f"Updated {issue.key}: {current['html_url']}")
 
 

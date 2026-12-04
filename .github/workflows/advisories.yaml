@@ -1,4 +1,4 @@
-# Dependency findings need applicability triage, independently of Nightly test failures.
+# Dependency findings need applicability triage, independently of Canary test failures.
 # Keep both resolutions: a clean latest graph says nothing about older supported versions.
 name: 'Dependency advisories'
 
@@ -10,7 +10,7 @@ on:
         required: true
         type: boolean
   schedule:
-    - cron: '30 11 * * *'   # Daily, staggered after Nightly and before Fuzz.
+    - cron: '30 11 * * *'   # Daily, staggered after Canary and before Fuzz.
   workflow_dispatch:
     inputs:
       dry_run:

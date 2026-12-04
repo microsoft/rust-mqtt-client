@@ -139,6 +139,7 @@ jobs:
     if: needs.changes.outputs.interop == 'true'
     # The callee's scheduled/manual notifier needs this allowance; its test jobs remain read-only.
     permissions:
+      actions: read
       contents: read
       issues: write
     uses: ./.github/workflows/interop.yaml
@@ -152,19 +153,20 @@ jobs:
     uses: ./.github/workflows/advisory-tests.yaml
 
   links:
-    name: Documentation links
+    name: Internal links
     needs: changes
     if: needs.changes.outputs.links == 'true'
-    uses: ./.github/workflows/links.yaml
+    uses: ./.github/workflows/internal-links.yaml
 
   nightly:
-    name: Nightly self-validation
+    name: Canary self-validation
     needs: changes
     if: needs.changes.outputs.nightly == 'true'
     permissions:
+      actions: read
       contents: read
       issues: write
-    uses: ./.github/workflows/nightly.yaml
+    uses: ./.github/workflows/canary.yaml
     with:
       dry_run: true
 

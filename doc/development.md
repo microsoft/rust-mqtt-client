@@ -116,6 +116,13 @@ artifacts are still produced. PR validation must enforce this mode rather than
 allow a caller to enable mutations. Workflows without state-changing actions do
 not need a dry-run option.
 
+Failure reporters share [comment suppression](../.github/scripts/issue_reporting.py).
+They compare stable evidence, not run URLs or timestamps: failed jobs/steps for CI,
+URL/status pairs for external links, and scan errors for advisory infrastructure.
+Unchanged reports post no comment; changed reports and recurrences after closure
+remain visible. Native reopening events preserve recurrence identity across
+publication retries. Workflow reporting is disabled during PR and dry-run validation.
+
 Release-preparation dry runs retain the full native push range, including every
 version bump in a multi-commit push. Other validation events use the tested
 revision's first parent rather than the reported PR target tip.
@@ -135,19 +142,62 @@ The inventory comes from Git, including for forks, without executing proposed co
 | --- | --- |
 | Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source or Fuzz workflow |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
-| Infrastructure | Automation scripts, Interop fixtures and workflow, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
-| Local documentation links | Every PR, regardless of changed paths |
-| Nightly self-validation | Its workflow, root Cargo files, Cargo configuration, Rust pin, Makefile |
+| Infrastructure | Automation scripts, Interop fixtures and workflow, Internal/External links workflow configuration, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
+| Internal links | Every PR, regardless of changed paths |
+| Canary self-validation | Its workflow/policy reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
 | Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector, shared reporter, Python pin |
 
-Local Markdown links and heading anchors are checked on every PR because any
-renamed or deleted file can be a documentation link target, even when no
+[Internal links](../.github/workflows/internal-links.yaml) checks repository
+files and Markdown heading anchors offline on every PR, including forks, because
+any renamed or deleted file can be a documentation link target, even when no
 Markdown changes. This does not scan URLs inside arbitrary source files or
-check external URL availability. Main-push link checks retain their separate
-path-filtered trigger.
+check external URL availability. Main-push internal-link checks retain their
+separate path-filtered trigger, and manual checks remain offline too.
+
+[External links](../.github/workflows/external-links.yaml) checks HTTP(S) URL
+availability only on its daily 11:00 UTC schedule. It has no PR, push, reusable,
+or manual entrypoint and never joins the required PR gate, even when routing
+changes select every validator. Its configuration changes instead select
+Infrastructure syntax/action validation and workflow-boundary regressions,
+alongside the ordinary offline Internal links check. Scheduled failures open
+or update their own `workflow:external-links` tracking issue, independently of
+Canary's test failures.
+
+[Canary](../.github/workflows/canary.yaml) runs the full library test workload
+daily on MSRV, stable, beta, and nightly Rust, each resolving the latest allowed
+dependencies without a committed root lockfile. Unlike Source PR validation,
+it has no minimum-direct dependency axis, packaging/static checks, fuzz guard,
+or broker tests. Repetition on supported Rust detects dependency drift even
+when no source PR is opened; prerelease Rust also detects future compiler drift.
+
+Any operational arm failure makes Canary red. MSRV/stable require immediate
+triage (`priority:high`), beta investigation before promotion (`priority:medium`),
+and nightly lower-priority investigation (`priority:low`). Red means unhealthy,
+not equally urgent. Tracking issues have native Bug type, `ci-failure`, and
+`workflow:compatibility`, with stable identities per arm and check/infrastructure
+category. Only setup, runner, or evidence/reporting failures receive
+`infrastructure`; a test/build failure alone does not establish its cause.
+No compiler-version/channel or upstream-blame labels are applied.
+
+Compiler `rustc -Vv`, the exact resolved `Cargo.lock`, test output, and a result
+snapshot are retained as diagnostics. Issue reports include compiler and lock
+evidence but compare native failed jobs/steps, not changing compiler versions,
+lock hashes, run URLs, or artifact identifiers. Notifier retries retrieve the
+failed producer's native attempt, not the notifier's new attempt. Missing or
+malformed diagnostic artifacts are reported as infrastructure failures and keep
+the reporting job red.
+
+PR/dry-run self-validation still executes every arm. Only beta/nightly's Test
+step is informational there, with its real outcome preserved in warnings,
+summaries, and artifacts. Supported tests and all setup/evidence steps remain
+required; the generic required-check aggregator is unchanged.
+After deployment to the default branch, migrate or triage any open
+`workflow:nightly` issues before deleting that obsolete label. The new workflow
+does not recreate it or silently reuse an unscoped legacy issue for an urgent
+supported-version failure.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
@@ -261,16 +311,18 @@ before this workflow can be required in a merge queue.
 planned for replacement by OneFuzz. PRs retain the existing Source compile
 guard only; no fuzz smoke run or required fuzz execution is introduced.
 
-Scheduled and manual operational triggers remain on their owning workflows.
-Interop and Nightly also accept `dry_run` to suppress failure-issue creation
-without shortening their Rust test workloads. Nightly dry runs, including
-manual invocations, exercise the link-checking action offline and do not check
-external URLs; normal scheduled/manual runs retain online link checks.
+Scheduled and applicable manual operational triggers remain on their owning
+workflows.
+Interop and Canary also accept `dry_run` to suppress failure-issue creation
+without shortening their Rust test workloads. Canary's prerelease test outcomes
+are informational in that validation mode, as described above. Canary does not check links;
+External links has only a scheduled trigger, while Internal links always runs
+offline.
 PR events suppress writes even if a caller passes `false`.
 Dry-run and operational runs have separate concurrency groups so validation
 cannot cancel a live check.
 Main pushes retain coordinated Source/Interop checks and the independent
-Infrastructure/Links push checks. Azure Pipelines crate publication is separate;
+Infrastructure/Internal links push checks. Azure Pipelines crate publication is separate;
 its configured YAML path is unchanged.
 
 Reusable workflows use distinct concurrency groups. Agentic artifact downloads

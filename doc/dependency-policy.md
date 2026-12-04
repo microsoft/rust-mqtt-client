@@ -114,9 +114,10 @@ pass the unused-ignore check described above.
 
 Unhandled findings fail the advisory workflow and open or update tracking issues.
 Scanner failures are reported separately as infrastructure problems.
-[Nightly](../.github/workflows/nightly.yaml) remains responsible for its actual
-test and documentation-link failures; a newly published advisory must not obscure
-those failures or turn unrelated PR checks red. Advisory triage is separate from
+[Canary](../.github/workflows/canary.yaml) remains responsible for compiler and
+dependency test failures; External links owns scheduled URL availability. A newly
+published advisory must not obscure those failures or turn unrelated PR checks
+red. Advisory triage is separate from
 tests, not optional remediation for applicable vulnerabilities.
 
 ## Automated assessments
