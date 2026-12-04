@@ -158,9 +158,8 @@ def report_failures(repository, run_id, directory, msrv, reporter):
             labels = ["ci-failure", "workflow:canary", f"priority:{priority}"]
             if kind == "infrastructure":
                 labels.append("infrastructure")
-            # Preserve the hidden tracker identity while renaming its visible workflow label.
             workflow.publish(
-                repository, f"workflow:compatibility:{channel}:{kind}",
+                repository, f"workflow:canary:{channel}:{kind}",
                 f"Canary: {label} {kind} failed", labels, "Bug", evidence,
                 f"https://github.com/{repository}/actions/runs/{run_id}",
                 report={
@@ -168,7 +167,6 @@ def report_failures(repository, run_id, directory, msrv, reporter):
                     "triage": guidance, "classification": kind,
                     "dependency_resolution": "Latest compatible dependencies; no committed root lockfile.",
                 },
-                remove_labels=("workflow:compatibility",),
             )
     return 1 if incomplete else 0
 

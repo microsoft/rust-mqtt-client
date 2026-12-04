@@ -383,24 +383,23 @@ class IssueMetadataTests(unittest.TestCase):
         current = {
             **issue("Owned report"), "type": {"name": "Task"},
             "labels": [{"name": name} for name in (
-                "priority:low", "maintainer-triaged", "workflow:compatibility",
+                "priority:low", "maintainer-triaged",
             )],
         }
         github = Mock()
         update_issue_metadata(
             github, "owner/repository", current,
             ["ci-failure", "workflow:canary", "priority:high"], "Bug",
-            remove_labels=("workflow:compatibility",),
         )
         self.assertEqual(github.call_count, 1)
         arguments = github.call_args.args
         self.assertIn("workflow:canary", arguments)
-        self.assertIn("--remove-label", arguments)
+        self.assertNotIn("--remove-label", arguments)
         self.assertNotIn("priority:high", arguments)
         self.assertNotIn("priority:low", arguments)
         self.assertNotIn("maintainer-triaged", arguments)
 
-    def test_untyped_legacy_issue_gets_the_default_type_without_rewriting_its_body(self):
+    def test_untyped_issue_gets_the_default_type_without_rewriting_its_body(self):
         github = Mock()
         update_issue_metadata(github, "owner/repository", issue("Maintainer notes"), [], "Bug")
         self.assertEqual(github.call_args.args[:3], ("api", "--method", "PATCH"))

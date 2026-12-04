@@ -158,7 +158,7 @@ class CanaryTests(unittest.TestCase):
                 result, reports, _ = self.run_report(self.native_job(rust, ["Test"]))
                 self.assertEqual(result, 0)
                 self.assertEqual(len(reports), 1)
-                self.assertEqual(reports[0].args[1], f"workflow:compatibility:{channel}:checks")
+                self.assertEqual(reports[0].args[1], f"workflow:canary:{channel}:checks")
                 self.assertEqual(set(reports[0].args[3]), {
                     "ci-failure", "workflow:canary", f"priority:{priority}",
                 })
@@ -230,9 +230,9 @@ class CanaryTests(unittest.TestCase):
         )
         self.assertEqual(result, 1)
         self.assertEqual([report.args[1] for report in reports], [
-            "workflow:compatibility:msrv:checks",
-            "workflow:compatibility:msrv:infrastructure",
-            "workflow:compatibility:beta:checks",
+            "workflow:canary:msrv:checks",
+            "workflow:canary:msrv:infrastructure",
+            "workflow:canary:beta:checks",
         ])
         self.assertIn("canary-beta-1", downloads[1])
 

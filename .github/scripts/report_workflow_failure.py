@@ -68,7 +68,7 @@ def workflow_jobs(repository, run_id):
 
 def publish(
     repository, identity, title, labels, issue_type, evidence, run_url, *,
-    report=None, remove_labels=(), infrastructure=None,
+    report=None, infrastructure=None,
 ):
     ensure_reporting_allowed()
     pages = json.loads(gh(
@@ -127,7 +127,7 @@ def publish(
         identity=identity, evidence=evidence, body=body,
     )
     update_issue_metadata(
-        gh, repository, issue, labels, issue_type, remove_labels, infrastructure,
+        gh, repository, issue, labels, issue_type, infrastructure=infrastructure,
     )
 
 
