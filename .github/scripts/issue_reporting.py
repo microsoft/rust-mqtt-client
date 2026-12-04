@@ -30,6 +30,7 @@ def failure_fingerprint(identity, evidence):
 
 def failure_state(body, identity):
     states = []
+    owners = set()
     unidentified_error = None
     for raw in FAILURE_STATE.findall(body or ""):
         try:
@@ -38,7 +39,11 @@ def failure_state(body, identity):
             unidentified_error = error
             continue
         owner = state.get("identity") if isinstance(state, dict) else None
-        if isinstance(owner, str) and owner and owner != identity:
+        if not isinstance(owner, str) or not owner or "\n" in owner:
+            unidentified_error = ValueError("Invalid generated failure-report identity")
+            continue
+        owners.add(owner)
+        if owner != identity:
             continue
         if (
             not isinstance(state, dict)
@@ -56,6 +61,8 @@ def failure_state(body, identity):
             continue
         if owner == identity:
             states.append(state)
+    if owners and identity not in owners:
+        return None
     if unidentified_error is not None:
         # A later marker can identify ownership after an issue has been renamed.
         raise InvalidFailureState(

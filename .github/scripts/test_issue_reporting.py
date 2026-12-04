@@ -125,12 +125,17 @@ class WorkflowFailureTests(unittest.TestCase):
         self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
 
     def test_foreign_corrupt_state_does_not_block_discovery_or_creation(self):
-        for raw, warning, title in (
-            ('{"identity":"workflow:other","fingerprint":"bad"}', False, "Unrelated"),
-            ('{"identity":"workflow:other","future_schema":true}', False, "Unrelated"),
-            ('{"identity":"workflow:other","fingerprint":"bad"}', False, "Workflow failed"),
-            ('{"identity":"workflow:other","fingerprint":}', True, "Unrelated"),
-            ('{"fingerprint":"bad"}', True, "Unrelated"),
+        foreign_marker = '{"identity":"workflow:other","fingerprint":"bad"}'
+        unknown_marker = '{"fingerprint":}'
+        for markers, warning, title in (
+            ((foreign_marker,), False, "Unrelated"),
+            (('{"identity":"workflow:other","future_schema":true}',), False, "Unrelated"),
+            ((foreign_marker,), False, "Workflow failed"),
+            (('{"identity":"workflow:other","fingerprint":}',), True, "Unrelated"),
+            (('{"fingerprint":"bad"}',), True, "Unrelated"),
+            ((foreign_marker, unknown_marker), False, "Workflow failed"),
+            ((unknown_marker, foreign_marker), False, "Workflow failed"),
+            ((json.dumps({"identity": "", "fingerprint": "a" * 64}),), True, "Unrelated"),
         ):
             for existing in (False, True):
                 current = {
@@ -138,7 +143,8 @@ class WorkflowFailureTests(unittest.TestCase):
                     "title": "Maintainer-renamed tracking issue",
                 }
                 foreign = {
-                    **issue(f"<!-- ci-failure-state:{raw} -->"), "number": 2, "id": 2,
+                    **issue("\n".join(f"<!-- ci-failure-state:{raw} -->" for raw in markers)),
+                    "number": 2, "id": 2,
                     "title": title,
                 }
                 posts = []
@@ -154,7 +160,7 @@ class WorkflowFailureTests(unittest.TestCase):
                         return json.dumps(issue(posts[-1]["body"]))
                     raise AssertionError(arguments)
 
-                with self.subTest(raw=raw, existing=existing, title=title), \
+                with self.subTest(markers=markers, existing=existing, title=title), \
                      patch.object(workflow, "gh", side_effect=github), \
                      patch.object(workflow, "issue_comments", return_value=[]), \
                      redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
@@ -179,6 +185,7 @@ class WorkflowFailureTests(unittest.TestCase):
             (f"{unidentified}\n{valid}", "Renamed"),
             (f"{valid}\n{missing_identity}", "Renamed"),
             (f"{missing_identity}\n{valid}", "Renamed"),
+            (f'<!-- ci-failure-state:{json.dumps({"identity": "", "fingerprint": "a" * 64})} -->', "Workflow failed"),
         ):
             with self.subTest(body=body, title=title), \
                  patch.object(workflow, "gh", return_value=json.dumps([[{**issue(body), "title": title}]])) as github:
