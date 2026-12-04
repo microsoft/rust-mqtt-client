@@ -317,7 +317,7 @@ def main():
                             "token. **Required PR checks will fail** until successful "
                             "maintainer-authorized same-repository validation is available. "
                             "Infrastructure validation alone "
-                            "do not satisfy the gate. GitHub's normal workflow approval "
+                            "does not satisfy the gate. GitHub's normal workflow approval "
                             "does not grant the missing token permissions. A maintainer can "
                             f"authorize this exact snapshot with `/ok-to-test {args.head}`.\n"
                         )
