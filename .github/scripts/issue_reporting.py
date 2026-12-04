@@ -9,6 +9,12 @@ import re
 FAILURE_STATE = re.compile(r"(?m)^<!-- ci-failure-state:(\{[^\n]*\}) -->$")
 
 
+class InvalidFailureState(ValueError):
+    def __init__(self, message, identity=None):
+        super().__init__(message)
+        self.identity = identity
+
+
 def workflow_authored(item):
     return (item.get("user") or {}).get("login") == "github-actions[bot]"
 
@@ -25,7 +31,13 @@ def failure_fingerprint(identity, evidence):
 def failure_state(body, identity):
     states = []
     for raw in FAILURE_STATE.findall(body or ""):
-        state = json.loads(raw)
+        try:
+            state = json.loads(raw)
+        except (ValueError, RecursionError) as error:
+            raise InvalidFailureState("Invalid generated failure-report state") from error
+        owner = state.get("identity") if isinstance(state, dict) else None
+        if isinstance(owner, str) and owner and owner != identity:
+            continue
         if (
             not isinstance(state, dict)
             or set(state) not in (
@@ -36,11 +48,13 @@ def failure_state(body, identity):
             or re.fullmatch(r"[0-9a-f]{64}", state["fingerprint"]) is None
             or type(state.get("recurrence", 0)) is not int or state.get("recurrence", 0) < 0
         ):
-            raise ValueError("Invalid generated failure-report state")
-        if state["identity"] == identity:
+            raise InvalidFailureState(
+                "Invalid generated failure-report state", owner if isinstance(owner, str) else None,
+            )
+        if owner == identity:
             states.append(state)
     if len(states) > 1:
-        raise ValueError("Multiple generated states match the failure report")
+        raise InvalidFailureState("Multiple generated states match the failure report", identity)
     return states[0] if states else None
 
 

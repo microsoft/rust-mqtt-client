@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
@@ -82,6 +82,18 @@ class FailureCommentTests(unittest.TestCase):
             self.publish(current, [], ["same"], github)
         github.assert_not_called()
 
+    def test_foreign_state_cannot_block_an_unchanged_owned_report(self):
+        current = issue(annotate_failure("Previous", IDENTITY, ["same"]))
+        foreign = {
+            **current, "id": 2, "created_at": "2026-01-02T00:00:00Z",
+            "body": '<!-- ci-failure-state:{"identity":"workflow:other","fingerprint":"bad"} -->',
+        }
+        github = Mock(return_value="[[]]")
+        self.assertFalse(self.publish(current, [foreign], ["same"], github))
+        self.assertFalse(any(
+            call.args[:3] == ("api", "--method", "POST") for call in github.call_args_list
+        ))
+
 
 class WorkflowFailureTests(unittest.TestCase):
     def setUp(self):
@@ -111,6 +123,64 @@ class WorkflowFailureTests(unittest.TestCase):
         self.assertEqual(workflow.failed_jobs(changed_metadata, "Report Interop failure"), expected)
         jobs[1]["steps"][0]["name"] = "Start fixtures"
         self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+
+    def test_foreign_corrupt_state_does_not_block_discovery_or_creation(self):
+        for raw, warning, title in (
+            ('{"identity":"workflow:other","fingerprint":"bad"}', False, "Unrelated"),
+            ('{"identity":"workflow:other","future_schema":true}', False, "Unrelated"),
+            ('{"identity":"workflow:other","fingerprint":"bad"}', False, "Workflow failed"),
+            ('{"identity":"workflow:other","fingerprint":}', True, "Unrelated"),
+            ('{"fingerprint":"bad"}', True, "Unrelated"),
+        ):
+            for existing in (False, True):
+                current = {
+                    **issue(annotate_failure("Previous", IDENTITY, ["same"])),
+                    "title": "Maintainer-renamed tracking issue",
+                }
+                foreign = {
+                    **issue(f"<!-- ci-failure-state:{raw} -->"), "number": 2, "id": 2,
+                    "title": title,
+                }
+                posts = []
+
+                def github(*arguments, body=None):
+                    if arguments[:3] == ("api", "--method", "GET"):
+                        if "repos/owner/repository/issues" in arguments:
+                            return json.dumps([[foreign, *([current] if existing else [])]])
+                        if "repos/owner/repository/issues/1/events" in arguments:
+                            return "[[]]"
+                    if arguments[:3] == ("api", "--method", "POST"):
+                        posts.append(json.loads(body))
+                        return json.dumps(issue(posts[-1]["body"]))
+                    raise AssertionError(arguments)
+
+                with self.subTest(raw=raw, existing=existing, title=title), \
+                     patch.object(workflow, "gh", side_effect=github), \
+                     patch.object(workflow, "issue_comments", return_value=[]), \
+                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                    workflow.publish(
+                        "owner/repository", IDENTITY, "Workflow failed", [], None, ["same"], "run",
+                    )
+                self.assertEqual(len(posts), 0 if existing else 1)
+                self.assertEqual(bool(errors.getvalue()), warning)
+                if warning:
+                    self.assertIn("unidentified malformed failure state on issue #2", errors.getvalue())
+
+    def test_owned_or_legacy_corrupt_state_still_fails_before_mutation(self):
+        valid = annotate_failure("Previous", IDENTITY, ["same"])
+        for body, title in (
+            ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":"bad"} -->', "Renamed"),
+            ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":} -->', "Workflow failed"),
+            ('<!-- ci-failure-state:{"fingerprint":"bad"} -->', "Workflow failed"),
+            (f"{valid}\n{valid}", "Renamed"),
+        ):
+            with self.subTest(body=body, title=title), \
+                 patch.object(workflow, "gh", return_value=json.dumps([[{**issue(body), "title": title}]])) as github:
+                with self.assertRaisesRegex(ValueError, "generated"):
+                    workflow.publish(
+                        "owner/repository", IDENTITY, "Workflow failed", [], None, ["same"], "run",
+                    )
+                self.assertEqual(github.call_count, 1)
 
     def test_new_existing_changed_and_reopened_issue_lifecycle(self):
         issues, comments, posts = [], [], []

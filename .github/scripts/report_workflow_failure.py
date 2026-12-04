@@ -8,7 +8,10 @@ import os
 from pathlib import Path
 import sys
 
-from issue_reporting import annotate_failure, failure_state, publish_changed_failure, workflow_authored
+from issue_reporting import (
+    FAILURE_STATE, InvalidFailureState, annotate_failure, failure_state, publish_changed_failure,
+    workflow_authored,
+)
 from report_advisories import gh, issue_comments
 
 
@@ -69,11 +72,26 @@ def publish(repository, identity, title, labels, issue_type, evidence, run_url, 
         "api", "--method", "GET", "--paginate", "--slurp",
         f"repos/{repository}/issues", "-f", "state=all", "-f", "per_page=100",
     ))
-    matches = [
-        issue for page in pages for issue in page
-        if "pull_request" not in issue and workflow_authored(issue)
-        and (failure_state(issue.get("body"), identity) is not None or issue["title"] == title)
-    ]
+    matches = []
+    for page in pages:
+        for issue in page:
+            if "pull_request" in issue or not workflow_authored(issue):
+                continue
+            try:
+                state = failure_state(issue.get("body"), identity)
+            except InvalidFailureState as error:
+                if error.identity == identity or issue["title"] == title:
+                    raise
+                print(
+                    f"Warning: ignoring unidentified malformed failure state on issue "
+                    f"#{issue['number']} while looking for {identity}: {error}",
+                    file=sys.stderr,
+                )
+                continue
+            if state is not None or (
+                issue["title"] == title and FAILURE_STATE.search(issue.get("body") or "") is None
+            ):
+                matches.append(issue)
     opened = [issue for issue in matches if issue["state"] == "open"]
     if len(opened) > 1:
         raise ValueError("Multiple open tracking issues match the workflow failure")
