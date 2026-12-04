@@ -1,11 +1,21 @@
-name: 'Infrastructure tests'
+name: 'Infrastructure validation'
 
 on:
   workflow_call:
+    inputs:
+      lint_paths:
+        description: JSON array of existing automation files to validate; empty selects all
+        type: string
+        default: ''
   workflow_dispatch:
   push:
     branches: [main]
     paths:
+      - '.github/workflows/*.yaml'
+      - '.github/workflows/*.yml'
+      - '.github/requirements-lint.txt'
+      - '.azure_pipelines/release.yml'
+      - 'scripts/**/*.sh'
       - '.github/workflows/advisory-tests.yaml'
       - '.github/workflows/interop.yaml'
       - '.github/workflows/internal-links.yaml'
@@ -27,9 +37,9 @@ permissions:
 
 jobs:
   test:
-    name: Infrastructure tests
+    name: Infrastructure checks and tests
     runs-on: 'ubuntu-24.04'
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -44,19 +54,37 @@ jobs:
     - name: Test infrastructure scripts
       run: make test-infra
 
-    - name: Validate link workflow syntax and action inputs
+    - name: Install actionlint
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        validator="$RUNNER_TEMP/actionlint-v1.7.12"
-        mkdir -p "$validator"
+        tools="$RUNNER_TEMP/actionlint-v1.7.12"
+        mkdir -p "$tools"
         gh release download v1.7.12 --repo rhysd/actionlint \
           --pattern actionlint_1.7.12_linux_amd64.tar.gz \
-          --pattern actionlint_1.7.12_checksums.txt --dir "$validator"
-        (cd "$validator" && sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt)
-        tar -xzf "$validator/actionlint_1.7.12_linux_amd64.tar.gz" -C "$validator"
-        "$validator/actionlint" -shellcheck= -pyflakes= \
-          .github/workflows/internal-links.yaml .github/workflows/external-links.yaml
+          --pattern actionlint_1.7.12_checksums.txt --dir "$tools"
+        (cd "$tools" && sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt)
+        tar -xzf "$tools/actionlint_1.7.12_linux_amd64.tar.gz" -C "$tools"
+        echo "$tools" >> "$GITHUB_PATH"
+    - name: Install ShellCheck
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tools="$RUNNER_TEMP/shellcheck-v0.12.0"
+        mkdir -p "$tools"
+        gh release download v0.12.0 --repo koalaman/shellcheck \
+          --pattern shellcheck-v0.12.0.linux.x86_64.tar.xz --dir "$tools"
+        (cd "$tools" && printf '%s\n' \
+          '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck-v0.12.0.linux.x86_64.tar.xz' |
+          sha256sum --check)
+        tar -xf "$tools/shellcheck-v0.12.0.linux.x86_64.tar.xz" -C "$tools"
+        echo "$tools/shellcheck-v0.12.0" >> "$GITHUB_PATH"
+    - name: Install the Azure YAML validator
+      run: python3 -m pip install --disable-pip-version-check -r .github/requirements-lint.txt
+    - name: Check infrastructure
+      env:
+        LINT_PATHS: ${{ inputs.lint_paths }}
+      run: make check-infra
 
     - name: Verify generated agentic workflows
       env:

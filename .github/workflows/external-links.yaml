@@ -96,5 +96,6 @@ jobs:
           --identity workflow:external-links --reporter-job "Report external-link failure" \
           --title "External links workflow failed" --issue-type Bug \
           --label ci-failure --label workflow:external-links \
+          --check-step "Check external Markdown URLs" \
           --evidence-file "$RUNNER_TEMP/external-link-evidence.json"
         exit "$evidence_status"

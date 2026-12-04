@@ -79,6 +79,14 @@ test-infra:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 	python3 -B -m unittest discover -s tests/interop/fixtures -p 'test_*.py'
 
+.PHONY: check-infra
+check-infra:
+	if [ -n "$$LINT_PATHS" ]; then \
+		python3 -B .github/scripts/lint_infra.py --paths-json "$$LINT_PATHS"; \
+	else \
+		python3 -B .github/scripts/lint_infra.py --all; \
+	fi
+
 
 .PHONY: check-source
 check-source:

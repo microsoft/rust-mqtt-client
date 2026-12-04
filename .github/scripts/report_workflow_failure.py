@@ -8,7 +8,10 @@ import os
 from pathlib import Path
 import sys
 
-from issue_reporting import annotate_failure, failure_state, publish_changed_failure, workflow_authored
+from issue_reporting import (
+    FAILURE_STATE, InvalidFailureState, annotate_failure, ensure_labels, failure_state,
+    publish_changed_failure, update_issue_metadata, workflow_authored,
+)
 from report_advisories import gh, issue_comments
 
 
@@ -63,38 +66,40 @@ def workflow_jobs(repository, run_id):
     return [job for page in pages for job in page["jobs"]]
 
 
-def publish(repository, identity, title, labels, issue_type, evidence, run_url, *, report=None):
+def publish(
+    repository, identity, title, labels, issue_type, evidence, run_url, *,
+    report=None, infrastructure=None,
+):
     ensure_reporting_allowed()
     pages = json.loads(gh(
         "api", "--method", "GET", "--paginate", "--slurp",
         f"repos/{repository}/issues", "-f", "state=all", "-f", "per_page=100",
     ))
-    matches = [
-        issue for page in pages for issue in page
-        if "pull_request" not in issue and workflow_authored(issue)
-        and (failure_state(issue.get("body"), identity) is not None or issue["title"] == title)
-    ]
+    matches = []
+    for page in pages:
+        for issue in page:
+            if "pull_request" in issue or not workflow_authored(issue):
+                continue
+            try:
+                state = failure_state(issue.get("body"), identity)
+            except InvalidFailureState as error:
+                if error.identity == identity or issue["title"] == title:
+                    raise
+                print(
+                    f"Warning: ignoring unidentified malformed failure state on issue "
+                    f"#{issue['number']} while looking for {identity}: {error}",
+                    file=sys.stderr,
+                )
+                continue
+            if state is not None or (
+                issue["title"] == title and FAILURE_STATE.search(issue.get("body") or "") is None
+            ):
+                matches.append(issue)
     opened = [issue for issue in matches if issue["state"] == "open"]
     if len(opened) > 1:
         raise ValueError("Multiple open tracking issues match the workflow failure")
     issue = opened[0] if opened else max(matches, key=lambda item: item["id"], default=None)
-    if labels:
-        pages = json.loads(gh(
-            "api", "--method", "GET", "--paginate", "--slurp",
-            f"repos/{repository}/labels", "-f", "per_page=100",
-        ))
-        existing = {label["name"].casefold() for page in pages for label in page}
-        for label in labels:
-            if label.casefold() not in existing:
-                description = (
-                    "A CI check failed and needs investigation" if label == "ci-failure"
-                    else f"Failure reported by {label}"
-                )
-                gh(
-                    "label", "create", label, "--repo", repository,
-                    "--color", "b60205" if label == "ci-failure" else "1d76db",
-                    "--description", description,
-                )
+    ensure_labels(gh, repository, labels)
     details = json.dumps(evidence if report is None else report, sort_keys=True, indent=2)
     if len(details) > 48000:
         details = details[:48000] + "\n[Truncated; see the workflow diagnostics.]"
@@ -121,11 +126,9 @@ def publish(repository, identity, title, labels, issue_type, evidence, run_url, 
         gh, repository, issue, issue_comments(repository, issue["number"]),
         identity=identity, evidence=evidence, body=body,
     )
-    updates = [
-        argument for label in labels for argument in ("--add-label", label)
-    ]
-    if updates:
-        gh("issue", "edit", str(issue["number"]), "--repo", repository, *updates)
+    update_issue_metadata(
+        gh, repository, issue, labels, issue_type, infrastructure=infrastructure,
+    )
 
 
 def main():
@@ -137,6 +140,7 @@ def main():
     parser.add_argument("--title", required=True)
     parser.add_argument("--label", action="append", default=[])
     parser.add_argument("--issue-type")
+    parser.add_argument("--check-step", action="append", default=[])
     parser.add_argument("--evidence-file", type=Path)
     args = parser.parse_args()
     try:
@@ -145,9 +149,17 @@ def main():
         )}
         if args.evidence_file is not None:
             evidence["details"] = json.loads(args.evidence_file.read_text())
+        labels = list(args.label)
+        infrastructure = any(
+            not job["steps"] or any(step["name"] not in args.check_step for step in job["steps"])
+            for job in evidence["failed_checks"]
+        ) if args.check_step else None
+        if infrastructure and "infrastructure" not in labels:
+            labels.append("infrastructure")
         publish(
-            args.repository, args.identity, args.title, args.label, args.issue_type, evidence,
+            args.repository, args.identity, args.title, labels, args.issue_type, evidence,
             f"https://github.com/{args.repository}/actions/runs/{args.run_id}",
+            infrastructure=infrastructure,
         )
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Workflow failure reporting failed: {error}", file=sys.stderr)

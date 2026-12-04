@@ -155,11 +155,11 @@ def report_failures(repository, run_id, directory, msrv, reporter):
             evidence = {"failed_checks": [{**failure, "steps": steps}]}
             if kind == "infrastructure" and diagnostics_error:
                 evidence["diagnostics"] = diagnostics_error
-            labels = ["ci-failure", "workflow:compatibility", f"priority:{priority}"]
+            labels = ["ci-failure", "workflow:canary", f"priority:{priority}"]
             if kind == "infrastructure":
                 labels.append("infrastructure")
             workflow.publish(
-                repository, f"workflow:compatibility:{channel}:{kind}",
+                repository, f"workflow:canary:{channel}:{kind}",
                 f"Canary: {label} {kind} failed", labels, "Bug", evidence,
                 f"https://github.com/{repository}/actions/runs/{run_id}",
                 report={

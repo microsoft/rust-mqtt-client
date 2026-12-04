@@ -9,6 +9,70 @@ import re
 FAILURE_STATE = re.compile(r"(?m)^<!-- ci-failure-state:(\{[^\n]*\}) -->$")
 
 
+class InvalidFailureState(ValueError):
+    def __init__(self, message, identity=None):
+        super().__init__(message)
+        self.identity = identity
+
+
+def ensure_labels(github, repository, labels):
+    if not labels:
+        return
+    pages = json.loads(github(
+        "api", "--method", "GET", "--paginate", "--slurp",
+        f"repos/{repository}/labels", "-f", "per_page=100",
+    ))
+    existing = {label["name"].casefold() for page in pages for label in page}
+    for label in labels:
+        if label.casefold() not in existing:
+            github(
+                "label", "create", label, "--repo", repository,
+                "--color", "b60205" if label == "ci-failure" else "1d76db",
+                "--description", (
+                    "A CI check failed and needs investigation" if label == "ci-failure"
+                    else f"Failure reported by {label}"
+                ),
+            )
+            existing.add(label.casefold())
+
+
+def update_issue_metadata(
+    github, repository, issue, labels, issue_type=None, infrastructure=None,
+):
+    existing = {label["name"].casefold() for label in issue.get("labels", [])}
+    labels = list(labels)
+    updates = []
+    if infrastructure is None and "infrastructure" in labels:
+        infrastructure = True
+    if infrastructure is not None and infrastructure != ("infrastructure" in existing):
+        pages = json.loads(github(
+            "api", "--method", "GET", "--paginate", "--slurp",
+            f"repos/{repository}/issues/{issue['number']}/events", "-f", "per_page=100",
+        ))
+        events = [
+            event for page in pages for event in page
+            if event.get("event") in {"labeled", "unlabeled"}
+            and (event.get("label") or {}).get("name") == "infrastructure"
+        ]
+        latest = max(events, key=lambda event: (event["created_at"], event["id"]), default=None)
+        automated = latest is not None and (latest.get("actor") or {}).get("login") == "github-actions[bot]"
+        if not infrastructure and automated:
+            updates.extend(["--remove-label", "infrastructure"])
+        elif infrastructure and latest is not None and not automated:
+            labels = [label for label in labels if label != "infrastructure"]
+    has_priority = any(label.startswith("priority:") for label in existing)
+    for label in labels:
+        if label.casefold() not in existing and not (has_priority and label.startswith("priority:")):
+            updates.extend(["--add-label", label])
+    if updates:
+        github("issue", "edit", str(issue["number"]), "--repo", repository, *updates)
+    if issue_type and issue.get("type") is None:
+        github(
+            "api", "--method", "PATCH", f"repos/{repository}/issues/{issue['number']}",
+            "--input", "-", body=json.dumps({"type": issue_type}),
+        )
+
+
 def workflow_authored(item):
     return (item.get("user") or {}).get("login") == "github-actions[bot]"
 
@@ -24,8 +88,21 @@ def failure_fingerprint(identity, evidence):
 
 def failure_state(body, identity):
     states = []
+    owners = set()
+    unidentified_error = None
     for raw in FAILURE_STATE.findall(body or ""):
-        state = json.loads(raw)
+        try:
+            state = json.loads(raw)
+        except (ValueError, RecursionError) as error:
+            unidentified_error = error
+            continue
+        owner = state.get("identity") if isinstance(state, dict) else None
+        if not isinstance(owner, str) or not owner or "\n" in owner:
+            unidentified_error = ValueError("Invalid generated failure-report identity")
+            continue
+        owners.add(owner)
+        if owner != identity:
+            continue
         if (
             not isinstance(state, dict)
             or set(state) not in (
@@ -36,11 +113,21 @@ def failure_state(body, identity):
             or re.fullmatch(r"[0-9a-f]{64}", state["fingerprint"]) is None
             or type(state.get("recurrence", 0)) is not int or state.get("recurrence", 0) < 0
         ):
-            raise ValueError("Invalid generated failure-report state")
-        if state["identity"] == identity:
+            if owner == identity:
+                raise InvalidFailureState("Invalid generated failure-report state", identity)
+            unidentified_error = ValueError("Invalid generated failure-report state")
+            continue
+        if owner == identity:
             states.append(state)
+    if owners and identity not in owners:
+        return None
+    if unidentified_error is not None:
+        # A later marker can identify ownership after an issue has been renamed.
+        raise InvalidFailureState(
+            "Invalid generated failure-report state", identity if states else None,
+        ) from unidentified_error
     if len(states) > 1:
-        raise ValueError("Multiple generated states match the failure report")
+        raise InvalidFailureState("Multiple generated states match the failure report", identity)
     return states[0] if states else None
 
 

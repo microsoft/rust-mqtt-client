@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
@@ -10,7 +10,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from issue_reporting import annotate_failure, publish_changed_failure
+from issue_reporting import annotate_failure, publish_changed_failure, update_issue_metadata
 import report_workflow_failure as workflow
 
 
@@ -82,6 +82,18 @@ class FailureCommentTests(unittest.TestCase):
             self.publish(current, [], ["same"], github)
         github.assert_not_called()
 
+    def test_foreign_state_cannot_block_an_unchanged_owned_report(self):
+        current = issue(annotate_failure("Previous", IDENTITY, ["same"]))
+        foreign = {
+            **current, "id": 2, "created_at": "2026-01-02T00:00:00Z",
+            "body": '<!-- ci-failure-state:{"identity":"workflow:other","fingerprint":"bad"} -->',
+        }
+        github = Mock(return_value="[[]]")
+        self.assertFalse(self.publish(current, [foreign], ["same"], github))
+        self.assertFalse(any(
+            call.args[:3] == ("api", "--method", "POST") for call in github.call_args_list
+        ))
+
 
 class WorkflowFailureTests(unittest.TestCase):
     def setUp(self):
@@ -111,6 +123,77 @@ class WorkflowFailureTests(unittest.TestCase):
         self.assertEqual(workflow.failed_jobs(changed_metadata, "Report Interop failure"), expected)
         jobs[1]["steps"][0]["name"] = "Start fixtures"
         self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+
+    def test_foreign_corrupt_state_does_not_block_discovery_or_creation(self):
+        foreign_marker = '{"identity":"workflow:other","fingerprint":"bad"}'
+        unknown_marker = '{"fingerprint":}'
+        for markers, warning, title in (
+            ((foreign_marker,), False, "Unrelated"),
+            (('{"identity":"workflow:other","future_schema":true}',), False, "Unrelated"),
+            ((foreign_marker,), False, "Workflow failed"),
+            (('{"identity":"workflow:other","fingerprint":}',), True, "Unrelated"),
+            (('{"fingerprint":"bad"}',), True, "Unrelated"),
+            ((foreign_marker, unknown_marker), False, "Workflow failed"),
+            ((unknown_marker, foreign_marker), False, "Workflow failed"),
+            ((json.dumps({"identity": "", "fingerprint": "a" * 64}),), True, "Unrelated"),
+        ):
+            for existing in (False, True):
+                current = {
+                    **issue(annotate_failure("Previous", IDENTITY, ["same"])),
+                    "title": "Maintainer-renamed tracking issue",
+                }
+                foreign = {
+                    **issue("\n".join(f"<!-- ci-failure-state:{raw} -->" for raw in markers)),
+                    "number": 2, "id": 2,
+                    "title": title,
+                }
+                posts = []
+
+                def github(*arguments, body=None):
+                    if arguments[:3] == ("api", "--method", "GET"):
+                        if "repos/owner/repository/issues" in arguments:
+                            return json.dumps([[foreign, *([current] if existing else [])]])
+                        if "repos/owner/repository/issues/1/events" in arguments:
+                            return "[[]]"
+                    if arguments[:3] == ("api", "--method", "POST"):
+                        posts.append(json.loads(body))
+                        return json.dumps(issue(posts[-1]["body"]))
+                    raise AssertionError(arguments)
+
+                with self.subTest(markers=markers, existing=existing, title=title), \
+                     patch.object(workflow, "gh", side_effect=github), \
+                     patch.object(workflow, "issue_comments", return_value=[]), \
+                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                    workflow.publish(
+                        "owner/repository", IDENTITY, "Workflow failed", [], None, ["same"], "run",
+                    )
+                self.assertEqual(len(posts), 0 if existing else 1)
+                self.assertEqual(bool(errors.getvalue()), warning)
+                if warning:
+                    self.assertIn("unidentified malformed failure state on issue #2", errors.getvalue())
+
+    def test_owned_or_legacy_corrupt_state_still_fails_before_mutation(self):
+        valid = annotate_failure("Previous", IDENTITY, ["same"])
+        unidentified = '<!-- ci-failure-state:{"fingerprint":} -->'
+        missing_identity = '<!-- ci-failure-state:{"fingerprint":"bad"} -->'
+        for body, title in (
+            ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":"bad"} -->', "Renamed"),
+            ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":} -->', "Workflow failed"),
+            ('<!-- ci-failure-state:{"fingerprint":"bad"} -->', "Workflow failed"),
+            (f"{valid}\n{valid}", "Renamed"),
+            (f"{valid}\n{unidentified}", "Renamed"),
+            (f"{unidentified}\n{valid}", "Renamed"),
+            (f"{valid}\n{missing_identity}", "Renamed"),
+            (f"{missing_identity}\n{valid}", "Renamed"),
+            (f'<!-- ci-failure-state:{json.dumps({"identity": "", "fingerprint": "a" * 64})} -->', "Workflow failed"),
+        ):
+            with self.subTest(body=body, title=title), \
+                 patch.object(workflow, "gh", return_value=json.dumps([[{**issue(body), "title": title}]])) as github:
+                with self.assertRaisesRegex(ValueError, "generated"):
+                    workflow.publish(
+                        "owner/repository", IDENTITY, "Workflow failed", [], None, ["same"], "run",
+                    )
+                self.assertEqual(github.call_count, 1)
 
     def test_new_existing_changed_and_reopened_issue_lifecycle(self):
         issues, comments, posts = [], [], []
@@ -173,6 +256,24 @@ class WorkflowFailureTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cannot publish"):
                 workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
         github.assert_not_called()
+
+    def test_infrastructure_label_requires_a_failed_step_outside_the_check(self):
+        for step, infrastructure in (("Test", False), ("Install tools", True)):
+            jobs = [
+                {"id": 1, "name": "Test job", "status": "completed", "conclusion": "failure",
+                 "steps": [{"name": step, "conclusion": "failure"}]},
+                {"id": 2, "name": "Report failure", "status": "in_progress", "conclusion": None, "steps": []},
+            ]
+            arguments = [
+                "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
+                "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Failure",
+                "--check-step", "Test", "--label", "ci-failure",
+            ]
+            with self.subTest(step=step), patch.object(sys, "argv", arguments), \
+                 patch.object(workflow, "workflow_jobs", return_value=jobs), \
+                 patch.object(workflow, "publish") as publisher:
+                self.assertEqual(workflow.main(), 0)
+                self.assertEqual("infrastructure" in publisher.call_args.args[3], infrastructure)
 
     def test_failed_reopen_does_not_post_a_duplicate_before_retrying(self):
         current = issue(annotate_failure("Previous", IDENTITY, ["same"]), state="closed")
@@ -240,6 +341,69 @@ class WorkflowFailureTests(unittest.TestCase):
             workflow.publish(*arguments)
         self.assertEqual(len(comments), 1)
         self.assertEqual(post_attempts, 2)
+
+
+class IssueMetadataTests(unittest.TestCase):
+    def test_automation_owned_infrastructure_is_cleared_on_check_only_recurrence(self):
+        event = {
+            "id": 7, "created_at": "2026-01-01T00:00:00Z", "event": "labeled",
+            "label": {"name": "infrastructure"}, "actor": {"login": "github-actions[bot]"},
+        }
+        for state in ("open", "closed"):
+            current = {
+                **issue("Owned report", state=state), "type": {"name": "Bug"},
+                "labels": [{"name": "infrastructure"}],
+            }
+            github = Mock(return_value=json.dumps([[event]]))
+            with self.subTest(state=state):
+                update_issue_metadata(
+                    github, "owner/repository", current, [], "Bug", infrastructure=False,
+                )
+                self.assertEqual(github.call_args.args[-2:], ("--remove-label", "infrastructure"))
+
+    def test_human_infrastructure_triage_is_not_reversed_by_automation(self):
+        for present, desired, event_name in ((True, False, "labeled"), (False, True, "unlabeled")):
+            current = {
+                **issue("Owned report"), "type": {"name": "Bug"},
+                "labels": [{"name": "infrastructure"}] if present else [],
+            }
+            event = {
+                "id": 7, "created_at": "2026-01-01T00:00:00Z", "event": event_name,
+                "label": {"name": "infrastructure"}, "actor": {"login": "maintainer"},
+            }
+            github = Mock(return_value=json.dumps([[event]]))
+            with self.subTest(present=present, desired=desired):
+                update_issue_metadata(
+                    github, "owner/repository", current,
+                    ["infrastructure"] if desired else [], "Bug", infrastructure=desired,
+                )
+                self.assertEqual(github.call_count, 1)
+
+    def test_existing_triage_is_preserved_when_origin_labels_are_aligned(self):
+        current = {
+            **issue("Owned report"), "type": {"name": "Task"},
+            "labels": [{"name": name} for name in (
+                "priority:low", "maintainer-triaged",
+            )],
+        }
+        github = Mock()
+        update_issue_metadata(
+            github, "owner/repository", current,
+            ["ci-failure", "workflow:canary", "priority:high"], "Bug",
+        )
+        self.assertEqual(github.call_count, 1)
+        arguments = github.call_args.args
+        self.assertIn("workflow:canary", arguments)
+        self.assertNotIn("--remove-label", arguments)
+        self.assertNotIn("priority:high", arguments)
+        self.assertNotIn("priority:low", arguments)
+        self.assertNotIn("maintainer-triaged", arguments)
+
+    def test_untyped_issue_gets_the_default_type_without_rewriting_its_body(self):
+        github = Mock()
+        update_issue_metadata(github, "owner/repository", issue("Maintainer notes"), [], "Bug")
+        self.assertEqual(github.call_args.args[:3], ("api", "--method", "PATCH"))
+        self.assertEqual(json.loads(github.call_args.kwargs["body"]), {"type": "Bug"})
 
 
 if __name__ == "__main__":

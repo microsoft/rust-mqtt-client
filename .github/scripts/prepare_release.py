@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tomllib
 
-from report_advisories import gh
+from github_api import gh
 
 
 NOTE_SECTIONS = (

@@ -19,7 +19,7 @@ AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {
     "source": "Source validation",
     "interop": "Interop",
-    "infrastructure": "Infrastructure tests",
+    "infrastructure": "Infrastructure validation",
     "links": "Internal links",
     "nightly": "Canary self-validation",
     "advisories": "Dependency advisories",
@@ -30,6 +30,7 @@ CHECKS = {
 BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
 FAILURE_REPORT_INPUTS = {
     ".github/scripts/issue_reporting.py", ".github/scripts/report_workflow_failure.py",
+    ".github/scripts/github_api.py",
 }
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
@@ -65,6 +66,7 @@ PR_INPUTS = {
         ".github/workflows/advisories.yaml", ".github/scripts/report_advisories.py",
         "Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain.toml", ".python-version",
         ".github/scripts/issue_reporting.py",
+        ".github/scripts/github_api.py",
     },
     "advisory_review": {
         ".github/workflows/advisory-risk-review.md",
@@ -72,20 +74,68 @@ PR_INPUTS = {
         ".github/aw/actions-lock.json", ".github/scripts/review_advisories.py",
         ".github/scripts/report_advisories.py", ".python-version",
         ".github/scripts/issue_reporting.py",
+        ".github/scripts/github_api.py",
     },
     "release_preparation": {
         ".github/workflows/release-preparation.md",
         ".github/workflows/release-preparation.lock.yml",
         ".github/aw/actions-lock.json", ".github/scripts/prepare_release.py",
-        ".github/scripts/report_advisories.py", ".python-version", "Cargo.toml",
-        ".github/scripts/issue_reporting.py",
+        ".github/scripts/github_api.py", ".python-version", "Cargo.toml",
     },
     "fork_authorization": {
-        ".github/scripts/test_fork_validation.py", ".github/scripts/report_advisories.py",
+        ".github/scripts/test_fork_validation.py", ".github/scripts/github_api.py",
         ".python-version",
-        ".github/scripts/issue_reporting.py",
     },
 }
+
+LINT_INPUTS = {
+    ".github/scripts/lint_infra.py", ".github/requirements-lint.txt",
+    ".github/workflows/advisory-tests.yaml", *ROUTING_INPUTS,
+}
+
+
+def lintable_path(path):
+    return (
+        path.endswith(".sh")
+        or path == ".azure_pipelines/release.yml"
+        or (
+            Path(path).parent == Path(".github/workflows")
+            and Path(path).suffix in {".yaml", ".yml"}
+            and path not in AGENTIC_INPUTS
+        )
+    )
+
+
+def select_lint_paths(event, base, head, revision=None):
+    revision = revision or head
+    if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+        raise ValueError("The lint revision must be a full Git commit SHA")
+    diff_base = base
+    if event == "pull_request" and revision != head:
+        parents = subprocess.run(
+            ["git", "rev-list", "--parents", "-n", "1", revision],
+            check=True, capture_output=True, text=True,
+        ).stdout.split()
+        if len(parents) != 3 or parents[2] != head:
+            raise ValueError("The lint revision must be the tested PR merge")
+        diff_base = parents[1]
+    files = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "-z", revision], check=True, capture_output=True,
+    )
+    tracked = {os.fsdecode(path) for path in files.stdout.split(b"\0") if path}
+    if base == "0" * 40:
+        changed = tracked
+    else:
+        separator = "..." if event == "pull_request" else ".."
+        diff = subprocess.run(
+            ["git", "diff", "--name-only", "--no-renames", "-z", f"{diff_base}{separator}{revision}"],
+            check=True, capture_output=True,
+        )
+        changed = {os.fsdecode(path) for path in diff.stdout.split(b"\0") if path}
+    if changed & LINT_INPUTS:
+        return None
+    candidates = changed & tracked
+    return sorted(path for path in candidates if lintable_path(path))
 
 
 def verify_workflow_routes(paths):
@@ -137,6 +187,8 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             if path in inputs:
                 selected[check] = True
         if path.startswith((".github/scripts/", "tests/interop/fixtures/")):
+            selected["infrastructure"] = True
+        if lintable_path(path) or path in LINT_INPUTS:
             selected["infrastructure"] = True
         if path.startswith(".cargo/"):
             selected["nightly"] = True
@@ -227,6 +279,8 @@ def main():
     select.add_argument("--head", required=True)
     select.add_argument("--trusted-pr", required=True, choices=["true", "false"])
     select.add_argument("--output", required=True, type=Path)
+    select.add_argument("--lint-output", type=Path)
+    select.add_argument("--lint-revision")
     verify = operations.add_parser("verify")
     verify.add_argument("--selection-result", required=True)
     verify.add_argument("--authorized-checks", type=Path)
@@ -243,6 +297,10 @@ def main():
             with args.output.open("a") as output:
                 for check, enabled in selected.items():
                     output.write(f"{check}={str(enabled).lower()}\n")
+            if args.lint_output is not None:
+                with args.lint_output.open("a") as output:
+                    paths = select_lint_paths(args.event, args.base, args.head, args.lint_revision)
+                    output.write("lint_paths=" + (json.dumps(paths) if paths is not None else "") + "\n")
             labels = [CHECKS[check] for check, enabled in selected.items() if enabled]
             print(f"Selected workflows: {', '.join(labels) or 'none'}.")
             if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -258,8 +316,8 @@ def main():
                             "\nFork PR: required authenticated AI dry runs cannot use the fork "
                             "token. **Required PR checks will fail** until successful "
                             "maintainer-authorized same-repository validation is available. "
-                            "Infrastructure tests and generated-workflow validation alone "
-                            "do not satisfy the gate. GitHub's normal workflow approval "
+                            "Infrastructure validation alone "
+                            "does not satisfy the gate. GitHub's normal workflow approval "
                             "does not grant the missing token permissions. A maintainer can "
                             f"authorize this exact snapshot with `/ok-to-test {args.head}`.\n"
                         )
