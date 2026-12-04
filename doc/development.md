@@ -122,10 +122,6 @@ URL/status pairs for external links, and scan errors for advisory infrastructure
 Unchanged reports post no comment; changed reports and recurrences after closure
 remain visible. Native reopening events preserve recurrence identity across
 publication retries. Workflow reporting is disabled during PR and dry-run validation.
-Foreign report identities are ignored. Unidentifiable malformed state on unrelated
-issues produces a warning. Identifiable state belonging to the current reporter
-remains strictly validated even on a renamed issue; malformed state on a legacy-title
-match is also fatal.
 
 Release-preparation dry runs retain the full native push range, including every
 version bump in a multi-commit push. Other validation events use the tested

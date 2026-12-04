@@ -30,11 +30,13 @@ def failure_fingerprint(identity, evidence):
 
 def failure_state(body, identity):
     states = []
+    unidentified_error = None
     for raw in FAILURE_STATE.findall(body or ""):
         try:
             state = json.loads(raw)
         except (ValueError, RecursionError) as error:
-            raise InvalidFailureState("Invalid generated failure-report state") from error
+            unidentified_error = error
+            continue
         owner = state.get("identity") if isinstance(state, dict) else None
         if isinstance(owner, str) and owner and owner != identity:
             continue
@@ -48,11 +50,17 @@ def failure_state(body, identity):
             or re.fullmatch(r"[0-9a-f]{64}", state["fingerprint"]) is None
             or type(state.get("recurrence", 0)) is not int or state.get("recurrence", 0) < 0
         ):
-            raise InvalidFailureState(
-                "Invalid generated failure-report state", owner if isinstance(owner, str) else None,
-            )
+            if owner == identity:
+                raise InvalidFailureState("Invalid generated failure-report state", identity)
+            unidentified_error = ValueError("Invalid generated failure-report state")
+            continue
         if owner == identity:
             states.append(state)
+    if unidentified_error is not None:
+        # A later marker can identify ownership after an issue has been renamed.
+        raise InvalidFailureState(
+            "Invalid generated failure-report state", identity if states else None,
+        ) from unidentified_error
     if len(states) > 1:
         raise InvalidFailureState("Multiple generated states match the failure report", identity)
     return states[0] if states else None

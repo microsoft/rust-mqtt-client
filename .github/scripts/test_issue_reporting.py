@@ -168,11 +168,17 @@ class WorkflowFailureTests(unittest.TestCase):
 
     def test_owned_or_legacy_corrupt_state_still_fails_before_mutation(self):
         valid = annotate_failure("Previous", IDENTITY, ["same"])
+        unidentified = '<!-- ci-failure-state:{"fingerprint":} -->'
+        missing_identity = '<!-- ci-failure-state:{"fingerprint":"bad"} -->'
         for body, title in (
             ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":"bad"} -->', "Renamed"),
             ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":} -->', "Workflow failed"),
             ('<!-- ci-failure-state:{"fingerprint":"bad"} -->', "Workflow failed"),
             (f"{valid}\n{valid}", "Renamed"),
+            (f"{valid}\n{unidentified}", "Renamed"),
+            (f"{unidentified}\n{valid}", "Renamed"),
+            (f"{valid}\n{missing_identity}", "Renamed"),
+            (f"{missing_identity}\n{valid}", "Renamed"),
         ):
             with self.subTest(body=body, title=title), \
                  patch.object(workflow, "gh", return_value=json.dumps([[{**issue(body), "title": title}]])) as github:
