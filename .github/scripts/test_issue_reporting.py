@@ -195,6 +195,32 @@ class WorkflowFailureTests(unittest.TestCase):
                     )
                 self.assertEqual(github.call_count, 1)
 
+    def test_legacy_title_migration_reuses_the_existing_issue(self):
+        current = {**issue("Legacy report"), "title": "Old workflow title"}
+        posts = []
+        edits = []
+
+        def github(*arguments, body=None):
+            if arguments[:3] == ("api", "--method", "GET"):
+                return "[[]]" if "repos/owner/repository/issues/1/events" in arguments else json.dumps([[current]])
+            if arguments[:2] == ("issue", "edit"):
+                edits.append(arguments)
+                return ""
+            if arguments[:3] == ("api", "--method", "POST"):
+                posts.append(arguments)
+                return "{}"
+            raise AssertionError(arguments)
+
+        with patch.object(workflow, "gh", side_effect=github), \
+             patch.object(workflow, "issue_comments", return_value=[]), redirect_stdout(io.StringIO()):
+            workflow.publish(
+                "owner/repository", IDENTITY, "New workflow title", [], None, ["same"], "run",
+                legacy_titles=("Old workflow title",),
+            )
+        self.assertEqual(edits[0][-2:], ("--title", "New workflow title"))
+        self.assertEqual(len(posts), 1)
+        self.assertIn("repos/owner/repository/issues/1/comments", posts[0])
+
     def test_new_existing_changed_and_reopened_issue_lifecycle(self):
         issues, comments, posts = [], [], []
 

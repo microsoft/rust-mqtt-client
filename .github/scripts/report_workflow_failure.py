@@ -49,6 +49,13 @@ def failed_jobs(jobs, reporter):
     return sorted(failures, key=lambda item: item["job"])
 
 
+def has_infrastructure_failure(failures, check_steps):
+    return any(
+        not job["steps"] or any(step["name"] not in check_steps for step in job["steps"])
+        for job in failures
+    )
+
+
 def ensure_reporting_allowed():
     if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" or os.environ.get("DRY_RUN") == "true":
         raise ValueError("PR and dry-run validation cannot publish workflow failure issues")
@@ -68,9 +75,10 @@ def workflow_jobs(repository, run_id):
 
 def publish(
     repository, identity, title, labels, issue_type, evidence, run_url, *,
-    report=None, remove_labels=(), infrastructure=None,
+    report=None, remove_labels=(), infrastructure=None, legacy_titles=(),
 ):
     ensure_reporting_allowed()
+    titles = {title, *legacy_titles}
     pages = json.loads(gh(
         "api", "--method", "GET", "--paginate", "--slurp",
         f"repos/{repository}/issues", "-f", "state=all", "-f", "per_page=100",
@@ -83,7 +91,7 @@ def publish(
             try:
                 state = failure_state(issue.get("body"), identity)
             except InvalidFailureState as error:
-                if error.identity == identity or issue["title"] == title:
+                if error.identity == identity or issue["title"] in titles:
                     raise
                 print(
                     f"Warning: ignoring unidentified malformed failure state on issue "
@@ -92,7 +100,7 @@ def publish(
                 )
                 continue
             if state is not None or (
-                issue["title"] == title and FAILURE_STATE.search(issue.get("body") or "") is None
+                issue["title"] in titles and FAILURE_STATE.search(issue.get("body") or "") is None
             ):
                 matches.append(issue)
     opened = [issue for issue in matches if issue["state"] == "open"]
@@ -122,6 +130,8 @@ def publish(
         return
     if issue["state"] == "closed":
         gh("issue", "reopen", str(issue["number"]), "--repo", repository)
+    if issue["title"] in legacy_titles:
+        gh("issue", "edit", str(issue["number"]), "--repo", repository, "--title", title)
     publish_changed_failure(
         gh, repository, issue, issue_comments(repository, issue["number"]),
         identity=identity, evidence=evidence, body=body,
@@ -150,10 +160,10 @@ def main():
         if args.evidence_file is not None:
             evidence["details"] = json.loads(args.evidence_file.read_text())
         labels = list(args.label)
-        infrastructure = any(
-            not job["steps"] or any(step["name"] not in args.check_step for step in job["steps"])
-            for job in evidence["failed_checks"]
-        ) if args.check_step else None
+        infrastructure = (
+            has_infrastructure_failure(evidence["failed_checks"], args.check_step)
+            if args.check_step else None
+        )
         if infrastructure and "infrastructure" not in labels:
             labels.append("infrastructure")
         publish(

@@ -116,7 +116,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: fuzz-crash-${{ matrix.target }}
+        name: fuzz-crash-${{ matrix.target }}-${{ github.run_attempt }}
         path: fuzz/artifacts/${{ matrix.target }}
         if-no-files-found: ignore
         retention-days: 30
@@ -146,8 +146,6 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        python3 -B .github/scripts/report_workflow_failure.py \
+        python3 -B .github/scripts/report_fuzz_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-          --identity workflow:fuzz --reporter-job "Report crash" \
-          --title "Fuzzing found a crash" --issue-type Bug \
-          --label ci-failure --label workflow:fuzz --check-step Fuzz
+          --directory "$RUNNER_TEMP/fuzz-evidence"
