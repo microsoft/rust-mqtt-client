@@ -332,6 +332,49 @@ class PRRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_selected({"links", "nightly"})
 
+    def test_unmapped_workflows_fail_before_router_changes_can_select_everything(self):
+        mapped = self.commit(".github/workflows/links.yaml", "name: Documentation links\n")
+        result = self.select("pull_request", self.initial, mapped)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"links"})
+        for suffix in (".yaml", ".yml", ".md"):
+            path = f".github/workflows/unregistered{suffix}"
+            self.commit(path, "name: Unregistered workflow\n")
+            head = self.commit(".github/scripts/pr_checks.py", f"Router edit with {suffix}.\n")
+            for trusted_pr in (True, False):
+                with self.subTest(path=path, trusted_pr=trusted_pr):
+                    result = self.select(
+                        "pull_request", self.initial, head, trusted_pr=trusted_pr,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("No PR validation route registered", result.stderr)
+                    self.assertIn(path, result.stderr)
+                    self.assertFalse(self.output.exists())
+
+    def test_renamed_workflow_requires_a_route_for_its_new_name(self):
+        base = self.commit(".github/workflows/nightly.yaml", "name: Nightly\n")
+        self.git("mv", ".github/workflows/nightly.yaml", ".github/workflows/renamed.yaml")
+        head = self.commit("README.md", "Rename a workflow.\n")
+        result = self.select("pull_request", base, head)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(".github/workflows/renamed.yaml", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_removed_unmapped_workflow_does_not_need_a_registration(self):
+        base = self.commit(".github/workflows/retired.yaml", "name: Retired workflow\n")
+        self.git("rm", ".github/workflows/retired.yaml")
+        head = self.commit("README.md", "Remove an unregistered workflow.\n")
+        result = self.select("pull_request", base, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"links"})
+
+    def test_initial_push_rejects_an_unmapped_workflow(self):
+        head = self.commit(".github/workflows/new.yaml", "name: New workflow\n")
+        result = self.select("push", "0" * 40, head)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(".github/workflows/new.yaml", result.stderr)
+        self.assertFalse(self.output.exists())
+
     def test_unlisted_link_target_renames_and_deletions_select_links(self):
         self.commit("assets/target.json", "{}\n")
         base = self.commit("README.md", "[Target](assets/target.json)\n")
