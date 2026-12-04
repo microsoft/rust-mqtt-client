@@ -30,6 +30,7 @@ CHECKS = {
 BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
 FAILURE_REPORT_INPUTS = {
     ".github/scripts/issue_reporting.py", ".github/scripts/report_workflow_failure.py",
+    ".github/scripts/github_api.py",
 }
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
@@ -65,6 +66,7 @@ PR_INPUTS = {
         ".github/workflows/advisories.yaml", ".github/scripts/report_advisories.py",
         "Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain.toml", ".python-version",
         ".github/scripts/issue_reporting.py",
+        ".github/scripts/github_api.py",
     },
     "advisory_review": {
         ".github/workflows/advisory-risk-review.md",
@@ -72,18 +74,17 @@ PR_INPUTS = {
         ".github/aw/actions-lock.json", ".github/scripts/review_advisories.py",
         ".github/scripts/report_advisories.py", ".python-version",
         ".github/scripts/issue_reporting.py",
+        ".github/scripts/github_api.py",
     },
     "release_preparation": {
         ".github/workflows/release-preparation.md",
         ".github/workflows/release-preparation.lock.yml",
         ".github/aw/actions-lock.json", ".github/scripts/prepare_release.py",
-        ".github/scripts/report_advisories.py", ".python-version", "Cargo.toml",
-        ".github/scripts/issue_reporting.py",
+        ".github/scripts/github_api.py", ".python-version", "Cargo.toml",
     },
     "fork_authorization": {
-        ".github/scripts/test_fork_validation.py", ".github/scripts/report_advisories.py",
+        ".github/scripts/test_fork_validation.py", ".github/scripts/github_api.py",
         ".python-version",
-        ".github/scripts/issue_reporting.py",
     },
 }
 

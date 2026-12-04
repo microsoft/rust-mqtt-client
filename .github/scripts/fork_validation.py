@@ -12,7 +12,7 @@ import sys
 import time
 
 from pr_checks import select_checks
-from report_advisories import gh
+from github_api import gh
 
 
 WORKFLOW = "pr.yaml"

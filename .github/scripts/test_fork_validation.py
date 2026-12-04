@@ -75,7 +75,7 @@ class ForkValidationTests(unittest.TestCase):
             "target_url": f"https://github.com/{REPOSITORY}/actions/runs/101",
             "created_at": "2026-12-01T10:02:00Z",
         }]
-        self.files = [{"filename": ".github/scripts/report_advisories.py"}]
+        self.files = [{"filename": ".github/scripts/github_api.py"}]
         self.permission = "write"
         self.parents = [BASE, HEAD]
         self.comparison_status = "ahead"

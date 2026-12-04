@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 
+from github_api import gh
 from issue_reporting import annotate_failure, publish_changed_failure, workflow_authored
 
 
@@ -529,15 +530,6 @@ def issue_body(issue, repository):
         "Do not disclose newly discovered vulnerabilities in public comments. "
         f"Follow the [security policy](https://github.com/{repository}/blob/main/SECURITY.md).\n"
     )
-
-
-def gh(*arguments, body=None):
-    result = subprocess.run(
-        ["gh", *arguments], input=body, capture_output=True, text=True, check=False
-    )
-    if result.returncode:
-        raise RuntimeError(f"GitHub command failed: {result.stderr.strip()}")
-    return result.stdout
 
 
 def issue_comments(repository, number):

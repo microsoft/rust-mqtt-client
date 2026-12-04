@@ -94,8 +94,7 @@ class PRSelectionTests(unittest.TestCase):
                 "infrastructure", "links", "advisory_review", "release_preparation",
             }),
             (".github/scripts/report_advisories.py", {
-                "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
-                "fork_authorization",
+                "infrastructure", "links", "advisories", "advisory_review",
             }),
             (".github/scripts/review_advisories.py", {"infrastructure", "links", "advisory_review"}),
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
@@ -103,7 +102,10 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/report_workflow_failure.py", {
                 "infrastructure", "links", "interop", "nightly",
             }),
-            (".github/scripts/issue_reporting.py", set(CHECKS) - {"source"}),
+            (".github/scripts/issue_reporting.py", {
+                "infrastructure", "links", "interop", "nightly", "advisories", "advisory_review",
+            }),
+            (".github/scripts/github_api.py", set(CHECKS) - {"source"}),
             (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
         ):
             with self.subTest(path=path):
@@ -136,8 +138,7 @@ class PRSelectionTests(unittest.TestCase):
             self.assert_selection(
                 [".github/scripts/report_advisories.py"],
                 {
-                    "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
-                    "fork_authorization",
+                    "infrastructure", "links", "advisories", "advisory_review",
                 },
                 trusted_pr=False,
             )
@@ -247,7 +248,7 @@ class PRResultTests(unittest.TestCase):
             )
 
     def test_proven_authorized_runs_satisfy_only_selected_skipped_ai_checks(self):
-        selected = select_checks([".github/scripts/report_advisories.py"])
+        selected = select_checks([".github/scripts/github_api.py"])
         results = {
             check: "success" if required and check not in {"advisory_review", "release_preparation"}
             else "skipped"
@@ -444,13 +445,10 @@ class PRRevisionTests(unittest.TestCase):
                 base = head
 
     def test_fork_cli_records_required_ai_validation_and_fails_the_result_gate(self):
-        head = self.commit(".github/scripts/report_advisories.py", "Shared reporter change.\n")
+        head = self.commit(".github/scripts/github_api.py", "Shared GitHub client change.\n")
         result = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({
-            "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
-            "fork_authorization",
-        })
+        self.assert_selected(set(CHECKS) - {"source"})
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Required PR checks will fail", summary)
         self.assertIn("normal workflow approval", summary)
@@ -462,7 +460,7 @@ class PRRevisionTests(unittest.TestCase):
             option = check.replace("_", "-")
             arguments += [
                 f"--{option}", selected[check], f"--{option}-result",
-                "success" if check in {"infrastructure", "links", "advisories", "fork_authorization"}
+                "success" if selected[check] == "true" and check not in {"advisory_review", "release_preparation"}
                 else "skipped",
             ]
         result = subprocess.run(
@@ -473,7 +471,7 @@ class PRRevisionTests(unittest.TestCase):
         self.assertIn("maintainer-authorized run", result.stderr)
 
     def test_cli_accepts_a_verified_ai_proof_but_rejects_malformed_evidence(self):
-        head = self.commit(".github/scripts/report_advisories.py", "Shared reporter change.\n")
+        head = self.commit(".github/scripts/github_api.py", "Shared GitHub client change.\n")
         selected = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(selected.returncode, 0, selected.stderr)
         selection = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
@@ -486,7 +484,7 @@ class PRRevisionTests(unittest.TestCase):
             option = check.replace("_", "-")
             arguments += [
                 f"--{option}", selection[check], f"--{option}-result",
-                "success" if check in {"infrastructure", "links", "advisories", "fork_authorization"}
+                "success" if selection[check] == "true" and check not in {"advisory_review", "release_preparation"}
                 else "skipped",
             ]
         for document, expected in (
