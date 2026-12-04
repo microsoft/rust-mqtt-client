@@ -151,9 +151,11 @@ pub enum KeepAliveConfig {
     /// Requests no client keep alive. The server can still provide a keep-alive interval in
     /// CONNACK.
     Infinite,
-    /// Requests a keep-alive interval. The server can replace this interval in CONNACK.
+    /// Requests a periodic keep-alive interval. The server can replace this interval in CONNACK.
     Duration {
-        /// Keep-alive interval in seconds, as encoded in the MQTT CONNECT packet.
+        /// Interval between PINGREQ packets in seconds, also encoded in MQTT CONNECT.
+        ///
+        /// Publishing and other outgoing traffic do not postpone these health checks.
         ping_after: NonZeroU16,
         /// Maximum time to wait for PINGRESP before ending the connection.
         response_timeout: Duration,

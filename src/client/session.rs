@@ -317,8 +317,10 @@ where
             }
         };
 
-        // Reset the ping timer as we are returning a packet that will be sent.
-        if let Some(pingreq_timer) = self.pingreq_timer.as_mut() {
+        // Other outgoing traffic must not postpone connection health checks.
+        if matches!(&packet, Packet::PingReq(_))
+            && let Some(pingreq_timer) = self.pingreq_timer.as_mut()
+        {
             pingreq_timer.reset();
         }
 
@@ -877,8 +879,8 @@ where
 }
 
 /// Poll for the next outgoing packet request.
-/// Priority order: Disconnects, Acknowledgements, Auth, Manual pings, Subscriptions, Publishes,
-/// Keep-alive pings
+/// Priority order: Disconnects, Keep-alive pings, Acknowledgements, Auth, Manual pings,
+/// Subscriptions, Publishes
 fn poll_for_outgoing_request<S>(
     ch: &mut Channels<S>,
     mut pingreq_timer: Option<&mut Timer>,
@@ -897,6 +899,13 @@ where
                 return Poll::Ready(OutgoingPacketRequest::DisconnectRequest(disconnect_req));
             }
             // ... else: User dropped the disconnect_tx, so there's nothing more to do.
+        }
+
+        // A due keep-alive ping must not be starved by other outgoing traffic.
+        if let Some(ref mut pingreq_timer) = pingreq_timer
+            && let Poll::Ready(()) = Pin::new(&mut *pingreq_timer).poll(cx)
+        {
+            return Poll::Ready(OutgoingPacketRequest::PingReq(None));
         }
 
         // Next priority are acknowledgements, as they can free up packet ids
@@ -960,13 +969,6 @@ where
                     notifier, topic, payload, retain, properties, pkid,
                 ),
             }));
-        }
-
-        // Finally, if no other packets are ready to send, check if enought time has elapsed for a ping
-        if let Some(ref mut pingreq_timer) = pingreq_timer
-            && let Poll::Ready(()) = Pin::new(&mut *pingreq_timer).poll(cx)
-        {
-            return Poll::Ready(OutgoingPacketRequest::PingReq(None));
         }
 
         Poll::Pending
