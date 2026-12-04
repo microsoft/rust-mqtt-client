@@ -85,6 +85,7 @@ jobs:
       source: ${{ steps.select.outputs.source }}
       interop: ${{ steps.select.outputs.interop }}
       infrastructure: ${{ steps.select.outputs.infrastructure }}
+      lint_paths: ${{ steps.select.outputs.lint_paths }}
       links: ${{ steps.select.outputs.links }}
       nightly: ${{ steps.select.outputs.nightly }}
       advisories: ${{ steps.select.outputs.advisories }}
@@ -125,7 +126,8 @@ jobs:
           --base "$BASE_SHA" \
           --head "$HEAD_SHA" \
           --trusted-pr "$TRUSTED_PR" \
-          --output "$GITHUB_OUTPUT"
+          --output "$GITHUB_OUTPUT" \
+          --lint-output "$GITHUB_OUTPUT"
 
   source:
     name: Source validation
@@ -151,6 +153,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.infrastructure == 'true'
     uses: ./.github/workflows/advisory-tests.yaml
+    with:
+      lint_paths: ${{ needs.changes.outputs.lint_paths }}
 
   links:
     name: Internal links

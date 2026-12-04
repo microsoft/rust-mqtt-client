@@ -57,7 +57,7 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
-            (".github/workflows/source.yaml", {"source", "links"}),
+            (".github/workflows/source.yaml", {"source", "infrastructure", "links"}),
             (".gitignore", {"source", "links"}),
             (".gitattributes", {"source", "links"}),
             ("clippy.toml", {"source", "links"}),
@@ -65,7 +65,7 @@ class PRSelectionTests(unittest.TestCase):
             ("examples/scenario_1_simple.rs", {"source", "links"}),
             ("fuzz/fuzz_targets/packet_decode.rs", {"source", "links"}),
             ("fuzz/Cargo.toml", {"source", "links"}),
-            (".github/workflows/fuzz.yaml", {"source", "links"}),
+            (".github/workflows/fuzz.yaml", {"source", "infrastructure", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
@@ -75,9 +75,12 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/advisory-tests.yaml", {"infrastructure", "links"}),
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/canary.yaml", {"nightly", "links"}),
+            (".github/workflows/canary.yaml", {"nightly", "infrastructure", "links"}),
             (".github/scripts/canary.py", {"nightly", "infrastructure", "links"}),
-            (".github/workflows/advisories.yaml", {"advisories", "links"}),
+            (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
+            (".azure_pipelines/release.yml", {"infrastructure", "links"}),
+            ("scripts/install-build-deps.sh", {"infrastructure", "links"}),
+            (".github/requirements-lint.txt", {"infrastructure", "links"}),
             (".github/workflows/advisory-risk-review.md", {
                 "infrastructure", "links", "advisory_review",
             }),
@@ -270,6 +273,30 @@ class PRResultTests(unittest.TestCase):
 
 
 class PRRevisionTests(unittest.TestCase):
+    def test_lint_paths_include_only_changed_existing_automation(self):
+        base = self.commit("scripts/unchanged.sh", "#!/bin/bash\ntrue\n")
+        base = self.commit("scripts/removed.sh", "#!/bin/bash\ntrue\n")
+        self.git("rm", "scripts/removed.sh")
+        head = self.commit("scripts/changed.sh", "#!/bin/bash\ntrue\n")
+        result = self.select("pull_request", base, head, lint_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(json.loads(outputs.pop("lint_paths")), ["scripts/changed.sh"])
+        self.assertEqual(
+            {key for key, value in outputs.items() if value == "true"},
+            {"infrastructure", "links"},
+        )
+
+    def test_linter_changes_validate_all_tracked_automation_but_not_generated_locks(self):
+        base = self.commit("scripts/unchanged.sh", "#!/bin/bash\ntrue\n")
+        self.commit(".github/workflows/release-preparation.lock.yml", "name: generated\n")
+        head = self.commit(".github/scripts/lint_infra.py", "# Linter change\n")
+        result = self.select("pull_request", base, head, lint_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertIn("scripts/unchanged.sh", json.loads(outputs["lint_paths"]))
+        self.assertNotIn(".github/workflows/release-preparation.lock.yml", json.loads(outputs["lint_paths"]))
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -304,7 +331,7 @@ class PRRevisionTests(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "Test fixture")
         return self.git("rev-parse", "HEAD")
 
-    def select(self, event, base, head, trusted_pr=True):
+    def select(self, event, base, head, trusted_pr=True, lint_output=False):
         self.output.unlink(missing_ok=True)
         result = subprocess.run(
             [
@@ -312,6 +339,7 @@ class PRRevisionTests(unittest.TestCase):
                 "--event", event, "--base", base, "--head", head,
                 "--trusted-pr", str(trusted_pr).lower(),
                 "--output", str(self.output),
+                *(["--lint-output", str(self.output)] if lint_output else []),
             ],
             cwd=self.repository, env=self.environment,
             capture_output=True, text=True, check=False,
@@ -375,7 +403,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"links", "nightly"})
+        self.assert_selected({"links", "nightly", "infrastructure"})
 
     def test_unmapped_workflows_fail_before_router_changes_can_select_everything(self):
         mapped = self.commit(".github/workflows/internal-links.yaml", "name: Internal links\n")
@@ -419,7 +447,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Remove an unregistered workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"links"})
+        self.assert_selected({"links", "infrastructure"})
 
     def test_initial_push_rejects_an_unmapped_workflow(self):
         head = self.commit(".github/workflows/new.yaml", "name: New workflow\n")

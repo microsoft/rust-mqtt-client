@@ -88,6 +88,41 @@ PR_INPUTS = {
     },
 }
 
+LINT_INPUTS = {
+    ".github/scripts/lint_infra.py", ".github/requirements-lint.txt",
+    ".github/workflows/advisory-tests.yaml", *ROUTING_INPUTS,
+}
+
+
+def lintable_path(path):
+    return (
+        path.endswith(".sh")
+        or path == ".azure_pipelines/release.yml"
+        or (
+            Path(path).parent == Path(".github/workflows")
+            and Path(path).suffix in {".yaml", ".yml"}
+            and path not in AGENTIC_INPUTS
+        )
+    )
+
+
+def select_lint_paths(event, base, head):
+    files = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "-z", head], check=True, capture_output=True,
+    )
+    tracked = {os.fsdecode(path) for path in files.stdout.split(b"\0") if path}
+    if base == "0" * 40:
+        changed = tracked
+    else:
+        separator = "..." if event == "pull_request" else ".."
+        diff = subprocess.run(
+            ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}"],
+            check=True, capture_output=True,
+        )
+        changed = {os.fsdecode(path) for path in diff.stdout.split(b"\0") if path}
+    candidates = tracked if changed & LINT_INPUTS else changed & tracked
+    return sorted(path for path in candidates if lintable_path(path))
+
 
 def verify_workflow_routes(paths):
     known = ROUTING_INPUTS | SOURCE_INPUTS
@@ -138,6 +173,8 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             if path in inputs:
                 selected[check] = True
         if path.startswith((".github/scripts/", "tests/interop/fixtures/")):
+            selected["infrastructure"] = True
+        if lintable_path(path) or path in LINT_INPUTS:
             selected["infrastructure"] = True
         if path.startswith(".cargo/"):
             selected["nightly"] = True
@@ -228,6 +265,7 @@ def main():
     select.add_argument("--head", required=True)
     select.add_argument("--trusted-pr", required=True, choices=["true", "false"])
     select.add_argument("--output", required=True, type=Path)
+    select.add_argument("--lint-output", type=Path)
     verify = operations.add_parser("verify")
     verify.add_argument("--selection-result", required=True)
     verify.add_argument("--authorized-checks", type=Path)
@@ -244,6 +282,11 @@ def main():
             with args.output.open("a") as output:
                 for check, enabled in selected.items():
                     output.write(f"{check}={str(enabled).lower()}\n")
+            if args.lint_output is not None:
+                with args.lint_output.open("a") as output:
+                    output.write("lint_paths=" + json.dumps(
+                        select_lint_paths(args.event, args.base, args.head),
+                    ) + "\n")
             labels = [CHECKS[check] for check, enabled in selected.items() if enabled]
             print(f"Selected workflows: {', '.join(labels) or 'none'}.")
             if os.environ.get("GITHUB_STEP_SUMMARY"):

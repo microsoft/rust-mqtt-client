@@ -2,10 +2,20 @@ name: 'Infrastructure tests'
 
 on:
   workflow_call:
+    inputs:
+      lint_paths:
+        description: JSON array of existing automation files to validate; empty selects all
+        type: string
+        default: ''
   workflow_dispatch:
   push:
     branches: [main]
     paths:
+      - '.github/workflows/*.yaml'
+      - '.github/workflows/*.yml'
+      - '.github/requirements-lint.txt'
+      - '.azure_pipelines/release.yml'
+      - 'scripts/**/*.sh'
       - '.github/workflows/advisory-tests.yaml'
       - '.github/workflows/interop.yaml'
       - '.github/workflows/internal-links.yaml'
@@ -29,7 +39,7 @@ jobs:
   test:
     name: Infrastructure tests
     runs-on: 'ubuntu-24.04'
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -44,19 +54,21 @@ jobs:
     - name: Test infrastructure scripts
       run: make test-infra
 
-    - name: Validate link workflow syntax and action inputs
+    - name: Install automation validators
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      with:
+        tool: actionlint@1.7.12,shellcheck@0.12.0
+    - name: Install the Azure YAML validator
+      run: python3 -m pip install --disable-pip-version-check -r .github/requirements-lint.txt
+    - name: Validate routed automation files
       env:
-        GH_TOKEN: ${{ github.token }}
+        LINT_PATHS: ${{ inputs.lint_paths }}
       run: |
-        validator="$RUNNER_TEMP/actionlint-v1.7.12"
-        mkdir -p "$validator"
-        gh release download v1.7.12 --repo rhysd/actionlint \
-          --pattern actionlint_1.7.12_linux_amd64.tar.gz \
-          --pattern actionlint_1.7.12_checksums.txt --dir "$validator"
-        (cd "$validator" && sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt)
-        tar -xzf "$validator/actionlint_1.7.12_linux_amd64.tar.gz" -C "$validator"
-        "$validator/actionlint" -shellcheck= -pyflakes= \
-          .github/workflows/internal-links.yaml .github/workflows/external-links.yaml
+        if [ -n "$LINT_PATHS" ]; then
+          python3 -B .github/scripts/lint_infra.py --paths-json "$LINT_PATHS"
+        else
+          python3 -B .github/scripts/lint_infra.py --all
+        fi
 
     - name: Verify generated agentic workflows
       env:

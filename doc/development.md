@@ -40,6 +40,13 @@ the global `python3` symlink.
 provisioning a live broker. Fixture regressions require Linux and are explicitly
 skipped on other hosts; the portable automation tests still run.
 
+Automation linting uses actionlint 1.7.12, ShellCheck 0.12.0, and the pinned
+Azure YAML validator. With the first two tools on `PATH`, run:
+
+```bash
+uv run --no-project --with-requirements .github/requirements-lint.txt make lint-infra
+```
+
 When changing the Python baseline, update the version file and validate both
 the CI script tests and the fixture tooling. Agentic workflow sources must also
 be recompiled using their documented, pinned gh-aw compiler after workflow

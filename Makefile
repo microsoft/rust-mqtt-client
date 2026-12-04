@@ -79,6 +79,10 @@ test-infra:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 	python3 -B -m unittest discover -s tests/interop/fixtures -p 'test_*.py'
 
+.PHONY: lint-infra
+lint-infra:
+	python3 -B .github/scripts/lint_infra.py --all
+
 
 .PHONY: check-source
 check-source:
