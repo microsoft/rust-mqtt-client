@@ -172,9 +172,12 @@ Build and Canary test failures.
 
 [Build](../.github/workflows/build.yaml) runs daily on MSRV and stable Rust,
 crossed with latest-compatible and minimum-direct dependency resolutions.
-Source PR validation calls the same read-only
-[Rust-test workflow](../.github/workflows/rust-tests.yaml), so the matrix and
-test workload have one implementation. Scheduled repetition detects supported
+Source PR validation covers the same endpoints. Each owning workflow declares
+its matrix and required/informational policy; the read-only
+[Rust-test workflow](../.github/workflows/rust-tests.yaml) executes one concrete
+toolchain/dependency pair and captures diagnostics, without choosing coverage
+or knowing its callers. These small matrix declarations are intentionally
+separate from shared execution. Scheduled repetition detects supported
 compiler/dependency drift even when no source PR is opened. The README Build
 badge tracks only this scheduled workflow.
 
@@ -187,9 +190,10 @@ Any operational arm failure makes its owning workflow red. Build failures
 require immediate triage (`priority:high`), beta investigation before promotion
 (`priority:medium`), and nightly lower-priority investigation (`priority:low`).
 Tracking issues have native Bug type, `ci-failure`, and `workflow:build` or
-`workflow:canary`, with stable identities per compiler arm and check/infrastructure
-category; Build also distinguishes dependency resolutions. Only setup, runner,
-or evidence/reporting failures receive
+`workflow:canary`, with stable identities per toolchain, dependency resolution,
+and check/infrastructure category. Each notifier declares its own priority
+policy; the shared reporter does not infer urgency from a caller or channel.
+Only setup, runner, or evidence/reporting failures receive
 `infrastructure`; a test/build failure alone does not establish its cause.
 No compiler-version/channel or upstream-blame labels are applied.
 

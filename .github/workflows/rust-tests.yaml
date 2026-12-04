@@ -3,46 +3,44 @@ name: 'Rust tests'
 on:
   workflow_call:
     inputs:
-      prerelease:
-        description: Test beta/nightly instead of supported Rust and dependency endpoints
+      rust:
+        description: Rust toolchain to install and test
+        required: true
+        type: string
+      deps:
+        description: Dependency resolution, latest or minimal direct versions
+        required: true
+        type: string
+      artifact_prefix:
+        description: Diagnostic namespace, matching --workflow when failure reporting is used
+        required: true
+        type: string
+      informational:
+        description: Allow the Test step to fail while preserving its real outcome
         type: boolean
         default: false
-      dry_run:
-        description: Treat prerelease test failures as informational during validation
-        required: true
-        type: boolean
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  TEST_RUST: ${{ inputs.rust }}
+  TEST_DEPS: ${{ inputs.deps }}
+  TEST_INFORMATIONAL: ${{ inputs.informational }}
 
 jobs:
   test:
-    name: Test (rust ${{ matrix.rust.version }}, ${{ matrix.deps }} deps)
+    name: Test (rust ${{ inputs.rust }}, ${{ inputs.deps }} deps)
     runs-on: ubuntu-24.04
     # Leave time for evidence capture after the Test step's own deadline.
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        # Keep "1.88" in sync with `rust-version` in Cargo.toml.
-        rust: ${{ fromJSON(inputs.prerelease && '[{"version":"beta","channel":"beta"},{"version":"nightly","channel":"nightly"}]' || '[{"version":"1.88","channel":"msrv"},{"version":"stable","channel":"stable"}]') }}
-        deps: ${{ fromJSON(inputs.prerelease && '["latest"]' || '["latest","minimal"]') }}
-
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
-
-    - name: Select validation policy
-      id: policy
-      env:
-        DRY_RUN: ${{ inputs.dry_run }}
-      run: python3 -B .github/scripts/rust_tests.py policy --channel ${{ matrix.rust.channel }} >> "$GITHUB_OUTPUT"
 
     - name: Setup Rust (pinned via rust-toolchain.toml)
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
@@ -51,56 +49,56 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    # Nightly only resolves minimum direct dependencies; the selected supported
+    # Nightly only resolves minimum direct dependencies; the selected
     # compiler builds/tests them. Transitive dependencies resolve normally.
     - name: Install nightly Rust (for the minimal-versions resolver)
-      if: matrix.deps == 'minimal'
+      if: inputs.deps == 'minimal'
       run: rustup toolchain install nightly --profile minimal
 
-    - name: Install Rust ${{ matrix.rust.version }}
-      run: rustup toolchain install ${{ matrix.rust.version }} --profile minimal
+    - name: Install Rust ${{ inputs.rust }}
+      run: rustup toolchain install "$TEST_RUST" --profile minimal
 
     - name: Cache cargo build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        shared-key: rust-test-${{ matrix.rust.version }}-${{ matrix.deps }}
+        shared-key: rust-test-${{ inputs.rust }}-${{ inputs.deps }}
 
     - name: Record compiler
       shell: bash
       env:
-        RUSTUP_TOOLCHAIN: ${{ matrix.rust.version }}
+        RUSTUP_TOOLCHAIN: ${{ inputs.rust }}
       run: |
         mkdir -p rust-diagnostics
         rustc -Vv | tee rust-diagnostics/rustc.txt
 
     - name: Resolve direct dependencies to their minimum versions
-      if: matrix.deps == 'minimal'
+      if: inputs.deps == 'minimal'
       run: cargo +nightly generate-lockfile -Z direct-minimal-versions
 
     - name: Test
       id: test
       timeout-minutes: 15
-      continue-on-error: ${{ steps.policy.outputs.informational == 'true' }}
+      continue-on-error: ${{ inputs.informational }}
       shell: bash
       env:
-        RUSTUP_TOOLCHAIN: ${{ matrix.rust.version }}
+        RUSTUP_TOOLCHAIN: ${{ inputs.rust }}
       run: make -j test 2>&1 | tee rust-diagnostics/test-output.txt
 
     - name: Record result and dependencies
       if: always()
       env:
-        DRY_RUN: ${{ inputs.dry_run }}
+        TEST_OUTCOME: ${{ steps.test.outcome || 'skipped' }}
       run: |
         python3 -B .github/scripts/rust_tests.py record \
-          --channel ${{ matrix.rust.channel }} --rust ${{ matrix.rust.version }} \
-          --deps ${{ matrix.deps }} --test-outcome "${{ steps.test.outcome || 'skipped' }}" \
+          --rust "$TEST_RUST" --deps "$TEST_DEPS" --informational "$TEST_INFORMATIONAL" \
+          --test-outcome "$TEST_OUTCOME" \
           --attempt "$GITHUB_RUN_ATTEMPT" --directory rust-diagnostics
 
     - name: Preserve diagnostics
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ inputs.prerelease && 'canary' || 'build' }}-${{ matrix.rust.channel }}-${{ matrix.deps }}-${{ github.run_attempt }}
+        name: ${{ inputs.artifact_prefix }}-${{ inputs.rust }}-${{ inputs.deps }}-${{ github.run_attempt }}
         path: rust-diagnostics/
         if-no-files-found: error
         retention-days: 14

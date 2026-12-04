@@ -117,6 +117,15 @@ jobs:
 
   test:
     name: Tests
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep "1.88" in sync with `rust-version` in Cargo.toml.
+        rust: ["1.88", "stable"]
+        deps: ["latest", "minimal"]
     uses: ./.github/workflows/rust-tests.yaml
     with:
-      dry_run: true
+      rust: ${{ matrix.rust }}
+      deps: ${{ matrix.deps }}
+      artifact_prefix: source
+      informational: false

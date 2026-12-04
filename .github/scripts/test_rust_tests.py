@@ -29,111 +29,105 @@ class RustWorkflowTests(unittest.TestCase):
     def workflow_text(self, name):
         return (Path(__file__).parents[1] / "workflows" / name).read_text()
 
-    def test_supported_and_prerelease_signals_share_one_read_only_workload(self):
+    def test_owners_define_coverage_and_policy_while_sharing_one_read_only_job(self):
         matrices = {}
-        for prerelease in (False, True):
-            axes = {}
-            for axis in ("rust", "deps"):
-                expression = re.search(
-                    rf"(?m)^        {axis}: (.+)$", self.workflow,
-                ).group(1)
-                alternatives = re.fullmatch(
-                    r"\$\{\{ fromJSON\(inputs.prerelease && '([^']+)' \|\| '([^']+)'\) \}\}",
-                    expression,
-                ).groups()
-                axes[axis] = json.loads(alternatives[0 if prerelease else 1])
-            matrices[prerelease] = {
-                (rust["version"], deps) for rust in axes["rust"] for deps in axes["deps"]
-            }
         manifest = tomllib.loads((Path(__file__).parents[2] / "Cargo.toml").read_text())
-        self.assertEqual(matrices[False], {
+        supported = {
             (rust, deps)
             for rust in (manifest["package"]["rust-version"], "stable")
             for deps in ("latest", "minimal")
-        })
-        self.assertEqual(matrices[True], {("beta", "latest"), ("nightly", "latest")})
-        for name in ("source.yaml", "build.yaml", "canary.yaml"):
-            caller = self.workflow_text(name).split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+        }
+        for name in ("source", "build", "canary"):
+            caller = self.workflow_text(f"{name}.yaml").split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+            rusts = json.loads(re.search(r"(?m)^        rust: (.+)$", caller).group(1))
+            if name == "canary":
+                self.assertIn("      deps: latest\n", caller)
+                dependencies = ["latest"]
+            else:
+                dependencies = json.loads(re.search(r"(?m)^        deps: (.+)$", caller).group(1))
+                self.assertIn("      deps: ${{ matrix.deps }}\n", caller)
+            matrices[name] = {(rust, deps) for rust in rusts for deps in dependencies}
             with self.subTest(workflow=name):
                 self.assertIn("uses: ./.github/workflows/rust-tests.yaml", caller)
-                self.assertEqual("prerelease: true" in caller, name == "canary.yaml")
-                if name == "source.yaml":
-                    self.assertIn("dry_run: true", caller)
+                self.assertIn("      rust: ${{ matrix.rust }}\n", caller)
+                self.assertIn(f"      artifact_prefix: {name}\n", caller)
+                policy = re.search(r"(?m)^      informational: (.+)$", caller).group(1)
+                self.assertEqual(
+                    policy,
+                    "${{ github.event_name == 'pull_request' || inputs.dry_run == true }}"
+                    if name == "canary" else "false",
+                )
+        self.assertEqual(matrices["source"], supported)
+        self.assertEqual(matrices["build"], supported)
+        self.assertEqual(matrices["canary"], {("beta", "latest"), ("nightly", "latest")})
+        self.assertNotIn("strategy:", self.workflow)
+        self.assertNotIn("matrix.", self.workflow)
+        self.assertNotIn("prerelease", self.workflow)
+        self.assertNotIn("dry_run", self.workflow)
         self.assertNotIn("issues: write", self.workflow)
         self.assertNotIn("GH_TOKEN", self.workflow)
 
-    def test_only_prerelease_tests_are_informational_and_only_during_validation(self):
-        for event, dry_run in (
-            ("schedule", "false"), ("workflow_dispatch", "false"),
-            ("pull_request", "false"), ("workflow_dispatch", "true"),
-        ):
-            for channel in rust_tests.CHANNELS:
-                with self.subTest(event=event, dry_run=dry_run, channel=channel), \
-                     patch.dict(os.environ, {"GITHUB_EVENT_NAME": event, "DRY_RUN": dry_run}):
-                    self.assertEqual(
-                        rust_tests.informational(channel),
-                        (event == "pull_request" or dry_run == "true") and channel in {"beta", "nightly"},
-                    )
-
-    def test_snapshot_retains_real_failure_compiler_and_exact_resolved_lock(self):
-        with tempfile.TemporaryDirectory() as temporary, \
-             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), \
-             redirect_stdout(io.StringIO()) as output:
-            root = Path(temporary)
-            directory = root / "diagnostics"
-            directory.mkdir()
-            compiler = "rustc 1.99.0-beta.1 (example)\nhost: x86_64-unknown-linux-gnu\n"
-            lock = b'version = 4\n[[package]]\nname = "example"\nversion = "1.2.3"\n'
-            (directory / "rustc.txt").write_text(compiler)
-            (directory / "test-output.txt").write_text("a real test failure\n")
-            (root / "Cargo.lock").write_bytes(lock)
-            snapshot = rust_tests.record_snapshot(root, directory, "beta", "beta", "latest", "failure", 1)
-            self.assertEqual(snapshot["test"], {"outcome": "failure", "informational": True})
-            self.assertEqual(snapshot["compiler"]["verbose"], compiler.strip())
-            self.assertEqual(snapshot["dependencies"]["lock_sha256"], hashlib.sha256(lock).hexdigest())
-            self.assertEqual(snapshot["dependencies"]["resolution"], "latest")
-            self.assertEqual((directory / "Cargo.lock").read_bytes(), lock)
-            self.assertEqual(json.loads((directory / "metadata.json").read_text()), snapshot)
-            self.assertIn("::warning::", output.getvalue())
+    def test_snapshot_preserves_evidence_and_obeys_explicit_policy_instead_of_inferring_it(self):
+        for rust, informational in (("beta", False), ("stable", True), ("custom-toolchain", True)):
+            with self.subTest(rust=rust), tempfile.TemporaryDirectory() as temporary, \
+                 patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), \
+                 redirect_stdout(io.StringIO()) as output:
+                root = Path(temporary)
+                directory = root / "diagnostics"
+                directory.mkdir()
+                compiler = "rustc exact-version\nhost: x86_64-unknown-linux-gnu\n"
+                lock = b'version = 4\n[[package]]\nname = "example"\nversion = "1.2.3"\n'
+                (directory / "rustc.txt").write_text(compiler)
+                (directory / "test-output.txt").write_text("a real test failure\n")
+                (root / "Cargo.lock").write_bytes(lock)
+                snapshot = rust_tests.record_snapshot(
+                    root, directory, rust, "latest", "failure", 1, informational,
+                )
+                self.assertEqual(snapshot["test"], {"outcome": "failure", "informational": informational})
+                self.assertEqual(snapshot["compiler"]["verbose"], compiler.strip())
+                self.assertEqual(snapshot["dependencies"]["lock_sha256"], hashlib.sha256(lock).hexdigest())
+                self.assertEqual(snapshot["dependencies"]["resolution"], "latest")
+                self.assertEqual((directory / "Cargo.lock").read_bytes(), lock)
+                self.assertEqual(json.loads((directory / "metadata.json").read_text()), snapshot)
+                self.assertEqual("::warning::" in output.getvalue(), informational)
 
     def test_missing_setup_evidence_is_explicit_and_never_accepted_as_success(self):
         with tempfile.TemporaryDirectory() as temporary, redirect_stdout(io.StringIO()):
             root = Path(temporary)
             snapshot = rust_tests.record_snapshot(
-                root, root / "diagnostics", "stable", "stable", "minimal", "skipped", 1,
+                root, root / "diagnostics", "stable", "minimal", "skipped", 1, False,
             )
             self.assertEqual(snapshot["compiler"]["status"], "unavailable")
             self.assertEqual(snapshot["dependencies"]["status"], "unavailable")
             self.assertEqual(snapshot["test"]["outcome"], "skipped")
             with self.assertRaisesRegex(ValueError, "tests lack"):
                 rust_tests.record_snapshot(
-                    root, root / "diagnostics", "stable", "stable", "minimal", "success", 1,
+                    root, root / "diagnostics", "stable", "minimal", "success", 1, False,
                 )
 
-    def native_job(self, rust, steps, attempt=1, deps="latest"):
+    def native_job(self, rust, steps, attempt=1, deps="latest", owner="build"):
         self.next_job_id += 1
-        suite = "canary" if rust in {"beta", "nightly"} else "build"
         name = re.search(
             r"(?m)^    name: (.+)$", self.workflow.split("\n  test:\n", 1)[1],
-        ).group(1).replace("${{ matrix.rust.version }}", rust).replace("${{ matrix.deps }}", deps)
+        ).group(1).replace("${{ inputs.rust }}", rust).replace("${{ inputs.deps }}", deps)
         return {
-            "id": self.next_job_id, "name": f"{suite.title()} / Tests / {name}",
+            "id": self.next_job_id, "name": f"{owner.title()} / Tests / {name}",
             "run_attempt": attempt, "status": "completed", "conclusion": "failure",
             "steps": [{"name": step, "conclusion": "failure"} for step in steps],
         }
 
-    def run_report(self, job, *, missing=False, corrupt=False, additional=()):
+    def run_report(self, job, *, priorities="high", missing=False, corrupt=False, additional=()):
         calls = []
-        suite = job["name"].split(" / ", 1)[0].lower()
+        owner = job["name"].split(" / ", 1)[0].lower()
 
         def download(*arguments):
             calls.append(arguments)
             name = arguments[arguments.index("--name") + 1]
             if missing:
                 raise RuntimeError(f"No artifact {name} in run 123")
-            artifact_suite, channel, deps, attempt = name.split("-")
-            self.assertEqual(artifact_suite, suite)
-            corruption = corrupt.get(channel) if isinstance(corrupt, dict) else corrupt
+            self.assertTrue(name.startswith(f"{owner}-"))
+            rust, deps, attempt = name.removeprefix(f"{owner}-").rsplit("-", 2)
+            corruption = corrupt.get(rust) if isinstance(corrupt, dict) else corrupt
             destination = Path(arguments[arguments.index("--dir") + 1])
             destination.mkdir(parents=True)
             (destination / "rustc.txt").write_text("rustc exact-version\n")
@@ -141,7 +135,7 @@ class RustWorkflowTests(unittest.TestCase):
             lock = b"version = 4\n"
             (destination / "Cargo.lock").write_bytes(lock)
             snapshot = {
-                "channel": channel, "rust": "1.88" if channel == "msrv" else channel,
+                "rust": rust,
                 "producer_attempt": int(attempt),
                 "compiler": {"status": "recorded", "verbose": "rustc exact-version"},
                 "dependencies": {
@@ -155,6 +149,8 @@ class RustWorkflowTests(unittest.TestCase):
             }
             if corruption == "attempt":
                 snapshot["producer_attempt"] -= 1
+            elif corruption == "rust":
+                snapshot["rust"] = "another-toolchain"
             elif corruption == "shape":
                 snapshot["compiler"] = {}
             elif corruption == "status_type":
@@ -178,13 +174,9 @@ class RustWorkflowTests(unittest.TestCase):
             (destination / "metadata.json").write_text(json.dumps(snapshot))
             return ""
 
-        wrapper = self.workflow_text(f"{suite}.yaml")
-        reporting_name = re.search(
-            r"(?m)^    name: (.+)$", wrapper.split("\n  notify:\n", 1)[1],
-        ).group(1)
-        reporting_argument = re.search(r'--reporter-job "([^"]+)"', wrapper).group(1)
+        reporting_argument = f"Report {owner.title()} failures"
         reporter = {
-            "id": 2, "name": f"{suite.title()} / {reporting_name}",
+            "id": 2, "name": f"{owner.title()} / {reporting_argument}",
             "status": "in_progress", "conclusion": None, "steps": [],
         }
         unrelated = {
@@ -196,24 +188,29 @@ class RustWorkflowTests(unittest.TestCase):
              patch.object(rust_tests.workflow, "publish") as publisher, \
              redirect_stderr(io.StringIO()):
             result = rust_tests.report_failures(
-                "owner/repository", 123, Path(temporary), "1.88", reporting_argument, suite,
+                "owner/repository", 123, Path(temporary), reporting_argument, owner, priorities,
             )
         return result, publisher.call_args_list, calls
 
-    def test_each_arm_has_its_own_bug_and_supported_or_prerelease_urgency(self):
-        for rust, channel, priority in (
-            ("1.88", "msrv", "high"), ("stable", "stable", "high"),
-            ("beta", "beta", "medium"), ("nightly", "nightly", "low"),
+    def test_each_arm_has_its_own_bug_with_caller_owned_urgency(self):
+        for owner, rust, priority in (
+            ("build", "1.88", "high"), ("build", "stable", "high"),
+            ("canary", "beta", "medium"), ("canary", "nightly", "low"),
         ):
-            with self.subTest(channel=channel):
-                result, reports, _ = self.run_report(self.native_job(rust, ["Test"]))
+            wrapper = self.workflow_text(f"{owner}.yaml")
+            configured = re.search(r"--priorities '([^']+)'", wrapper)
+            priorities = json.loads(configured[1]) if configured else re.search(
+                r"--priority (\w+)", wrapper,
+            )[1]
+            with self.subTest(rust=rust):
+                result, reports, _ = self.run_report(
+                    self.native_job(rust, ["Test"], owner=owner), priorities=priorities,
+                )
                 self.assertEqual(result, 0)
                 self.assertEqual(len(reports), 1)
-                suite = "canary" if channel in {"beta", "nightly"} else "build"
-                arm = channel if suite == "canary" else f"{channel}:latest"
-                self.assertEqual(reports[0].args[1], f"workflow:{suite}:{arm}:checks")
+                self.assertEqual(reports[0].args[1], f"workflow:{owner}:{rust}:latest:checks")
                 self.assertEqual(set(reports[0].args[3]), {
-                    "ci-failure", f"workflow:{suite}", f"priority:{priority}",
+                    "ci-failure", f"workflow:{owner}", f"priority:{priority}",
                 })
                 self.assertEqual(reports[0].args[4], "Bug")
                 self.assertNotIn("compiler", reports[0].args[5])
@@ -221,6 +218,21 @@ class RustWorkflowTests(unittest.TestCase):
                     reports[0].kwargs["report"]["diagnostics"]["compiler"]["verbose"],
                     "rustc exact-version",
                 )
+
+    def test_new_caller_and_toolchain_need_no_shared_component_changes(self):
+        result, reports, downloads = self.run_report(
+            self.native_job("custom-toolchain", ["Test"], owner="example"),
+            priorities={"custom-toolchain": "low"},
+        )
+        self.assertEqual(result, 0)
+        self.assertEqual(reports[0].args[1], "workflow:example:custom-toolchain:latest:checks")
+        self.assertIn("priority:low", reports[0].args[3])
+        self.assertIn("example-custom-toolchain-latest-1", downloads[0])
+
+    def test_missing_priority_is_an_error_not_an_inferred_channel_policy(self):
+        for priorities in ({}, {"nightly": []}, "invalid"):
+            with self.subTest(priorities=priorities), self.assertRaisesRegex(ValueError, "caller-supplied priority"):
+                self.run_report(self.native_job("nightly", ["Test"]), priorities=priorities)
 
     def test_build_dependency_endpoints_have_distinct_artifacts_and_issue_identities(self):
         identities = []
@@ -241,7 +253,7 @@ class RustWorkflowTests(unittest.TestCase):
             with self.subTest(rust=rust):
                 result, reports, downloads = self.run_report(
                     self.native_job(rust, ["Test"]),
-                    additional=[self.native_job(unrelated_rust, ["Test"])],
+                    additional=[self.native_job(unrelated_rust, ["Test"], owner="unrelated")],
                 )
                 self.assertEqual(result, 0)
                 self.assertEqual(len(reports), 1)
@@ -276,7 +288,7 @@ class RustWorkflowTests(unittest.TestCase):
     def test_new_producer_missing_or_mismatched_evidence_is_not_a_stale_success(self):
         cases = [{"missing": True}] + [
             {"corrupt": case} for case in (
-                "attempt", "shape", "status_type", "outcome_type", "outcome_value", "resolution",
+                "attempt", "rust", "shape", "status_type", "outcome_type", "outcome_value", "resolution",
                 "missing_compiler", "missing_lock", "missing_output", "wrong_compiler", "wrong_lock",
             )
         ]
@@ -302,21 +314,21 @@ class RustWorkflowTests(unittest.TestCase):
                     self.assertIn("inputs.dry_run != true", condition)
                     with self.assertRaisesRegex(ValueError, "cannot publish"):
                         rust_tests.report_failures(
-                            "owner/repository", 123, Path("unused"), "1.88",
-                            f"Report {suite.title()} failures", suite,
+                            "owner/repository", 123, Path("unused"),
+                            f"Report {suite.title()} failures", suite, "high",
                         )
                 github.assert_not_called()
 
     def test_malformed_evidence_does_not_skip_other_failed_arms(self):
         result, reports, downloads = self.run_report(
-            self.native_job("beta", ["Test"]), corrupt={"beta": "status_type"},
-            additional=[self.native_job("nightly", ["Test"])],
+            self.native_job("beta", ["Test"], owner="canary"), corrupt={"beta": "status_type"},
+            additional=[self.native_job("nightly", ["Test"], owner="canary")],
         )
         self.assertEqual(result, 1)
         self.assertEqual([report.args[1] for report in reports], [
-            "workflow:canary:beta:checks",
-            "workflow:canary:beta:infrastructure",
-            "workflow:canary:nightly:checks",
+            "workflow:canary:beta:latest:checks",
+            "workflow:canary:beta:latest:infrastructure",
+            "workflow:canary:nightly:latest:checks",
         ])
         self.assertIn("canary-nightly-latest-1", downloads[1])
 
@@ -324,7 +336,7 @@ class RustWorkflowTests(unittest.TestCase):
         text = self.workflow
         self.assertNotRegex(text, r"(?m)^    continue-on-error:")
         test = text.split("    - name: Test\n", 1)[1].split("\n    - name:", 1)[0]
-        self.assertIn("continue-on-error: ${{ steps.policy.outputs.informational == 'true' }}", test)
+        self.assertIn("continue-on-error: ${{ inputs.informational }}", test)
         self.assertIn("make -j test 2>&1 | tee", test)
         self.assertIn("shell: bash", test)
         self.assertIn("steps.test.outcome", text)

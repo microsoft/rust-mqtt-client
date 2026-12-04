@@ -21,9 +21,18 @@ permissions:
 jobs:
   test:
     name: Tests
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep "1.88" in sync with `rust-version` in Cargo.toml.
+        rust: ["1.88", "stable"]
+        deps: ["latest", "minimal"]
     uses: ./.github/workflows/rust-tests.yaml
     with:
-      dry_run: ${{ inputs.dry_run == true }}
+      rust: ${{ matrix.rust }}
+      deps: ${{ matrix.deps }}
+      artifact_prefix: build
+      informational: false
 
   notify:
     name: Report Build failures
@@ -51,7 +60,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         DRY_RUN: ${{ inputs.dry_run == true }}
       run: |
-        python3 -B .github/scripts/rust_tests.py report --suite build \
+        python3 -B .github/scripts/rust_tests.py report --workflow build --priority high \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
           --reporter-job "Report Build failures" \
           --directory "$RUNNER_TEMP/build-evidence"

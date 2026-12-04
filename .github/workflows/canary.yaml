@@ -33,10 +33,16 @@ env:
 jobs:
   test:
     name: Tests
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ["beta", "nightly"]
     uses: ./.github/workflows/rust-tests.yaml
     with:
-      prerelease: true
-      dry_run: ${{ inputs.dry_run == true }}
+      rust: ${{ matrix.rust }}
+      deps: latest
+      artifact_prefix: canary
+      informational: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
 
   notify:
     name: Report Canary failures
@@ -64,7 +70,8 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         DRY_RUN: ${{ inputs.dry_run == true }}
       run: |
-        python3 -B .github/scripts/rust_tests.py report --suite canary \
+        python3 -B .github/scripts/rust_tests.py report --workflow canary \
+          --priorities '{"beta":"medium","nightly":"low"}' \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
           --reporter-job "Report Canary failures" \
           --directory "$RUNNER_TEMP/canary-evidence"
