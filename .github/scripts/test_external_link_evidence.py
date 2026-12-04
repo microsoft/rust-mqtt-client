@@ -128,7 +128,7 @@ class ExternalLinkEvidenceTests(unittest.TestCase):
                 {"evidence_error": "invalid JSON"},
             )
 
-    def test_notifier_retry_reuses_the_producers_failure_evidence(self):
+    def test_retries_use_the_actual_producers_failure_evidence(self):
         workflow = (Path(__file__).parents[1] / "workflows/external-links.yaml").read_text()
         upload = workflow.split("    - name: Preserve failure evidence\n", 1)[1].split("  notify:", 1)[0]
         download = workflow.split("    - name: Download failure evidence\n", 1)[1].split(
@@ -136,7 +136,18 @@ class ExternalLinkEvidenceTests(unittest.TestCase):
         )[0]
         uploaded = re.search(r"(?m)^        name: (.+)$", upload).group(1)
         downloaded = re.search(r"(?m)^        name: (.+)$", download).group(1)
+        output = re.search(r"(?m)^      report_artifact: (.+)$", workflow).group(1)
+        original_output = output.replace("${{ github.run_attempt }}", "1")
         producer_artifacts = {uploaded.replace("${{ github.run_attempt }}", "1"): "URL evidence"}
-        notifier_retry = downloaded.replace("${{ github.run_attempt }}", "2")
+        notifier_retry = downloaded.replace(
+            "${{ needs.links.outputs.report_artifact }}", original_output,
+        ).replace("${{ github.run_attempt }}", "2")
         self.assertIn(notifier_retry, producer_artifacts)
-        self.assertIn("overwrite: true", upload)
+
+        retried_output = output.replace("${{ github.run_attempt }}", "2")
+        after_producer_retry = downloaded.replace(
+            "${{ needs.links.outputs.report_artifact }}", retried_output,
+        ).replace("${{ github.run_attempt }}", "3")
+        self.assertNotIn(after_producer_retry, producer_artifacts)
+        producer_artifacts[uploaded.replace("${{ github.run_attempt }}", "2")] = "New URL evidence"
+        self.assertEqual(producer_artifacts[after_producer_retry], "New URL evidence")
