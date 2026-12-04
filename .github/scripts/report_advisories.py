@@ -13,7 +13,8 @@ import sys
 
 from github_api import gh
 from issue_reporting import (
-    annotate_failure, ensure_labels, publish_changed_failure, update_issue_metadata, workflow_authored,
+    annotate_failure, ensure_labels, failure_state, latest_failure_state, publish_changed_failure,
+    update_issue_metadata, workflow_authored,
 )
 
 
@@ -38,7 +39,6 @@ ADVISORY_ISSUE_TYPE = "Task"
 REVIEW_LABEL = "copilot-risk-review"
 REVIEW_STATE = re.compile(r"<!-- dependency-advisory-review:(\{[^\n]*\}) -->")
 REVIEW_WORKFLOW_ID = "advisory-risk-review"
-LEGACY_WORKFLOW_MARKER = f"<!-- gh-aw-workflow-id: {REVIEW_WORKFLOW_ID} -->"
 
 
 @dataclass
@@ -57,8 +57,6 @@ class Scan:
 
 
 def from_review_workflow(body):
-    if LEGACY_WORKFLOW_MARKER in body:
-        return True
     for marker in re.findall(r"<!--\s*gh-aw-agentic-workflow:(.*?)-->", body, re.DOTALL):
         workflow_ids = []
         for field in marker.split(","):
@@ -557,15 +555,15 @@ def current_scan(issue, comments):
         reports, key=lambda comment: (comment["created_at"], comment["id"]),
     ) if reports else issue
     body = published["body"] or ""
-    if REPORT_START in body or REPORT_END in body:
-        match = re.search(
-            re.escape(REPORT_START) + r"\n(.*?)\n" + re.escape(REPORT_END),
-            body, re.DOTALL,
-        )
-        if match is None:
-            raise ValueError(f"Invalid generated scan report for {key}")
-        return {**published, "body": match.group(1)}
-    return published if reports else None
+    match = re.search(
+        re.escape(REPORT_START) + r"\n(.*?)\n" + re.escape(REPORT_END),
+        body, re.DOTALL,
+    )
+    if match is None:
+        raise ValueError(f"Invalid generated scan report for {key}")
+    if key == "scan-failure" and failure_state(body, "dependency-advisory:scan-failure") is None:
+        raise ValueError(f"Missing generated failure-report state for {key}")
+    return {**published, "body": match.group(1)}
 
 
 def ensure_review_labels(repository):
@@ -622,15 +620,18 @@ def publish_issues(issues, repository):
             print(f"Created {issue.key}: {current['html_url']}")
         else:
             current = matches[0]
-            update_issue_metadata(gh, repository, current, labels, issue_type)
         number = str(current["number"])
         comments = issue_comments(repository, number)
+        if issue.key == "scan-failure":
+            latest_failure_state(current, comments, "dependency-advisory:scan-failure")
         published = current_scan(current, comments)
-        changed = published is None or published["body"].strip() != issue.report.strip()
+        changed = published["body"].strip() != issue.report.strip()
         state = issue.review
-        if issue.review and published is not None:
+        if issue.review:
             previous = review_state(published["body"], issue.key)
-            changed = previous is None or previous["fingerprint"] != issue.review["fingerprint"]
+            if previous is None:
+                raise ValueError(f"Issue #{number} lacks dependency review metadata")
+            changed = previous["fingerprint"] != issue.review["fingerprint"]
             if not changed:
                 state = previous
         # Queue the work before publishing its fingerprint so interrupted updates can retry.
@@ -653,13 +654,14 @@ def publish_issues(issues, repository):
                 gh, repository, current, comments,
                 identity="dependency-advisory:scan-failure",
                 evidence=scan_failure_evidence(issue.report), body=comment_body,
-                previous_evidence=scan_failure_evidence(published["body"]) if published else None,
             )
         elif changed:
             gh(
                 "api", "--method", "POST", f"repos/{repository}/issues/{number}/comments",
                 "--input", "-", body=json.dumps({"body": comment_body}),
             )
+        if matches:
+            update_issue_metadata(gh, repository, current, labels, issue_type)
         print(f"Updated {issue.key}: {current['html_url']}")
 
 

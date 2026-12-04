@@ -9,8 +9,8 @@ from pathlib import Path
 import sys
 
 from issue_reporting import (
-    FAILURE_STATE, InvalidFailureState, annotate_failure, ensure_labels, failure_state,
-    publish_changed_failure, update_issue_metadata, workflow_authored,
+    InvalidFailureState, annotate_failure, ensure_labels, failure_state,
+    latest_failure_state, publish_changed_failure, update_issue_metadata, workflow_authored,
 )
 from report_advisories import gh, issue_comments
 
@@ -83,7 +83,7 @@ def publish(
             try:
                 state = failure_state(issue.get("body"), identity)
             except InvalidFailureState as error:
-                if error.identity == identity or issue["title"] == title:
+                if error.identity == identity:
                     raise
                 print(
                     f"Warning: ignoring unidentified malformed failure state on issue "
@@ -91,14 +91,16 @@ def publish(
                     file=sys.stderr,
                 )
                 continue
-            if state is not None or (
-                issue["title"] == title and FAILURE_STATE.search(issue.get("body") or "") is None
-            ):
+            if state is not None:
                 matches.append(issue)
     opened = [issue for issue in matches if issue["state"] == "open"]
     if len(opened) > 1:
         raise ValueError("Multiple open tracking issues match the workflow failure")
     issue = opened[0] if opened else max(matches, key=lambda item: item["id"], default=None)
+    comments = []
+    if issue is not None:
+        comments = issue_comments(repository, issue["number"])
+        latest_failure_state(issue, comments, identity)
     ensure_labels(gh, repository, labels)
     details = json.dumps(evidence if report is None else report, sort_keys=True, indent=2)
     if len(details) > 48000:
@@ -123,7 +125,7 @@ def publish(
     if issue["state"] == "closed":
         gh("issue", "reopen", str(issue["number"]), "--repo", repository)
     publish_changed_failure(
-        gh, repository, issue, issue_comments(repository, issue["number"]),
+        gh, repository, issue, comments,
         identity=identity, evidence=evidence, body=body,
     )
     update_issue_metadata(

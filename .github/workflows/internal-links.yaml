@@ -1,5 +1,5 @@
 # Repository files and Markdown heading anchors are always checked offline.
-# External URL availability belongs to external-links.yaml's nightly schedule.
+# External URL availability belongs to external-links.yaml's daily schedule.
 name: 'Internal links'
 
 on:

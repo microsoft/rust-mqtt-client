@@ -105,13 +105,11 @@ def failure_state(body, identity):
             continue
         if (
             not isinstance(state, dict)
-            or set(state) not in (
-                {"identity", "fingerprint"}, {"identity", "fingerprint", "recurrence"},
-            )
+            or set(state) != {"identity", "fingerprint", "recurrence"}
             or not isinstance(state["identity"], str)
             or not isinstance(state["fingerprint"], str)
             or re.fullmatch(r"[0-9a-f]{64}", state["fingerprint"]) is None
-            or type(state.get("recurrence", 0)) is not int or state.get("recurrence", 0) < 0
+            or type(state["recurrence"]) is not int or state["recurrence"] < 0
         ):
             if owner == identity:
                 raise InvalidFailureState("Invalid generated failure-report state", identity)
@@ -154,23 +152,25 @@ def latest_reopening(github, repository, number):
     return latest["id"]
 
 
+def latest_failure_state(issue, comments, identity):
+    reports = []
+    for item in [issue, *comments]:
+        if workflow_authored(item):
+            state = failure_state(item.get("body"), identity)
+            if state is not None:
+                reports.append((item, state))
+    if not reports:
+        raise InvalidFailureState("Missing generated failure-report state", identity)
+    return max(reports, key=lambda report: (report[0]["created_at"], report[0]["id"]))[1]
+
+
 def publish_changed_failure(
-    github, repository, issue, comments, *, identity, evidence, body, previous_evidence=None,
+    github, repository, issue, comments, *, identity, evidence, body,
 ):
-    reports = [
-        item for item in [issue, *comments]
-        if workflow_authored(item) and failure_state(item.get("body"), identity) is not None
-    ]
-    latest = max(reports, key=lambda item: (item["created_at"], item["id"])) if reports else None
-    previous = failure_state(latest["body"], identity)["fingerprint"] if latest else (
-        failure_fingerprint(identity, previous_evidence) if previous_evidence is not None else None
-    )
+    previous = latest_failure_state(issue, comments, identity)
     current = failure_fingerprint(identity, evidence)
     recurrence = latest_reopening(github, repository, issue["number"])
-    reported_recurrence = (
-        failure_state(latest["body"], identity).get("recurrence", 0) if latest else 0
-    )
-    if previous == current and reported_recurrence == recurrence and issue["state"] == "open":
+    if previous["fingerprint"] == current and previous["recurrence"] == recurrence and issue["state"] == "open":
         print(f"Failure evidence unchanged for #{issue['number']}; no comment posted.")
         return False
     github(

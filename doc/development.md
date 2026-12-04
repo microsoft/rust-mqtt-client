@@ -198,10 +198,6 @@ PR/dry-run self-validation still executes every arm. Only beta/nightly's Test
 step is informational there, with its real outcome preserved in warnings,
 summaries, and artifacts. Supported tests and all setup/evidence steps remain
 required; the generic required-check aggregator is unchanged.
-After deployment to the default branch, migrate or triage any open
-`workflow:nightly` issues before deleting that obsolete label. The new workflow
-does not recreate it or silently reuse an unscoped legacy issue for an urgent
-supported-version failure.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still

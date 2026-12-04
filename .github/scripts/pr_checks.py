@@ -21,7 +21,7 @@ CHECKS = {
     "interop": "Interop",
     "infrastructure": "Infrastructure validation",
     "links": "Internal links",
-    "nightly": "Canary self-validation",
+    "canary": "Canary self-validation",
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
     "release_preparation": "Release preparation",
@@ -54,11 +54,11 @@ AGENTIC_INPUTS = {
 PR_INPUTS = {
     "links": {".github/workflows/internal-links.yaml"},
     "infrastructure": {
-        ".github/workflows/advisory-tests.yaml", ".github/workflows/interop.yaml",
+        ".github/workflows/infrastructure.yaml", ".github/workflows/interop.yaml",
         ".github/workflows/internal-links.yaml", ".github/workflows/external-links.yaml",
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
-    "nightly": {
+    "canary": {
         ".github/workflows/canary.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
     },
@@ -90,7 +90,7 @@ PR_INPUTS = {
 
 LINT_INPUTS = {
     ".github/scripts/lint_infra.py", ".github/requirements-lint.txt",
-    ".github/workflows/advisory-tests.yaml", *ROUTING_INPUTS,
+    ".github/workflows/infrastructure.yaml", *ROUTING_INPUTS,
 }
 
 
@@ -191,7 +191,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
         if lintable_path(path) or path in LINT_INPUTS:
             selected["infrastructure"] = True
         if path.startswith(".cargo/"):
-            selected["nightly"] = True
+            selected["canary"] = True
             selected["advisories"] = True
     if event == "push":
         return {

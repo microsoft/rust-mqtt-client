@@ -139,7 +139,7 @@ class ReviewAdvisoriesTests(unittest.TestCase):
     def test_ineligible_reports_do_not_count_as_overflow(self):
         for number in range(1, 11):
             self.add_finding(number, complete=number != 6)
-        self.issues[7]["body"] = "<!-- dependency-advisory:RUSTSEC-2026-0007 -->"
+        self.issues[7]["pull_request"] = {}
         self.issues[8]["state"] = "closed"
         self.issues[9]["user"]["login"] = "maintainer"
         self.issues[10]["labels"] = [{"name": ADVISORY_LABEL}]
@@ -179,7 +179,7 @@ class ReviewAdvisoriesTests(unittest.TestCase):
         self.assertIn({"name": REVIEW_LABEL}, self.issues[5]["labels"])
 
     def test_stale_or_unsafe_assessment_stops_continuation(self):
-        for reason in ("stale", "author", "workflow", "threat-detected", "threat-engine-error"):
+        for reason in ("stale", "author", "workflow", "provenance", "threat-detected", "threat-engine-error"):
             with self.subTest(reason=reason):
                 self.issues.clear()
                 self.comments.clear()
@@ -195,6 +195,11 @@ class ReviewAdvisoriesTests(unittest.TestCase):
                 elif reason == "workflow":
                     comment["body"] = comment["body"].replace(
                         "workflow_id: advisory-risk-review", "workflow_id: unrelated",
+                    )
+                elif reason == "provenance":
+                    comment["body"] = comment["body"].replace(
+                        "<!-- gh-aw-agentic-workflow: workflow_id: advisory-risk-review -->",
+                        "<!-- gh-aw-workflow-id: advisory-risk-review -->",
                     )
                 else:
                     comment["body"] += f"\n<!-- gh-aw-{reason} -->"
@@ -256,6 +261,28 @@ class ReviewAdvisoriesTests(unittest.TestCase):
         self.add_finding(1, complete=False)
         with self.assertRaisesRegex(ValueError, "requires an existing finding with a complete saved scan report"):
             self.prepare(dry_run=True)
+
+    def test_owned_report_requires_the_current_envelope(self):
+        self.add_finding(1)
+        self.issues[1]["body"] = self.issues[1]["body"].replace(
+            f"{REPORT_START}\n", "",
+        ).replace(f"\n{REPORT_END}", "")
+        with self.assertRaisesRegex(ValueError, "Invalid generated scan report"):
+            self.prepare()
+        self.assertIn({"name": REVIEW_LABEL}, self.issues[1]["labels"])
+        self.assertEqual(self.dispatches, [])
+
+    def test_finalization_rejects_missing_review_metadata(self):
+        self.add_finding(1)
+        _, queue = self.prepare()
+        self.issues[1]["body"] = (
+            f"<!-- dependency-advisory:{queue[0]['advisory_key']} -->\n"
+            f"{REPORT_START}\nMissing review metadata.\n{REPORT_END}"
+        )
+        with self.assertRaisesRegex(ValueError, "lacks dependency review metadata"):
+            review.finalize(REPOSITORY, queue)
+        self.assertIn({"name": REVIEW_LABEL}, self.issues[1]["labels"])
+        self.assertEqual(self.dispatches, [])
 
     def test_dry_run_finalization_never_reads_or_mutates_github(self):
         self.add_finding(1)
