@@ -54,10 +54,18 @@ jobs:
     - name: Test infrastructure scripts
       run: make test-infra
 
-    - name: Install automation validators
-      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-      with:
-        tool: actionlint@1.7.12
+    - name: Install actionlint
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tools="$RUNNER_TEMP/actionlint-v1.7.12"
+        mkdir -p "$tools"
+        gh release download v1.7.12 --repo rhysd/actionlint \
+          --pattern actionlint_1.7.12_linux_amd64.tar.gz \
+          --pattern actionlint_1.7.12_checksums.txt --dir "$tools"
+        (cd "$tools" && sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt)
+        tar -xzf "$tools/actionlint_1.7.12_linux_amd64.tar.gz" -C "$tools"
+        echo "$tools" >> "$GITHUB_PATH"
     - name: Install ShellCheck
       env:
         GH_TOKEN: ${{ github.token }}
