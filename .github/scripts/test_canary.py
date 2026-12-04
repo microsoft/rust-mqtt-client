@@ -18,6 +18,7 @@ import canary
 class CanaryTests(unittest.TestCase):
     def setUp(self):
         self.workflow = (Path(__file__).parents[1] / "workflows/canary.yaml").read_text()
+        self.next_job_id = 10
         environment = patch.dict(os.environ, {
             "GITHUB_EVENT_NAME": "schedule", "DRY_RUN": "false",
         }, clear=True)
@@ -47,6 +48,7 @@ class CanaryTests(unittest.TestCase):
             compiler = "rustc 1.99.0-beta.1 (example)\nhost: x86_64-unknown-linux-gnu\n"
             lock = b'version = 4\n[[package]]\nname = "example"\nversion = "1.2.3"\n'
             (directory / "rustc.txt").write_text(compiler)
+            (directory / "test-output.txt").write_text("a real test failure\n")
             (root / "Cargo.lock").write_bytes(lock)
             snapshot = canary.record_snapshot(root, directory, "beta", "beta", "failure", 1)
             self.assertEqual(snapshot["test"], {"outcome": "failure", "informational": True})
@@ -63,20 +65,21 @@ class CanaryTests(unittest.TestCase):
             self.assertEqual(snapshot["compiler"]["status"], "unavailable")
             self.assertEqual(snapshot["dependencies"]["status"], "unavailable")
             self.assertEqual(snapshot["test"]["outcome"], "skipped")
-            with self.assertRaisesRegex(ValueError, "Successful tests lack"):
+            with self.assertRaisesRegex(ValueError, "tests lack"):
                 canary.record_snapshot(root, root / "diagnostics", "stable", "stable", "success", 1)
 
     def native_job(self, rust, steps, attempt=1):
+        self.next_job_id += 1
         name = re.search(
             r"(?m)^    name: (.+)$", self.workflow.split("\n  test:\n", 1)[1],
         ).group(1).replace("${{ matrix.rust }}", rust)
         return {
-            "id": 1, "name": f"Canary / {name}",
+            "id": self.next_job_id, "name": f"Canary / {name}",
             "run_attempt": attempt, "status": "completed", "conclusion": "failure",
             "steps": [{"name": step, "conclusion": "failure"} for step in steps],
         }
 
-    def run_report(self, job, *, missing=False, corrupt=False):
+    def run_report(self, job, *, missing=False, corrupt=False, additional=()):
         calls = []
 
         def download(*arguments):
@@ -85,19 +88,43 @@ class CanaryTests(unittest.TestCase):
             if missing:
                 raise RuntimeError(f"No artifact {name} in run 123")
             channel, attempt = name.removeprefix("canary-").rsplit("-", 1)
+            corruption = corrupt.get(channel) if isinstance(corrupt, dict) else corrupt
             destination = Path(arguments[arguments.index("--dir") + 1])
             destination.mkdir(parents=True)
+            (destination / "rustc.txt").write_text("rustc exact-version\n")
+            (destination / "test-output.txt").write_text("captured test output\n")
+            lock = b"version = 4\n"
+            (destination / "Cargo.lock").write_bytes(lock)
             snapshot = {
                 "channel": channel, "rust": "1.88" if channel == "msrv" else channel,
                 "producer_attempt": int(attempt),
                 "compiler": {"status": "recorded", "verbose": "rustc exact-version"},
-                "dependencies": {"status": "recorded", "lock_sha256": "example-lock"},
-                "test": {"outcome": "failure", "informational": False},
+                "dependencies": {"status": "recorded", "lock_sha256": hashlib.sha256(lock).hexdigest()},
+                "test": {
+                    "outcome": "failure" if any(step["name"] == "Test" for step in job["steps"]) else "skipped",
+                    "informational": False,
+                },
             }
-            if corrupt == "attempt":
+            if corruption == "attempt":
                 snapshot["producer_attempt"] -= 1
-            elif corrupt == "shape":
+            elif corruption == "shape":
                 snapshot["compiler"] = {}
+            elif corruption == "status_type":
+                snapshot["compiler"]["status"] = []
+            elif corruption == "outcome_type":
+                snapshot["test"]["outcome"] = {}
+            elif corruption == "outcome_value":
+                snapshot["test"]["outcome"] = "success"
+            elif corruption == "missing_compiler":
+                (destination / "rustc.txt").unlink()
+            elif corruption == "missing_lock":
+                (destination / "Cargo.lock").unlink()
+            elif corruption == "missing_output":
+                (destination / "test-output.txt").unlink()
+            elif corruption == "wrong_compiler":
+                (destination / "rustc.txt").write_text("a different compiler\n")
+            elif corruption == "wrong_lock":
+                (destination / "Cargo.lock").write_bytes(b"a different dependency lock\n")
             (destination / "metadata.json").write_text(json.dumps(snapshot))
             return ""
 
@@ -113,7 +140,7 @@ class CanaryTests(unittest.TestCase):
             **job, "id": 3, "name": "Source / Test (rust stable)",
         }
         with tempfile.TemporaryDirectory() as temporary, \
-             patch.object(canary.workflow, "workflow_jobs", return_value=[job, reporter, unrelated]), \
+             patch.object(canary.workflow, "workflow_jobs", return_value=[job, *additional, reporter, unrelated]), \
              patch.object(canary.workflow, "gh", side_effect=download), \
              patch.object(canary.workflow, "publish") as publisher, \
              redirect_stderr(io.StringIO()):
@@ -169,7 +196,13 @@ class CanaryTests(unittest.TestCase):
         self.assertEqual(reports[0].kwargs["report"]["diagnostics"]["producer_attempt"], 1)
 
     def test_new_producer_missing_or_mismatched_evidence_is_not_a_stale_success(self):
-        for options in ({"missing": True}, {"corrupt": "attempt"}, {"corrupt": "shape"}):
+        cases = [{"missing": True}] + [
+            {"corrupt": case} for case in (
+                "attempt", "shape", "status_type", "outcome_type", "outcome_value",
+                "missing_compiler", "missing_lock", "missing_output", "wrong_compiler", "wrong_lock",
+            )
+        ]
+        for options in cases:
             with self.subTest(options=options):
                 result, reports, downloads = self.run_report(
                     self.native_job("stable", ["Test"], attempt=2), **options,
@@ -190,6 +223,19 @@ class CanaryTests(unittest.TestCase):
                     )
                 github.assert_not_called()
 
+    def test_malformed_evidence_does_not_skip_other_failed_arms(self):
+        result, reports, downloads = self.run_report(
+            self.native_job("1.88", ["Test"]), corrupt={"msrv": "status_type"},
+            additional=[self.native_job("beta", ["Test"])],
+        )
+        self.assertEqual(result, 1)
+        self.assertEqual([report.args[1] for report in reports], [
+            "workflow:compatibility:msrv:checks",
+            "workflow:compatibility:msrv:infrastructure",
+            "workflow:compatibility:beta:checks",
+        ])
+        self.assertIn("canary-beta-1", downloads[1])
+
     def test_workflow_tolerates_only_the_test_step_using_the_selected_policy(self):
         text = self.workflow
         self.assertNotRegex(text, r"(?m)^    continue-on-error:")
@@ -197,3 +243,4 @@ class CanaryTests(unittest.TestCase):
         self.assertIn("continue-on-error: ${{ steps.policy.outputs.informational == 'true' }}", test)
         self.assertIn("make -j test 2>&1 | tee", test)
         self.assertIn("shell: bash", test)
+        self.assertIn("steps.test.outcome", text)

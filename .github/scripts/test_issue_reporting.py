@@ -84,6 +84,11 @@ class FailureCommentTests(unittest.TestCase):
 
 
 class WorkflowFailureTests(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule", "DRY_RUN": "false"})
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def test_job_evidence_is_scoped_to_its_reusable_invocation(self):
         jobs = [
             {"id": 1, "name": "Source / Test", "status": "completed", "conclusion": "failure",

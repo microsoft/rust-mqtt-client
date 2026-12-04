@@ -308,6 +308,7 @@ class ScanFailurePublicationTests(unittest.TestCase):
     def test_same_failure_on_another_run_does_not_comment_but_changed_failure_does(self):
         repository = "owner/repository"
         previous = report.render_issues({}, ["latest: same timeout"], "https://example.test/runs/1")[0]
+        previous.report = previous.report.replace("Canary test failures.", "Nightly test failures.", 1)
         current = {
             "number": 1, "id": 1, "state": "open", "html_url": "https://example.test/issues/1",
             "created_at": "2026-01-01T00:00:00Z", "user": {"login": "github-actions[bot]"},

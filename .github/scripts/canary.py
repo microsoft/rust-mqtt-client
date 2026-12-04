@@ -64,12 +64,15 @@ def record_snapshot(workspace, directory, channel, rust, outcome, attempt):
         print(summary)
     if outcome == "failure" and snapshot["test"]["informational"]:
         print(f"::warning::{CHANNELS[channel][0]} tests failed; informational in PR/dry-run validation.")
-    if outcome == "success" and (not compiler or dependencies["status"] != "recorded"):
-        raise ValueError("Successful tests lack compiler or dependency evidence")
+    if outcome != "skipped" and (not compiler or not (directory / "test-output.txt").is_file()):
+        raise ValueError("Executed tests lack compiler or test-output evidence")
+    if outcome == "success" and dependencies["status"] != "recorded":
+        raise ValueError("Successful tests lack dependency evidence")
     return snapshot
 
 
-def read_snapshot(repository, run_id, directory, channel, rust, attempt):
+def read_snapshot(repository, run_id, directory, channel, rust, producer):
+    attempt = producer.get("run_attempt")
     if type(attempt) is not int or attempt < 1:
         raise ValueError("Native job metadata does not identify a positive producer attempt")
     artifact = f"canary-{channel}-{attempt}"
@@ -85,24 +88,43 @@ def read_snapshot(repository, run_id, directory, channel, rust, attempt):
         raise ValueError("Canary diagnostics do not match the failed native producer")
     for field, value in (("compiler", "verbose"), ("dependencies", "lock_sha256")):
         section = snapshot.get(field)
-        if not isinstance(section, dict) or section.get("status") not in {"recorded", "unavailable"}:
+        if not isinstance(section, dict) or not isinstance(section.get("status"), str) or (
+            section["status"] not in {"recorded", "unavailable"}
+        ):
             raise ValueError(f"Invalid Canary {field} evidence")
         if section["status"] == "recorded" and (
             not isinstance(section.get(value), str) or not section[value].strip()
         ):
             raise ValueError(f"Missing recorded Canary {field} evidence")
+    if snapshot["compiler"]["status"] == "recorded":
+        if (destination / "rustc.txt").read_text().strip() != snapshot["compiler"]["verbose"]:
+            raise ValueError("Recorded compiler evidence does not match rustc.txt")
+    if snapshot["dependencies"]["status"] == "recorded":
+        digest = hashlib.sha256((destination / "Cargo.lock").read_bytes()).hexdigest()
+        if digest != snapshot["dependencies"]["lock_sha256"]:
+            raise ValueError("Recorded dependency hash does not match Cargo.lock")
     test = snapshot.get("test")
-    if not isinstance(test, dict) or test.get("outcome") not in {
+    if not isinstance(test, dict) or not isinstance(test.get("outcome"), str) or test["outcome"] not in {
         "success", "failure", "skipped", "cancelled",
     } or type(test.get("informational")) is not bool:
         raise ValueError("Invalid Canary test outcome evidence")
+    native_tests = [step for step in producer["steps"] if step["name"] == "Test"]
+    if len(native_tests) > 1:
+        raise ValueError("Native producer has ambiguous Test steps")
+    expected = native_tests[0]["conclusion"] if native_tests else "skipped"
+    if expected == "timed_out":
+        expected = "failure"
+    if test["outcome"] != expected:
+        raise ValueError("Recorded test outcome does not match the native producer")
+    if test["outcome"] != "skipped" and not (destination / "test-output.txt").is_file():
+        raise ValueError("Executed tests lack recorded test-output evidence")
     return snapshot
 
 
 def report_failures(repository, run_id, directory, msrv, reporter):
     jobs = workflow.workflow_jobs(repository, run_id)
     failures = workflow.failed_jobs(jobs, reporter)
-    attempts = {job["name"]: job.get("run_attempt") for job in workflow.scoped_jobs(jobs, reporter)}
+    producers = {job["name"]: job for job in workflow.scoped_jobs(jobs, reporter)}
     selectors = {msrv: "msrv", **{channel: channel for channel in ("stable", "beta", "nightly")}}
     incomplete = False
     for failure in failures:
@@ -114,7 +136,7 @@ def report_failures(repository, run_id, directory, msrv, reporter):
         label, priority, guidance = CHANNELS[channel]
         try:
             snapshot = read_snapshot(
-                repository, run_id, directory, channel, rust, attempts[failure["job"]],
+                repository, run_id, directory, channel, rust, producers[failure["job"]],
             )
             diagnostics_error = None
         except (OSError, ValueError, RuntimeError) as error:

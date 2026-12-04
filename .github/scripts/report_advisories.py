@@ -489,9 +489,12 @@ def render_issues(findings, failures, run_url):
 
 
 def scan_failure_evidence(report):
-    return re.sub(
+    header, fence, details = re.sub(
         r"(?m)^\[Workflow logs and available artifacts\]\([^\r\n]*\)\n", "", report,
-    ).strip()
+    ).partition("```text\n")
+    # Preserve the v1 canonical banner when the displayed workflow is renamed.
+    header = header.replace("separate from Canary test failures.", "separate from Nightly test failures.", 1)
+    return (header + fence + details).strip()
 
 
 def issue_body(issue, repository):
