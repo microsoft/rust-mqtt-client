@@ -40,9 +40,6 @@ the global `python3` symlink.
 provisioning a live broker. Fixture regressions require Linux and are explicitly
 skipped on other hosts; the portable automation tests still run.
 
-Infrastructure checks use actionlint 1.7.12, ShellCheck 0.12.0, and the pinned
-Azure YAML validator. With the first two tools on `PATH`, run:
-
 ```bash
 uv run --no-project --with-requirements .github/requirements-lint.txt make check-infra
 ```
@@ -341,7 +338,7 @@ from production, including calls from those events. Deterministic advisory scans
 also isolate dry runs on the default branch. Each agentic call must
 pass a distinct `artifact_namespace`: pinned gh-aw hashes only invocation inputs
 and run attempt, not workflow identity, when choosing that prefix.
-Infrastructure validation also regenerates both workflows with pinned gh-aw v1.2.2
+Infrastructure validation also regenerates both workflows with the pinned gh-aw compiler
 and rejects stale locks.
 Both lock workflows and the action-pin cache must exist in the committed tree;
 recreating a deleted artifact as an untracked compiler output does not pass.
