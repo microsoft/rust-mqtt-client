@@ -56,7 +56,7 @@ class FailureCommentTests(unittest.TestCase):
         ), 1)
 
     def test_human_metadata_cannot_suppress_a_bot_report(self):
-        current = issue("Legacy issue")
+        current = issue(annotate_failure("Previous", IDENTITY, ["previous"]))
         forged = {
             **current, "id": 2, "user": {"login": "human"},
             "body": annotate_failure("Copied marker", IDENTITY, ["new"]),
@@ -76,11 +76,15 @@ class FailureCommentTests(unittest.TestCase):
         ), 1)
 
     def test_invalid_generated_state_is_not_treated_as_unchanged(self):
-        current = issue('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":"bad"} -->')
-        github = Mock()
-        with self.assertRaisesRegex(ValueError, "Invalid generated"):
-            self.publish(current, [], ["same"], github)
-        github.assert_not_called()
+        for body in (
+            "Missing generated state",
+            '<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":"bad"} -->',
+            f'<!-- ci-failure-state:{json.dumps({"identity": IDENTITY, "fingerprint": "a" * 64})} -->',
+        ):
+            github = Mock()
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "generated failure-report state"):
+                self.publish(issue(body), [], ["same"], github)
+            github.assert_not_called()
 
     def test_foreign_state_cannot_block_an_unchanged_owned_report(self):
         current = issue(annotate_failure("Previous", IDENTITY, ["same"]))
@@ -128,6 +132,7 @@ class WorkflowFailureTests(unittest.TestCase):
         foreign_marker = '{"identity":"workflow:other","fingerprint":"bad"}'
         unknown_marker = '{"fingerprint":}'
         for markers, warning, title in (
+            ((), False, "Workflow failed"),
             ((foreign_marker,), False, "Unrelated"),
             (('{"identity":"workflow:other","future_schema":true}',), False, "Unrelated"),
             ((foreign_marker,), False, "Workflow failed"),
@@ -136,6 +141,10 @@ class WorkflowFailureTests(unittest.TestCase):
             ((foreign_marker, unknown_marker), False, "Workflow failed"),
             ((unknown_marker, foreign_marker), False, "Workflow failed"),
             ((json.dumps({"identity": "", "fingerprint": "a" * 64}),), True, "Unrelated"),
+            ((unknown_marker,), True, "Workflow failed"),
+            (('{"fingerprint":"bad"}',), True, "Workflow failed"),
+            (('{"identity":"workflow:test","fingerprint":}',), True, "Workflow failed"),
+            ((json.dumps({"identity": "", "fingerprint": "a" * 64}),), True, "Workflow failed"),
         ):
             for existing in (False, True):
                 current = {
@@ -172,20 +181,18 @@ class WorkflowFailureTests(unittest.TestCase):
                 if warning:
                     self.assertIn("unidentified malformed failure state on issue #2", errors.getvalue())
 
-    def test_owned_or_legacy_corrupt_state_still_fails_before_mutation(self):
+    def test_owned_corrupt_state_still_fails_before_mutation(self):
         valid = annotate_failure("Previous", IDENTITY, ["same"])
         unidentified = '<!-- ci-failure-state:{"fingerprint":} -->'
         missing_identity = '<!-- ci-failure-state:{"fingerprint":"bad"} -->'
         for body, title in (
             ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":"bad"} -->', "Renamed"),
-            ('<!-- ci-failure-state:{"identity":"workflow:test","fingerprint":} -->', "Workflow failed"),
-            ('<!-- ci-failure-state:{"fingerprint":"bad"} -->', "Workflow failed"),
+            (f'<!-- ci-failure-state:{json.dumps({"identity": IDENTITY, "fingerprint": "a" * 64})} -->', "Renamed"),
             (f"{valid}\n{valid}", "Renamed"),
             (f"{valid}\n{unidentified}", "Renamed"),
             (f"{unidentified}\n{valid}", "Renamed"),
             (f"{valid}\n{missing_identity}", "Renamed"),
             (f"{missing_identity}\n{valid}", "Renamed"),
-            (f'<!-- ci-failure-state:{json.dumps({"identity": "", "fingerprint": "a" * 64})} -->', "Workflow failed"),
         ):
             with self.subTest(body=body, title=title), \
                  patch.object(workflow, "gh", return_value=json.dumps([[{**issue(body), "title": title}]])) as github:

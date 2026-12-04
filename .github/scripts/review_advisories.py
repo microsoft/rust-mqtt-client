@@ -50,13 +50,6 @@ def prepare(repository, output, issue_number="", dry_run=False):
             continue
         comments = issue_comments(repository, issue["number"])
         published = current_scan(issue, comments)
-        if published is None:
-            print(
-                f"Skipping issue #{issue['number']}: its saved scan report is missing. "
-                "Its labels are unchanged. Rerun the scanner or review the issue manually.",
-                file=sys.stderr,
-            )
-            continue
         state = review_state(published["body"] or "", tracking_key(issue["body"] or ""))
         if state is None:
             raise ValueError(f"Issue #{issue['number']} lacks dependency review metadata")
@@ -147,11 +140,10 @@ def finalize(
         issue = json.loads(gh("api", f"repos/{repository}/issues/{number}"))
         comments = issue_comments(repository, number)
         published = current_scan(issue, comments)
-        if published is None:
-            incomplete.append(str(number))
-            continue
         current = review_state(published["body"] or "", tracking_key(issue["body"] or ""))
-        if current is None or (
+        if current is None:
+            raise ValueError(f"Issue #{number} lacks dependency review metadata")
+        if (
             current["advisory_key"] != request["advisory_key"]
             or current["fingerprint"] != request["fingerprint"]
         ):

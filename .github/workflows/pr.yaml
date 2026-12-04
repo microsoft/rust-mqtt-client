@@ -87,7 +87,7 @@ jobs:
       infrastructure: ${{ steps.select.outputs.infrastructure }}
       lint_paths: ${{ steps.select.outputs.lint_paths }}
       links: ${{ steps.select.outputs.links }}
-      nightly: ${{ steps.select.outputs.nightly }}
+      canary: ${{ steps.select.outputs.canary }}
       advisories: ${{ steps.select.outputs.advisories }}
       advisory_review: ${{ steps.select.outputs.advisory_review }}
       release_preparation: ${{ steps.select.outputs.release_preparation }}
@@ -154,7 +154,7 @@ jobs:
     name: Infrastructure validation
     needs: changes
     if: needs.changes.outputs.infrastructure == 'true'
-    uses: ./.github/workflows/advisory-tests.yaml
+    uses: ./.github/workflows/infrastructure.yaml
     with:
       lint_paths: ${{ needs.changes.outputs.lint_paths }}
 
@@ -164,10 +164,10 @@ jobs:
     if: needs.changes.outputs.links == 'true'
     uses: ./.github/workflows/internal-links.yaml
 
-  nightly:
+  canary:
     name: Canary self-validation
     needs: changes
-    if: needs.changes.outputs.nightly == 'true'
+    if: needs.changes.outputs.canary == 'true'
     permissions:
       actions: read
       contents: read
@@ -238,7 +238,7 @@ jobs:
 
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Approved infrastructure validation' || 'Required PR checks' }}
-    needs: [authorization, changes, source, interop, infrastructure, links, nightly, advisories, advisory_review, release_preparation, fork_authorization]
+    needs: [authorization, changes, source, interop, infrastructure, links, canary, advisories, advisory_review, release_preparation, fork_authorization]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -287,8 +287,8 @@ jobs:
         INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
         LINKS_REQUIRED: ${{ needs.changes.outputs.links }}
         LINKS_RESULT: ${{ needs.links.result }}
-        NIGHTLY_REQUIRED: ${{ needs.changes.outputs.nightly }}
-        NIGHTLY_RESULT: ${{ needs.nightly.result }}
+        CANARY_REQUIRED: ${{ needs.changes.outputs.canary }}
+        CANARY_RESULT: ${{ needs.canary.result }}
         ADVISORIES_REQUIRED: ${{ needs.changes.outputs.advisories }}
         ADVISORIES_RESULT: ${{ needs.advisories.result }}
         ADVISORY_REVIEW_REQUIRED: ${{ needs.changes.outputs.advisory_review }}
@@ -314,8 +314,8 @@ jobs:
           --infrastructure-result "$INFRASTRUCTURE_RESULT" \
           --links "$LINKS_REQUIRED" \
           --links-result "$LINKS_RESULT" \
-          --nightly "$NIGHTLY_REQUIRED" \
-          --nightly-result "$NIGHTLY_RESULT" \
+          --canary "$CANARY_REQUIRED" \
+          --canary-result "$CANARY_RESULT" \
           --advisories "$ADVISORIES_REQUIRED" \
           --advisories-result "$ADVISORIES_RESULT" \
           --advisory-review "$ADVISORY_REVIEW_REQUIRED" \

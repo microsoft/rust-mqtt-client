@@ -305,54 +305,62 @@ class ReportAdvisoriesTests(unittest.TestCase):
 
 
 class ScanFailurePublicationTests(unittest.TestCase):
+    def test_missing_current_state_is_rejected_before_reopening(self):
+        repository = "owner/repository"
+        failure = report.render_issues({}, ["latest: timeout"], "https://example.test/run")[0]
+        current = {
+            "number": 1, "id": 1, "state": "closed",
+            "user": {"login": "github-actions[bot]"},
+            "body": report.issue_body(failure, repository).split("\n\n<!-- ci-failure-state:", 1)[0],
+        }
+        with patch.object(report, "gh", return_value=json.dumps([[current]])) as github, \
+             patch.object(report, "ensure_labels"), \
+             self.assertRaisesRegex(ValueError, "lacks generated failure-report state"):
+            report.publish_issues([failure], repository)
+        self.assertEqual(github.call_count, 1)
+
     def test_same_failure_on_another_run_does_not_comment_but_changed_failure_does(self):
         repository = "owner/repository"
         previous = report.render_issues({}, ["latest: same timeout"], "https://example.test/runs/1")[0]
-        previous.report = previous.report.replace("Canary test failures.", "Nightly test failures.", 1)
         current = {
             "number": 1, "id": 1, "state": "open", "html_url": "https://example.test/issues/1",
             "created_at": "2026-01-01T00:00:00Z", "user": {"login": "github-actions[bot]"},
             "body": report.issue_body(previous, repository),
         }
-        # Also exercise migration from the pre-deduplication report format.
-        legacy = current["body"].split("\n\n<!-- ci-failure-state:", 1)[0]
-        for body in (current["body"], legacy):
-            current["body"] = body
-            posts = []
+        posts = []
 
-            def github(*arguments, body=None):
-                if arguments[:3] == ("api", "--method", "GET"):
-                    if "repos/owner/repository/labels" in arguments:
-                        return json.dumps([[{"name": name} for name in (
-                            "dependencies", "ci-failure", "workflow:advisories", "infrastructure",
-                        )]])
-                    return json.dumps([[current]])
-                if arguments[:3] == ("api", "--method", "PATCH"):
-                    current["type"] = {"name": json.loads(body)["type"]}
-                    return "{}"
-                if arguments[:2] == ("issue", "edit"):
-                    current["labels"] = [{"name": name} for name in (
+        def github(*arguments, body=None):
+            if arguments[:3] == ("api", "--method", "GET"):
+                if "repos/owner/repository/labels" in arguments:
+                    return json.dumps([[{"name": name} for name in (
                         "dependencies", "ci-failure", "workflow:advisories", "infrastructure",
-                    )]
-                    return ""
-                if arguments[:3] == ("api", "--method", "POST"):
-                    posts.append(json.loads(body))
-                    return "{}"
-                raise AssertionError(arguments)
+                    )]])
+                return json.dumps([[current]])
+            if arguments[:3] == ("api", "--method", "PATCH"):
+                current["type"] = {"name": json.loads(body)["type"]}
+                return "{}"
+            if arguments[:2] == ("issue", "edit"):
+                current["labels"] = [{"name": name} for name in (
+                    "dependencies", "ci-failure", "workflow:advisories", "infrastructure",
+                )]
+                return ""
+            if arguments[:3] == ("api", "--method", "POST"):
+                posts.append(json.loads(body))
+                return "{}"
+            raise AssertionError(arguments)
 
-            with self.subTest(legacy=body == legacy), \
-                 patch.object(report, "gh", side_effect=github), \
-                 patch.object(report, "issue_comments", return_value=[]):
-                same = report.render_issues(
-                    {}, ["latest: same timeout"], "https://example.test/runs/2",
-                )
-                report.publish_issues(same, repository)
-                self.assertEqual(posts, [])
-                changed = report.render_issues(
-                    {}, ["latest: different error"], "https://example.test/runs/3",
-                )
-                report.publish_issues(changed, repository)
-                self.assertEqual(len(posts), 1)
+        with patch.object(report, "gh", side_effect=github), \
+             patch.object(report, "issue_comments", return_value=[]):
+            same = report.render_issues(
+                {}, ["latest: same timeout"], "https://example.test/runs/2",
+            )
+            report.publish_issues(same, repository)
+            self.assertEqual(posts, [])
+            changed = report.render_issues(
+                {}, ["latest: different error"], "https://example.test/runs/3",
+            )
+            report.publish_issues(changed, repository)
+            self.assertEqual(len(posts), 1)
 
 
 if __name__ == "__main__":

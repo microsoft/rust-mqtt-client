@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 from issue_reporting import (
-    FAILURE_STATE, InvalidFailureState, annotate_failure, ensure_labels, failure_state,
+    InvalidFailureState, annotate_failure, ensure_labels, failure_state,
     publish_changed_failure, update_issue_metadata, workflow_authored,
 )
 from report_advisories import gh, issue_comments
@@ -83,7 +83,7 @@ def publish(
             try:
                 state = failure_state(issue.get("body"), identity)
             except InvalidFailureState as error:
-                if error.identity == identity or issue["title"] == title:
+                if error.identity == identity:
                     raise
                 print(
                     f"Warning: ignoring unidentified malformed failure state on issue "
@@ -91,9 +91,7 @@ def publish(
                     file=sys.stderr,
                 )
                 continue
-            if state is not None or (
-                issue["title"] == title and FAILURE_STATE.search(issue.get("body") or "") is None
-            ):
+            if state is not None:
                 matches.append(issue)
     opened = [issue for issue in matches if issue["state"] == "open"]
     if len(opened) > 1:

@@ -2,7 +2,7 @@
 #
 # Guiding principles (kept consistent with `canary.yaml`):
 #
-#   1. Gate vs. nightly. This workflow tests only what a *code change* can
+#   1. Gate vs. scheduled checks. This workflow tests only what a *code change* can
 #      break -- checks that are deterministic with respect to our own source.
 #      A failure here should always be actionable by the PR author. Anything
 #      that can go red because the *outside world moved* (new compiler

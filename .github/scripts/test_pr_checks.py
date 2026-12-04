@@ -30,7 +30,7 @@ class PRSelectionTests(unittest.TestCase):
         for path, expected in (
             ("src/client.rs", {"source", "interop", "links"}),
             ("tests/simple.rs", {"source", "interop", "links"}),
-            ("Makefile", {"source", "interop", "infrastructure", "links", "nightly"}),
+            ("Makefile", {"source", "interop", "infrastructure", "links", "canary"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
@@ -41,14 +41,14 @@ class PRSelectionTests(unittest.TestCase):
             ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
             (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
             (".python-version", {
-                "source", "interop", "infrastructure", "links", "nightly", "advisories",
+                "source", "interop", "infrastructure", "links", "canary", "advisories",
                 "advisory_review", "release_preparation", "fork_authorization",
             }),
             ("Cargo.toml", {
-                "source", "interop", "links", "nightly", "advisories", "release_preparation",
+                "source", "interop", "links", "canary", "advisories", "release_preparation",
             }),
-            (".cargo/config.toml", {"source", "interop", "links", "nightly", "advisories"}),
-            ("rust-toolchain.toml", {"source", "interop", "links", "nightly", "advisories"}),
+            (".cargo/config.toml", {"source", "interop", "links", "canary", "advisories"}),
+            ("rust-toolchain.toml", {"source", "interop", "links", "canary", "advisories"}),
             (".github/workflows/pr.yaml", set(CHECKS)),
             (".github/scripts/pr_checks.py", set(CHECKS)),
         ):
@@ -72,11 +72,11 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_each_workflow_and_its_components_select_self_validation(self):
         for path, expected in (
-            (".github/workflows/advisory-tests.yaml", {"infrastructure", "links"}),
+            (".github/workflows/infrastructure.yaml", {"infrastructure", "links"}),
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/canary.yaml", {"nightly", "infrastructure", "links"}),
-            (".github/scripts/canary.py", {"nightly", "infrastructure", "links"}),
+            (".github/workflows/canary.yaml", {"canary", "infrastructure", "links"}),
+            (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
             (".azure_pipelines/release.yml", {"infrastructure", "links"}),
             ("scripts/install-build-deps.sh", {"infrastructure", "links"}),
@@ -103,10 +103,10 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
             (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
             (".github/scripts/report_workflow_failure.py", {
-                "infrastructure", "links", "interop", "nightly",
+                "infrastructure", "links", "interop", "canary",
             }),
             (".github/scripts/issue_reporting.py", {
-                "infrastructure", "links", "interop", "nightly", "advisories", "advisory_review",
+                "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
             }),
             (".github/scripts/github_api.py", set(CHECKS) - {"source"}),
             (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
@@ -439,7 +439,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"links", "nightly", "infrastructure"})
+        self.assert_selected({"links", "canary", "infrastructure"})
 
     def test_unmapped_workflows_fail_before_router_changes_can_select_everything(self):
         mapped = self.commit(".github/workflows/internal-links.yaml", "name: Internal links\n")
