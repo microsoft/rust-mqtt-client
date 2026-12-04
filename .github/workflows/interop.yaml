@@ -1,11 +1,11 @@
 # Interop: scheduled live tests against the full matrix of real MQTT brokers.
 #
-# Guiding principles (kept consistent with `source.yaml`, `nightly.yaml`, `fuzz.yaml`):
+# Guiding principles (kept consistent with `source.yaml`, `canary.yaml`, `fuzz.yaml`):
 #
-#   1. Gate vs. scheduled. The PR coordinator selects Mosquitto for source changes
-#      and all brokers for interop-input changes. Scheduled and manual runs can
-#      exercise the full matrix. A red scheduled run here often means the outside
-#      world moved, so -- like `nightly.yaml` -- a `notify` job files the failure
+#   1. Gate vs. scheduled. The PR coordinator selects all brokers for relevant source,
+#      test, and interop-input changes. Scheduled and manual runs also exercise the
+#      full matrix. A red scheduled run often means the outside
+#      world moved, so -- like `canary.yaml` -- a `notify` job files the failure
 #      since no author is watching. PRs changing this workflow or its inputs also
 #      run the matrix to validate those updates.
 #
@@ -26,26 +26,24 @@ name: 'Interop'
 on:
   workflow_call:
     inputs:
-      brokers:
-        description: Broker selection (mosquitto or all)
+      dry_run:
+        description: Run validation without posting failure issues
         required: true
-        type: string
+        type: boolean
   schedule:
     # 13:00 UTC (06:00 PT) daily -- staggered an hour after `fuzz.yaml` so the
     # scheduled workloads don't pile onto the same runner minute.
     - cron: '0 13 * * *'
   workflow_dispatch:
     inputs:
-      brokers:
-        description: Brokers to test
-        required: true
-        default: all
-        type: choice
-        options: [mosquitto, all]
+      dry_run:
+        description: Run validation without posting failure issues
+        default: false
+        type: boolean
 
 # One run per PR or branch at a time.
 concurrency:
-  group: interop-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: interop-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -55,64 +53,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  selection:
-    name: Select brokers
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-    steps:
-    - name: Build broker matrix
-      id: select
-      env:
-        EVENT_NAME: ${{ github.event_name }}
-        BROKERS: ${{ inputs.brokers }}
-      run: |
-        python3 - <<'PY'
-        import json
-        import os
-        from pathlib import Path
-        import sys
-
-        brokers = "all" if os.environ["EVENT_NAME"] == "schedule" else os.environ["BROKERS"]
-        if brokers not in {"mosquitto", "all"}:
-            print(f"::error::Unsupported broker selection: {brokers!r}.")
-            sys.exit(1)
-        entries = [
-            {"broker": "mosquitto"},
-            {"broker": "emqx"},
-            {"broker": "hivemq-ce"},
-            {"broker": "aio-mq", "kubernetes": True},
-            # TEMPORARY (remove by 2027-03 with the feature): AIO MQ before 1.6.2 omits the
-            # Authentication Method, which only `__allow_omitted_auth_method` accepts.
-            {"broker": "aio-mq-1.6.1", "kubernetes": True, "features": "__allow_omitted_auth_method"},
-        ]
-        if brokers == "mosquitto":
-            entries = [entry for entry in entries if entry["broker"] == "mosquitto"]
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-            output.write("matrix=" + json.dumps({"include": entries}, separators=(",", ":")) + "\n")
-        print("Selected brokers: " + ", ".join(entry["broker"] for entry in entries))
-        PY
-
-  network:
+  interop:
     name: Test (${{ matrix.broker }})
-    needs: selection
     runs-on: 'ubuntu-24.04'
-    # Generous because the AIO MQ leg stands up a k3d cluster and Helm-installs an
-    # operator before a single test runs; Mosquitto starts in seconds.
-    timeout-minutes: ${{ matrix.broker == 'mosquitto' && 15 || 25 }}
-    # Scheduled/manual AIO MQ failures are allowed. PR setup failures are not;
-    # only its protocol test failures are optional on PRs.
-    continue-on-error: ${{ github.event_name != 'pull_request' && startsWith(matrix.broker, 'aio-mq') }}
+    # Setup is capped at 13 minutes for Kubernetes, 9 for Compose. Lifecycle
+    # phases total 23/16 minutes, leaving 4/5 minutes for post actions.
+    timeout-minutes: ${{ matrix.kubernetes && 40 || 30 }}
 
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.selection.outputs.matrix) }}
+      matrix:
+        include:
+          - broker: mosquitto
+          - broker: emqx
+          - broker: hivemq-ce
+          - broker: aio-mq
+            kubernetes: true
+          # TEMPORARY (remove by 2027-03 with the feature): AIO MQ before 1.6.2 omits the
+          # Authentication Method, which only `__allow_omitted_auth_method` accepts.
+          - broker: aio-mq-1.6.1
+            kubernetes: true
+            features: __allow_omitted_auth_method
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      timeout-minutes: 2
 
     - name: Setup Python (pinned via .python-version)
+      timeout-minutes: 2
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
@@ -120,66 +88,118 @@ jobs:
     # kubectl ships with the runner image; helm is pinned and k3d isn't present at all.
     - name: Install Helm
       if: matrix.kubernetes
+      timeout-minutes: 2
       uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
-        version: 'v3.16.3'
+        version: 'v4.3.2'
 
     - name: Install k3d
       if: matrix.kubernetes
+      timeout-minutes: 2
       run: |
         curl -fsSL -o /usr/local/bin/k3d \
-          https://github.com/k3d-io/k3d/releases/download/v5.7.5/k3d-linux-amd64
+          https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
         chmod +x /usr/local/bin/k3d
         k3d version
 
     - name: Setup Rust (pinned via rust-toolchain.toml)
+      timeout-minutes: 3
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         # Swatinem/rust-cache (below) handles caching, including target/.
         cache: false
         # Disable action-level warning-denial; only pinned-toolchain Clippy
-        # (`make check`) should deny warnings (see source.yaml).
+        # (`make check-source`) should deny warnings (see source.yaml).
         rustflags: ''
         build-warnings: ''
 
     - name: Cache cargo build artifacts
+      timeout-minutes: 2
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        shared-key: network
+        shared-key: interop
 
     # The fixture lifecycle is split into explicit steps rather than using
-    # `make network-test`: teardown then gets its own `if: always()` step, so it
+    # `make interop-test`: teardown then gets its own `if: always()` step, so it
     # still runs if the job is cancelled, and each phase fails distinctly.
     - name: Start fixtures
-      run: tests/network/fixtures/up.sh ${{ matrix.broker }}
+      id: fixtures
+      timeout-minutes: ${{ matrix.kubernetes && 12 || 5 }}
+      shell: bash
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --handoff-on-success -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            tests/interop/fixtures/up.sh "$1" 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/startup.log"
+          ' _ "${{ matrix.broker }}"
 
     - name: Test
-      # Keep known AIO MQ test differences optional, but validate its PR setup.
-      continue-on-error: ${{ github.event_name == 'pull_request' && startsWith(matrix.broker, 'aio-mq') }}
+      timeout-minutes: 6
+      shell: bash
       env:
         MQTT_SERVER: ${{ matrix.broker }}
-      run: cargo test --features "__network,websockets ${{ matrix.features }}" --test network
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            cargo test --features "__interop,websockets $1" --test interop 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/tests.log"
+          ' _ "${{ matrix.features }}"
+
+    - name: Collect fixture diagnostics
+      if: failure() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure')
+      timeout-minutes: 2
+      shell: bash
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            bash tests/interop/fixtures/diagnostics.sh "$1" 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
+          ' _ "${{ matrix.broker }}"
 
     - name: Stop fixtures
       if: always()
-      run: tests/network/fixtures/down.sh ${{ matrix.broker }}
+      timeout-minutes: 2
+      shell: bash
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            tests/interop/fixtures/down.sh "$1" 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/teardown.log"
+          ' _ "${{ matrix.broker }}"
 
-  # Coverage stays on the pinned toolchain and includes the live network suite.
+    - name: Upload fixture logs
+      if: always()
+      timeout-minutes: 1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fixture-logs-${{ matrix.broker }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/fixture-logs/
+        if-no-files-found: error
+        retention-days: 10
+
+  # Coverage stays on the pinned toolchain and includes the live interop suite.
   coverage:
     name: Coverage (pinned toolchain)
-    needs: selection
     runs-on: 'ubuntu-24.04'
-    timeout-minutes: 20
+    # Setup 12m + coverage 16m + failure diagnostics/cleanup 4m + uploads 2m + post actions 4m.
+    timeout-minutes: 38
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      timeout-minutes: 2
 
     - name: Setup Python (pinned via .python-version)
+      timeout-minutes: 2
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
     - name: Setup Rust (pinned via rust-toolchain.toml)
+      timeout-minutes: 3
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: false
@@ -188,6 +208,7 @@ jobs:
         build-warnings: ''
 
     - name: Cache cargo build artifacts
+      timeout-minutes: 2
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         # Distinct from the `test` keys: instrumented builds must not share
@@ -195,15 +216,57 @@ jobs:
         shared-key: coverage
 
     - name: Install cargo tooling
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      timeout-minutes: 3
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
-        tool: cargo-llvm-cov
+        tool: cargo-llvm-cov@0.9.2
 
     - name: Coverage
-      # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
-      run: make network-coverage BROKER=mosquitto
+      id: coverage
+      timeout-minutes: 16
+      # Interop tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            make interop-coverage BROKER=mosquitto 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/coverage.log"
+          '
+
+    - name: Collect coverage fixture diagnostics
+      if: failure() && steps.coverage.outcome == 'failure'
+      timeout-minutes: 2
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            bash tests/interop/fixtures/diagnostics.sh mosquitto 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
+          '
+
+    - name: Stop coverage fixtures
+      if: always() && steps.coverage.outcome != 'success'
+      timeout-minutes: 2
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+          bash -e -o pipefail -c '
+            mkdir -p "$RUNNER_TEMP/fixture-logs"
+            tests/interop/fixtures/down.sh mosquitto 2>&1 |
+              tee "$RUNNER_TEMP/fixture-logs/teardown.log"
+          '
+
+    - name: Upload coverage fixture logs
+      if: always()
+      timeout-minutes: 1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fixture-logs-coverage-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/fixture-logs/
+        if-no-files-found: error
+        retention-days: 10
 
     - name: Upload coverage report
+      timeout-minutes: 1
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: coverage-report
@@ -212,34 +275,33 @@ jobs:
         retention-days: 10
 
   # Scheduled and manual runs have no PR to turn red and no author watching, so surface
-  # failures by opening (or updating) a tracking issue. The AIO MQ legs are
-  # neutralized by continue-on-error above and won't reach here.
+  # failures by opening (or updating) a tracking issue.
   notify:
-    name: Report failure
-    needs: [selection, network, coverage]
-    if: failure() && github.event_name != 'pull_request'
+    name: Report Interop failure
+    needs: [interop, coverage]
+    if: failure() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       issues: write
+    concurrency:
+      group: failure-report-interop-${{ github.repository }}
+      cancel-in-progress: false
 
     steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
     - name: Open or update tracking issue
       env:
         GH_TOKEN: ${{ github.token }}
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
-        set -euo pipefail
-        title="Network workflow failed"
-        body="The scheduled network workflow failed. Run: ${RUN_URL}"
-        number="$(
-          gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
-            --json number,title \
-            --jq "[.[] | select(.title == \"${title}\")][0].number // empty"
-        )"
-        if [ -n "${number}" ]; then
-          gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body "${body}"
-        else
-          gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body "${body}"
-        fi
+        python3 -B .github/scripts/report_workflow_failure.py \
+          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+          --identity workflow:interop --reporter-job "Report Interop failure" \
+          --title "Interop workflow failed"

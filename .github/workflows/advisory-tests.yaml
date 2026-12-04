@@ -1,19 +1,25 @@
 name: 'Infrastructure tests'
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths: &inputs
-      - '.github/workflows/advisory-tests.yaml'
-      - '.github/scripts/**'
-      - '.python-version'
-      - 'Makefile'
   push:
     branches: [main]
-    paths: *inputs
+    paths:
+      - '.github/workflows/advisory-tests.yaml'
+      - '.github/workflows/interop.yaml'
+      - '.github/workflows/internal-links.yaml'
+      - '.github/workflows/external-links.yaml'
+      - '.github/scripts/**'
+      - 'tests/interop/fixtures/**'
+      - '.github/workflows/*.md'
+      - '.github/workflows/*.lock.yml'
+      - '.github/aw/actions-lock.json'
+      - '.python-version'
+      - 'Makefile'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: infrastructure-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -37,3 +43,37 @@ jobs:
 
     - name: Test infrastructure scripts
       run: make test-infra
+
+    - name: Validate link workflow syntax and action inputs
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        validator="$RUNNER_TEMP/actionlint-v1.7.12"
+        mkdir -p "$validator"
+        gh release download v1.7.12 --repo rhysd/actionlint \
+          --pattern actionlint_1.7.12_linux_amd64.tar.gz \
+          --pattern actionlint_1.7.12_checksums.txt --dir "$validator"
+        (cd "$validator" && sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt)
+        tar -xzf "$validator/actionlint_1.7.12_linux_amd64.tar.gz" -C "$validator"
+        "$validator/actionlint" -shellcheck= -pyflakes= \
+          .github/workflows/internal-links.yaml .github/workflows/external-links.yaml
+
+    - name: Verify generated agentic workflows
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        compiler="$RUNNER_TEMP/gh-aw-v1.2.2"
+        mkdir -p "$compiler"
+        gh release download v1.2.2 --repo github/gh-aw \
+          --pattern linux-amd64 --pattern checksums.txt --dir "$compiler"
+        (cd "$compiler" && sha256sum --check --ignore-missing checksums.txt)
+        chmod u+x "$compiler/linux-amd64"
+        for artifact in .github/workflows/advisory-risk-review.lock.yml \
+          .github/workflows/release-preparation.lock.yml .github/aw/actions-lock.json; do
+          git cat-file -e "HEAD:$artifact"
+        done
+        "$compiler/linux-amd64" compile advisory-risk-review release-preparation \
+          --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14 \
+          --no-check-update
+        git diff --exit-code HEAD -- .github/workflows/*.lock.yml .github/aw/actions-lock.json

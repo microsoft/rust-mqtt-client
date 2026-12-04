@@ -1,0 +1,140 @@
+name: Fork infrastructure authorization
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Validate authorization without creating refs or dispatching runs
+        required: true
+        type: boolean
+      pull_request:
+        required: true
+        type: string
+      head_sha:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      completion_run_id:
+        description: Native approved-validation run to verify
+        required: true
+        type: string
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: ['PR']
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-authorization-${{ github.repository }}-${{ github.event.issue.number || github.event.workflow_run.head_branch || github.run_id }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  self_test:
+    name: Authorization dry run
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.completion_run_id == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+    - name: Require PR-safe mode and test the authorization protocol
+      env:
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        test "$DRY_RUN" = true
+        python3 -B -m unittest discover -s .github/scripts -p 'test_fork_validation.py'
+    - name: Inspect the real PR snapshot without changing state
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ inputs.pull_request }}
+        HEAD_SHA: ${{ inputs.head_sha }}
+      run: |
+        python3 -B .github/scripts/fork_validation.py inspect \
+          --repository "$GITHUB_REPOSITORY" --number "$PR_NUMBER" --head "$HEAD_SHA"
+
+  authorize:
+    name: Authorize the reviewed fork snapshot
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/ok-to-test')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: read
+      issues: write
+    steps:
+    # These event handlers load only the protected default-branch implementation.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.workflow_sha }}
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+    - name: Verify the maintainer and dispatch an immutable dry-run snapshot
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 -B .github/scripts/fork_validation.py authorize \
+          --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_PATH" --dry-run false
+
+  complete:
+    name: Verify approved results and re-request the required gate
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.completion_run_id != '') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.head_repository.id != github.repository_id)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: fork-authorization-results-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      statuses: write
+      pull-requests: read
+      issues: write
+    steps:
+    - name: Require default-branch completion dispatch
+      if: github.event_name == 'workflow_dispatch'
+      env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          echo "::error::Completion requests must run on the protected default branch."
+          exit 1
+        fi
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.workflow_sha }}
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+    - name: Require real successful validation before re-requesting the fork check
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VALIDATION_RUN: ${{ inputs.completion_run_id || github.event.workflow_run.id }}
+      run: |
+        python3 -B .github/scripts/fork_validation.py complete \
+          --repository "$GITHUB_REPOSITORY" --run-id "$VALIDATION_RUN" --dry-run false

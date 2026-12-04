@@ -1,16 +1,16 @@
 # Source validation: pre-merge checks. Runs when source or build inputs change.
 #
-# Guiding principles (kept consistent with `nightly.yaml`):
+# Guiding principles (kept consistent with `canary.yaml`):
 #
 #   1. Gate vs. nightly. This workflow tests only what a *code change* can
 #      break -- checks that are deterministic with respect to our own source.
 #      A failure here should always be actionable by the PR author. Anything
 #      that can go red because the *outside world moved* (new compiler
 #      releases, freshly published advisories, dependency drift on unpinned
-#      transitive versions) lives in `nightly.yaml` or `advisories.yaml`, so it never blocks
+#      transitive versions) lives in `canary.yaml` or `advisories.yaml`, so it never blocks
 #      an unrelated PR. Concretely: MSRV + stable are gated; beta/nightly
-#      toolchains are not. `advisories.yaml` gates advisory-DB scans only for
-#      PRs changing Cargo.toml, deny.toml, or its workflow, toolchain, or reporter.
+#      toolchains are not. The PR coordinator selects advisory-DB validation
+#      only when the advisory workflow or its inputs change.
 #
 #   2. Static analysis vs. running tests. All static analysis (rustfmt, clippy,
 #      cargo-deny, cargo-machete -- via `make check-source`) runs on the SINGLE pinned
@@ -58,7 +58,7 @@ jobs:
         cache: false
         # Disable action-level warning-denial. In v2, build-warnings defaults
         # to deny on Cargo 1.97+ independently of rustflags. Only pinned-toolchain
-        # Clippy (`make check`) should deny warnings.
+        # Clippy (`make check-source`) should deny warnings.
         rustflags: ''
         build-warnings: ''
 
@@ -70,12 +70,17 @@ jobs:
     # Install cargo subcommands AFTER the cache restore: Swatinem/rust-cache
     # caches ~/.cargo/bin, so a warm cache makes this a no-op.
     - name: Install cargo tooling
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
-        tool: cargo-machete,cargo-deny
+        tool: cargo-machete@0.10.1,cargo-deny@0.22.2
 
     - name: Check
       run: make -j check-source
+
+    - name: Verify crate packages
+      run: |
+        cargo package --locked
+        cargo package --locked --features websockets
 
   # Compile-guard for the fuzz targets. The `fuzz/` crate is a detached
   # workspace (its own `[workspace]`), so nothing else in this gate builds it --
@@ -118,7 +123,7 @@ jobs:
   # Cargo.toml's `rust-version` and the latest stable) crossed with the
   # dependency resolution (latest compatible vs. our declared minimums).
   # `beta`/`nightly` toolchains are exercised separately by the scheduled
-  # `nightly.yaml` workflow.
+  # `canary.yaml` workflow.
   #
   # The `deps` axis:
   # - `latest`  : newest compatible versions -- what we develop against.

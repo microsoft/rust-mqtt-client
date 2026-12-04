@@ -1,0 +1,100 @@
+# External URL availability is intentionally excluded from PR and manual validation.
+name: 'External links'
+
+on:
+  schedule:
+    - cron: '0 11 * * *'   # 11:00 UTC daily, on the default branch only.
+
+concurrency:
+  group: external-links-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    outputs:
+      # Retried notification jobs must use the attempt that actually ran the producer.
+      report_artifact: external-links-${{ github.run_attempt }}
+    name: External links
+    if: github.event_name == 'schedule'
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+
+    - name: Check external Markdown URLs
+      uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+      with:
+        args: --scheme http --scheme https --include-fragments --no-progress --timeout 30 --max-retries 2 '**/*.md'
+        fail: true
+        format: json
+        output: lychee/out.json
+
+    - name: Require external URLs in the scan
+      run: python3 -B .github/scripts/external_link_evidence.py lychee/out.json > /dev/null
+
+    - name: Preserve failure evidence
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: external-links-${{ github.run_attempt }}
+        path: lychee/out.json
+        if-no-files-found: ignore
+        retention-days: 14
+
+  notify:
+    name: Report external-link failure
+    needs: links
+    if: failure() && github.event_name == 'schedule'
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+    - name: Download failure evidence
+      if: needs.links.outputs.report_artifact != ''
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ needs.links.outputs.report_artifact }}
+        path: external-link-report
+    - name: Open or update tracking issue
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        evidence_status=0
+        if [ -f external-link-report/out.json ]; then
+          python3 -B .github/scripts/external_link_evidence.py \
+            external-link-report/out.json > "$RUNNER_TEMP/external-link-evidence.json" || evidence_status=$?
+          if [ "$evidence_status" -ne 0 ]; then
+            echo "::warning::Detailed URL evidence could not be read; reporting the failed workflow steps."
+          fi
+        else
+          echo "::warning::No lychee report was produced; reporting the failed workflow steps."
+          printf '%s\n' '{"report":"not produced"}' > "$RUNNER_TEMP/external-link-evidence.json"
+        fi
+        python3 -B .github/scripts/report_workflow_failure.py \
+          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+          --identity workflow:external-links --reporter-job "Report external-link failure" \
+          --title "External links workflow failed" --issue-type Bug \
+          --label ci-failure --label workflow:external-links \
+          --evidence-file "$RUNNER_TEMP/external-link-evidence.json"
+        exit "$evidence_status"

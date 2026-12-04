@@ -1,91 +1,271 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
+from contextlib import redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from pr_checks import select_checks, verify_checks
+from pr_checks import CHECKS, select_checks, verify_checks
 
 
 SCRIPT = Path(__file__).with_name("pr_checks.py").resolve()
 
 
 class PRSelectionTests(unittest.TestCase):
-    def test_source_changes_select_mosquitto(self):
-        for path in ("src/client.rs", "tests/simple.rs", "Makefile"):
+    def assert_selection(self, paths, expected, **options):
+        self.assertEqual(
+            select_checks(paths, **options),
+            {check: check in expected for check in CHECKS},
+        )
+
+    def test_source_changes_select_all_brokers(self):
+        for path, expected in (
+            ("src/client.rs", {"source", "interop", "links"}),
+            ("tests/simple.rs", {"source", "interop", "links"}),
+            ("Makefile", {"source", "interop", "infrastructure", "links", "nightly"}),
+        ):
             with self.subTest(path=path):
-                self.assertEqual(select_checks([path]), (True, "mosquitto"))
+                self.assert_selection([path], expected)
 
     def test_interop_inputs_select_all_brokers(self):
-        for path, source in (
-            ("tests/network/common/mod.rs", True),
-            ("tests/network/fixtures/brokers/emqx/compose.yaml", False),
-            (".github/workflows/interop.yaml", False),
-            (".python-version", True),
-            ("Cargo.toml", True),
-            (".cargo/config.toml", True),
-            ("rust-toolchain.toml", True),
-            (".github/workflows/pr.yaml", True),
-            (".github/scripts/pr_checks.py", True),
+        for path, expected in (
+            ("tests/interop/common/mod.rs", {"source", "interop", "links"}),
+            ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
+            (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
+            (".python-version", {
+                "source", "interop", "infrastructure", "links", "nightly", "advisories",
+                "advisory_review", "release_preparation", "fork_authorization",
+            }),
+            ("Cargo.toml", {
+                "source", "interop", "links", "nightly", "advisories", "release_preparation",
+            }),
+            (".cargo/config.toml", {"source", "interop", "links", "nightly", "advisories"}),
+            ("rust-toolchain.toml", {"source", "interop", "links", "nightly", "advisories"}),
+            (".github/workflows/pr.yaml", set(CHECKS)),
+            (".github/scripts/pr_checks.py", set(CHECKS)),
         ):
             with self.subTest(path=path):
-                self.assertEqual(select_checks([path]), (source, "all"))
+                self.assert_selection([path], expected)
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
-        for path in (
-            ".github/workflows/source.yaml", "clippy.toml", "deny.toml",
-            "examples/scenario_1_simple.rs", "fuzz/fuzz_targets/packet_decode.rs",
-            "fuzz/Cargo.toml",
+        for path, expected in (
+            (".github/workflows/source.yaml", {"source", "links"}),
+            (".gitignore", {"source", "links"}),
+            (".gitattributes", {"source", "links"}),
+            ("clippy.toml", {"source", "links"}),
+            ("deny.toml", {"source", "links", "advisories"}),
+            ("examples/scenario_1_simple.rs", {"source", "links"}),
+            ("fuzz/fuzz_targets/packet_decode.rs", {"source", "links"}),
+            ("fuzz/Cargo.toml", {"source", "links"}),
+            (".github/workflows/fuzz.yaml", {"source", "links"}),
         ):
             with self.subTest(path=path):
-                self.assertEqual(select_checks([path]), (True, "none"))
+                self.assert_selection([path], expected)
 
-    def test_unrelated_changes_select_neither_domain(self):
-        self.assertEqual(select_checks([
-            "README.md", "doc/dependency-policy.md",
-            ".github/scripts/test_pr_checks.py", ".github/workflows/links.yaml",
-        ]), (False, "none"))
+    def test_each_workflow_and_its_components_select_self_validation(self):
+        for path, expected in (
+            (".github/workflows/advisory-tests.yaml", {"infrastructure", "links"}),
+            (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
+            (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
+            (".github/workflows/canary.yaml", {"nightly", "links"}),
+            (".github/scripts/canary.py", {"nightly", "infrastructure", "links"}),
+            (".github/workflows/advisories.yaml", {"advisories", "links"}),
+            (".github/workflows/advisory-risk-review.md", {
+                "infrastructure", "links", "advisory_review",
+            }),
+            (".github/workflows/advisory-risk-review.lock.yml", {
+                "infrastructure", "links", "advisory_review",
+            }),
+            (".github/workflows/release-preparation.md", {
+                "infrastructure", "links", "release_preparation",
+            }),
+            (".github/workflows/release-preparation.lock.yml", {
+                "infrastructure", "links", "release_preparation",
+            }),
+            (".github/aw/actions-lock.json", {
+                "infrastructure", "links", "advisory_review", "release_preparation",
+            }),
+            (".github/scripts/report_advisories.py", {
+                "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
+                "fork_authorization",
+            }),
+            (".github/scripts/review_advisories.py", {"infrastructure", "links", "advisory_review"}),
+            (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
+            (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
+            (".github/scripts/report_workflow_failure.py", {
+                "infrastructure", "links", "interop", "nightly",
+            }),
+            (".github/scripts/issue_reporting.py", set(CHECKS) - {"source"}),
+            (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
+        ):
+            with self.subTest(path=path):
+                self.assert_selection([path], expected)
 
-    def test_full_selection_wins_regardless_of_path_order(self):
+    def test_docs_and_infrastructure_changes_do_not_start_builds_or_brokers(self):
+        self.assert_selection(["README.md", "doc/dependency-policy.md"], {"links"})
+        self.assert_selection([".github/scripts/test_pr_checks.py"], {"infrastructure", "links"})
+        self.assert_selection([".github/dependabot.yml"], {"links"})
+
+    def test_every_pr_selects_links_without_recognized_changed_paths(self):
+        for paths in ([], [".editorconfig"], ["assets/diagram.svg"]):
+            for trusted_pr in (True, False):
+                with self.subTest(paths=paths, trusted_pr=trusted_pr):
+                    self.assert_selection(paths, {"links"}, trusted_pr=trusted_pr)
+
+    def test_fixture_only_edits_run_regressions_without_source_or_ai_validation(self):
+        for path in (
+            "tests/interop/fixtures/run_command.py",
+            "tests/interop/fixtures/test_fixtures.py",
+            "tests/interop/fixtures/lib.sh",
+            "tests/interop/fixtures/brokers/aio-mq/diagnostics.sh",
+        ):
+            with self.subTest(path=path):
+                self.assert_selection([path], {"interop", "infrastructure", "links"})
+
+    def test_forks_keep_required_ai_validation_selected_instead_of_accepting_less(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assert_selection(
+                [".github/scripts/report_advisories.py"],
+                {
+                    "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
+                    "fork_authorization",
+                },
+                trusted_pr=False,
+            )
+        self.assertIn("Required PR checks will fail", output.getvalue())
+        self.assert_selection(["src/client.rs"], {"source", "interop", "links"}, trusted_pr=False)
+
+    def test_pushes_keep_existing_source_and_interop_coordination_only(self):
+        self.assert_selection(
+            [".github/scripts/pr_checks.py"], {"source", "interop"}, event="push",
+        )
+        self.assert_selection(
+            [".github/workflows/release-preparation.md"], set(), event="push",
+        )
+
+    def test_interop_selection_does_not_depend_on_path_order(self):
         for paths in (
-            ["src/client.rs", "tests/network/fixtures/proxy.py"],
-            ["tests/network/fixtures/proxy.py", "src/client.rs"],
+            ["src/client.rs", "tests/interop/fixtures/proxy.py"],
+            ["tests/interop/fixtures/proxy.py", "src/client.rs"],
         ):
             with self.subTest(paths=paths):
-                self.assertEqual(select_checks(paths), (True, "all"))
+                self.assert_selection(paths, {"source", "interop", "infrastructure", "links"})
+
+
+class LinkWorkflowBoundaryTests(unittest.TestCase):
+    def workflow(self, name):
+        return (SCRIPT.parents[1] / "workflows" / name).read_text()
+
+    def test_internal_links_are_unconditionally_offline_and_read_only(self):
+        internal = self.workflow("internal-links.yaml")
+        arguments = re.findall(r"^        args: (.+)$", internal, re.MULTILINE)
+        self.assertEqual(len(arguments), 1)
+        self.assertNotIn("${{", arguments[0])
+        options = shlex.split(arguments[0])
+        self.assertIn("--offline", options)
+        self.assertIn("--include-fragments", options)
+        self.assertNotIn("inputs:", internal)
+        self.assertNotIn("issues: write", internal)
+        self.assertIn("    uses: ./.github/workflows/internal-links.yaml\n", self.workflow("pr.yaml"))
+
+    def test_external_checks_and_reporting_are_schedule_only_not_pr_callees(self):
+        external = self.workflow("external-links.yaml")
+        events = external.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+        self.assertEqual(re.findall(r"^  (\w+):", events, re.MULTILINE), ["schedule"])
+        jobs = external.split("\njobs:\n", 1)[1]
+        for job in re.split(r"^  \w+:\n", jobs, flags=re.MULTILINE)[1:]:
+            with self.subTest(job=job.splitlines()[0]):
+                conditions = re.findall(r"^    if: (.+)$", job, re.MULTILINE)
+                self.assertEqual(len(conditions), 1)
+                self.assertIn(conditions[0], {
+                    "github.event_name == 'schedule'",
+                    "failure() && github.event_name == 'schedule'",
+                })
+        self.assertNotIn("external-links.yaml", self.workflow("pr.yaml"))
+        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary.yaml"))
 
 
 class PRResultTests(unittest.TestCase):
     def test_accepts_successful_selected_and_intentionally_skipped_workflows(self):
-        for source, source_result in (("true", "success"), ("false", "skipped")):
-            for interop, interop_result in (
-                ("none", "skipped"), ("mosquitto", "success"), ("all", "success"),
-            ):
-                with self.subTest(source=source, interop=interop):
-                    verify_checks("success", source, interop, source_result, interop_result)
+        for required in (set(), set(CHECKS), {"links", "infrastructure", "advisory_review"}):
+            with self.subTest(required=required):
+                verify_checks(
+                    "success",
+                    {check: str(check in required).lower() for check in CHECKS},
+                    {check: "success" if check in required else "skipped" for check in CHECKS},
+                )
 
     def test_rejects_failed_selection_and_missing_outputs(self):
         for result in ("failure", "cancelled", "skipped", ""):
             with self.subTest(result=result), self.assertRaisesRegex(ValueError, "Input selection"):
-                verify_checks(result, "false", "none", "skipped", "skipped")
-        for source, interop in (("", "none"), ("false", ""), ("true", "invalid")):
-            with self.subTest(source=source, interop=interop), self.assertRaises(ValueError):
-                verify_checks("success", source, interop, "success", "success")
+                verify_checks(result, {}, {})
+        for check in CHECKS:
+            for selection in ("", "invalid", "all", "none"):
+                selected = dict.fromkeys(CHECKS, "true")
+                selected[check] = selection
+                with self.subTest(check=check, selection=selection), self.assertRaises(ValueError):
+                    verify_checks("success", selected, dict.fromkeys(CHECKS, "success"))
+            selected = dict.fromkeys(CHECKS, "true")
+            del selected[check]
+            with self.subTest(missing=check), self.assertRaisesRegex(ValueError, "every known"):
+                verify_checks("success", selected, dict.fromkeys(CHECKS, "success"))
+        with self.assertRaisesRegex(ValueError, "every known"):
+            verify_checks("success", dict.fromkeys(CHECKS, "true"), {})
 
     def test_rejects_failed_cancelled_or_unexpectedly_skipped_workflows(self):
-        for result in ("failure", "cancelled", "skipped", ""):
-            with self.subTest(source=result), self.assertRaisesRegex(ValueError, "Source validation"):
-                verify_checks("success", "true", "mosquitto", result, "success")
-            with self.subTest(interop=result), self.assertRaisesRegex(ValueError, "Interop"):
-                verify_checks("success", "true", "mosquitto", "success", result)
-        with self.assertRaisesRegex(ValueError, "Source validation"):
-            verify_checks("success", "false", "none", "success", "skipped")
-        with self.assertRaisesRegex(ValueError, "Interop"):
-            verify_checks("success", "false", "none", "skipped", "success")
+        for check in CHECKS:
+            for result in ("failure", "cancelled", "skipped", ""):
+                results = dict.fromkeys(CHECKS, "success")
+                results[check] = result
+                with self.subTest(check=check, result=result), self.assertRaises(ValueError):
+                    verify_checks("success", dict.fromkeys(CHECKS, "true"), results)
+            results = dict.fromkeys(CHECKS, "skipped")
+            results[check] = "success"
+            with self.subTest(unexpected=check), self.assertRaises(ValueError):
+                verify_checks("success", dict.fromkeys(CHECKS, "false"), results)
+
+    def test_successful_limited_fork_checks_cannot_replace_required_ai_validation(self):
+        selected = select_checks([".github/scripts/report_advisories.py"])
+        results = {
+            check: "success" if required else "skipped"
+            for check, required in selected.items()
+        }
+        results["advisory_review"] = results["release_preparation"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "maintainer-authorized run"):
+            verify_checks(
+                "success", {check: str(required).lower() for check, required in selected.items()},
+                results,
+            )
+
+    def test_proven_authorized_runs_satisfy_only_selected_skipped_ai_checks(self):
+        selected = select_checks([".github/scripts/report_advisories.py"])
+        results = {
+            check: "success" if required and check not in {"advisory_review", "release_preparation"}
+            else "skipped"
+            for check, required in selected.items()
+        }
+        selected = {check: str(required).lower() for check, required in selected.items()}
+        authorized = ["advisory_review", "release_preparation"]
+        verify_checks("success", selected, results, authorized_checks=authorized)
+        with self.assertRaises(ValueError):
+            verify_checks("success", selected, results, authorized_checks=["source"])
+        with self.assertRaises(ValueError):
+            verify_checks("success", selected, results, authorized_checks=authorized[:1])
+        for result in ("failure", "cancelled", "success"):
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                verify_checks(
+                    "success", selected, {**results, "advisory_review": result},
+                    authorized_checks=authorized,
+                )
 
 
 class PRRevisionTests(unittest.TestCase):
@@ -104,6 +284,7 @@ class PRRevisionTests(unittest.TestCase):
             "GIT_AUTHOR_EMAIL": "test@example.invalid",
             "GIT_COMMITTER_NAME": "Infrastructure test",
             "GIT_COMMITTER_EMAIL": "test@example.invalid",
+            "GITHUB_STEP_SUMMARY": str(self.directory / "summary"),
         }
         self.git("-c", "init.defaultBranch=main", "init", "--quiet")
         self.initial = self.commit("README.md", "Initial documentation.\n")
@@ -122,18 +303,25 @@ class PRRevisionTests(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "Test fixture")
         return self.git("rev-parse", "HEAD")
 
-    def select(self, event, base, head):
+    def select(self, event, base, head, trusted_pr=True):
         self.output.unlink(missing_ok=True)
         result = subprocess.run(
             [
                 sys.executable, "-B", str(SCRIPT), "select",
                 "--event", event, "--base", base, "--head", head,
+                "--trusted-pr", str(trusted_pr).lower(),
                 "--output", str(self.output),
             ],
             cwd=self.repository, env=self.environment,
             capture_output=True, text=True, check=False,
         )
         return result
+
+    def assert_selected(self, expected):
+        self.assertEqual(
+            dict(line.split("=", 1) for line in self.output.read_text().splitlines()),
+            {check: str(check in expected).lower() for check in CHECKS},
+        )
 
     def test_pr_diff_excludes_changes_made_only_on_the_base_branch(self):
         self.git("checkout", "--quiet", "-b", "feature")
@@ -142,44 +330,183 @@ class PRRevisionTests(unittest.TestCase):
         base = self.commit("Cargo.toml", "Dependency change on main.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=mosquitto\n")
+        self.assert_selected({"source", "interop", "links"})
         result = self.select("push", self.initial, base)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
+        self.assert_selected({"source", "interop"})
 
     def test_docs_only_pr_needs_no_source_or_interop_execution(self):
         head = self.commit("README.md", "Updated documentation.\n")
         result = self.select("pull_request", self.initial, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=false\ninterop=none\n")
+        self.assert_selected({"links"})
         selected = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        arguments = [
+            sys.executable, "-B", str(SCRIPT), "verify", "--selection-result", "success",
+        ]
+        for check in CHECKS:
+            option = check.replace("_", "-")
+            arguments += [
+                f"--{option}", selected[check], f"--{option}-result",
+                "success" if selected[check] == "true" else "skipped",
+            ]
         result = subprocess.run(
-            [
-                sys.executable, "-B", str(SCRIPT), "verify",
-                "--selection-result", "success", "--source", selected["source"],
-                "--interop", selected["interop"],
-                "--source-result", "skipped", "--interop-result", "skipped",
-            ],
+            arguments,
             cwd=self.repository, env=self.environment,
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no build or broker was required", result.stdout)
 
-    def test_renaming_a_network_test_still_selects_its_old_inputs(self):
-        base = self.commit("tests/network/suite.rs", "Network test.\n")
+    def test_renaming_an_interop_test_still_selects_its_old_inputs(self):
+        base = self.commit("tests/interop/suite.rs", "Interop test.\n")
         target = self.repository / "doc/archived.txt"
         target.parent.mkdir()
-        (self.repository / "tests/network/suite.rs").rename(target)
+        (self.repository / "tests/interop/suite.rs").rename(target)
         head = self.commit("README.md", "Archive an old test.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
+        self.assert_selected({"source", "interop", "links"})
 
-    def test_initial_push_checks_everything_and_invalid_revisions_fail(self):
+    def test_deleted_workflow_still_selects_its_self_validation(self):
+        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
+        (self.repository / ".github/workflows/canary.yaml").unlink()
+        head = self.commit("README.md", "Remove an old workflow.\n")
+        result = self.select("pull_request", base, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"links", "nightly"})
+
+    def test_unmapped_workflows_fail_before_router_changes_can_select_everything(self):
+        mapped = self.commit(".github/workflows/internal-links.yaml", "name: Internal links\n")
+        result = self.select("pull_request", self.initial, mapped)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"infrastructure", "links"})
+        for suffix in (".yaml", ".yml", ".md"):
+            path = f".github/workflows/unregistered{suffix}"
+            self.commit(path, "name: Unregistered workflow\n")
+            head = self.commit(".github/scripts/pr_checks.py", f"Router edit with {suffix}.\n")
+            for trusted_pr in (True, False):
+                with self.subTest(path=path, trusted_pr=trusted_pr):
+                    result = self.select(
+                        "pull_request", self.initial, head, trusted_pr=trusted_pr,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("No PR validation route registered", result.stderr)
+                    self.assertIn(path, result.stderr)
+                    self.assertFalse(self.output.exists())
+
+    def test_external_workflow_uses_offline_configuration_validation_including_forks(self):
+        head = self.commit(".github/workflows/external-links.yaml", "name: External links\n")
+        for trusted_pr in (True, False):
+            with self.subTest(trusted_pr=trusted_pr):
+                result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"infrastructure", "links"})
+
+    def test_renamed_workflow_requires_a_route_for_its_new_name(self):
+        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
+        self.git("mv", ".github/workflows/canary.yaml", ".github/workflows/renamed.yaml")
+        head = self.commit("README.md", "Rename a workflow.\n")
+        result = self.select("pull_request", base, head)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(".github/workflows/renamed.yaml", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_removed_unmapped_workflow_does_not_need_a_registration(self):
+        base = self.commit(".github/workflows/retired.yaml", "name: Retired workflow\n")
+        self.git("rm", ".github/workflows/retired.yaml")
+        head = self.commit("README.md", "Remove an unregistered workflow.\n")
+        result = self.select("pull_request", base, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"links"})
+
+    def test_initial_push_rejects_an_unmapped_workflow(self):
+        head = self.commit(".github/workflows/new.yaml", "name: New workflow\n")
+        result = self.select("push", "0" * 40, head)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(".github/workflows/new.yaml", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_unlisted_link_target_renames_and_deletions_select_links(self):
+        self.commit("assets/target.json", "{}\n")
+        base = self.commit("README.md", "[Target](assets/target.json)\n")
+        for arguments in (
+            ("mv", "assets/target.json", "assets/renamed.json"),
+            ("rm", "assets/renamed.json"),
+        ):
+            with self.subTest(operation=arguments[0]):
+                self.git(*arguments)
+                self.git("commit", "--quiet", "-m", "Change an unlisted link target")
+                head = self.git("rev-parse", "HEAD")
+                result = self.select("pull_request", base, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"links"})
+                base = head
+
+    def test_fork_cli_records_required_ai_validation_and_fails_the_result_gate(self):
+        head = self.commit(".github/scripts/report_advisories.py", "Shared reporter change.\n")
+        result = self.select("pull_request", self.initial, head, trusted_pr=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({
+            "infrastructure", "links", "advisories", "advisory_review", "release_preparation",
+            "fork_authorization",
+        })
+        summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
+        self.assertIn("Required PR checks will fail", summary)
+        self.assertIn("normal workflow approval", summary)
+        selected = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        arguments = [
+            sys.executable, "-B", str(SCRIPT), "verify", "--selection-result", "success",
+        ]
+        for check in CHECKS:
+            option = check.replace("_", "-")
+            arguments += [
+                f"--{option}", selected[check], f"--{option}-result",
+                "success" if check in {"infrastructure", "links", "advisories", "fork_authorization"}
+                else "skipped",
+            ]
+        result = subprocess.run(
+            arguments, cwd=self.repository, env=self.environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("maintainer-authorized run", result.stderr)
+
+    def test_cli_accepts_a_verified_ai_proof_but_rejects_malformed_evidence(self):
+        head = self.commit(".github/scripts/report_advisories.py", "Shared reporter change.\n")
+        selected = self.select("pull_request", self.initial, head, trusted_pr=False)
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        selection = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        proof = self.directory / "proof.json"
+        arguments = [
+            sys.executable, "-B", str(SCRIPT), "verify", "--selection-result", "success",
+            "--authorized-checks", str(proof),
+        ]
+        for check in CHECKS:
+            option = check.replace("_", "-")
+            arguments += [
+                f"--{option}", selection[check], f"--{option}-result",
+                "success" if check in {"infrastructure", "links", "advisories", "fork_authorization"}
+                else "skipped",
+            ]
+        for document, expected in (
+            ({"run_id": 101, "checks": ["advisory_review", "release_preparation"]}, 0),
+            ({"run_id": True, "checks": ["advisory_review", "release_preparation"]}, 1),
+            ({"run_id": 101, "checks": ["source"]}, 1),
+            ({"run_id": 101, "checks": ["advisory_review", "advisory_review"]}, 1),
+        ):
+            with self.subTest(document=document):
+                proof.write_text(json.dumps(document))
+                result = subprocess.run(
+                    arguments, cwd=self.repository, env=self.environment,
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_initial_push_checks_source_and_interop_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(), "source=true\ninterop=all\n")
+        self.assert_selected({"source", "interop"})
         for event, base, head in (
             ("pull_request", "0" * 40, self.initial),
             ("pull_request", "invalid", self.initial),

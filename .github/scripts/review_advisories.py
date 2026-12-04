@@ -21,16 +21,16 @@ def clear_queue(repository, number):
     gh("issue", "edit", str(number), "--repo", repository, "--remove-label", REVIEW_LABEL)
 
 
-def prepare(repository, output, issue_number="", non_publishing=False):
+def prepare(repository, output, issue_number="", dry_run=False):
     if issue_number:
         if not issue_number.isdecimal() or int(issue_number) < 1:
             raise ValueError("Invalid issue number")
         issues = [json.loads(gh("api", f"repos/{repository}/issues/{issue_number}"))]
     else:
-        labels = ADVISORY_LABEL if non_publishing else f"{ADVISORY_LABEL},{REVIEW_LABEL}"
+        labels = ADVISORY_LABEL if dry_run else f"{ADVISORY_LABEL},{REVIEW_LABEL}"
         pages = json.loads(gh(
             "api", "--method", "GET", "--paginate", "--slurp",
-            f"repos/{repository}/issues", "-f", f"state={'all' if non_publishing else 'open'}",
+            f"repos/{repository}/issues", "-f", f"state={'all' if dry_run else 'open'}",
             "-f", f"labels={labels}", "-f", "per_page=100",
         ))
         issues = [issue for page in pages for issue in page]
@@ -39,10 +39,10 @@ def prepare(repository, output, issue_number="", non_publishing=False):
     unique_issues = {issue["number"]: issue for issue in issues}
     for issue in sorted(unique_issues.values(), key=lambda item: item["number"]):
         labels = {label["name"].casefold() for label in issue["labels"]}
-        required_labels = {ADVISORY_LABEL} if non_publishing else {ADVISORY_LABEL, REVIEW_LABEL}
+        required_labels = {ADVISORY_LABEL} if dry_run else {ADVISORY_LABEL, REVIEW_LABEL}
         if (
             "pull_request" in issue
-            or (not non_publishing and issue["state"] != "open")
+            or (not dry_run and issue["state"] != "open")
             or not workflow_authored(issue)
             or not required_labels.issubset(labels)
         ):
@@ -67,7 +67,7 @@ def prepare(repository, output, issue_number="", non_publishing=False):
                 file=sys.stderr,
             )
             continue
-        if not non_publishing and completed_review(comments, state):
+        if not dry_run and completed_review(comments, state):
             clear_queue(repository, issue["number"])
             print(f"Reusing completed assessment for issue #{issue['number']}.")
             continue
@@ -76,25 +76,25 @@ def prepare(repository, output, issue_number="", non_publishing=False):
             print(f"Deferring issue #{issue['number']}: the per-run review limit is {MAX_REVIEWS}.")
             continue
         queue.append({"issue_number": issue["number"], "report_url": published["html_url"], **state})
-        if non_publishing:
+        if dry_run:
             break
-    if non_publishing and not queue:
+    if dry_run and not queue:
         raise ValueError("Test review requires an existing finding with a complete saved scan report")
     with output.open("a") as stream:
         stream.write(f"has_reviews={str(bool(queue)).lower()}\n")
         stream.write(f"has_more_reviews={str(has_more_reviews).lower()}\n")
         stream.write("queue=" + json.dumps(queue, separators=(",", ":")) + "\n")
-    if non_publishing:
+    if dry_run:
         print(f"Selected {len(queue)} finding(s) for a test review; issue labels are unchanged.")
     else:
         print(f"Queued {len(queue)} dependency risk assessment(s).")
 
 
 def finalize(
-    repository, queue, continuation_ref="", non_publishing=False,
+    repository, queue, continuation_ref="", dry_run=False,
     staged_outcomes=None, agent_output=None,
 ):
-    if non_publishing:
+    if dry_run:
         if not queue or staged_outcomes is None or agent_output is None:
             raise ValueError("Test review verification requires selected findings and assessment result files")
         outcomes = [
@@ -182,7 +182,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--issue-number", default="")
     parser.add_argument(
-        "--non-publishing", choices=["true", "false"], default="false",
+        "--dry-run", choices=["true", "false"], default="false",
         help="Use test review mode to validate the workflow without changing pending-review labels",
     )
     parser.add_argument(
@@ -200,13 +200,13 @@ def main():
                 raise ValueError("--output is required for prepare")
             prepare(
                 args.repository, args.output, args.issue_number,
-                non_publishing=args.non_publishing == "true",
+                dry_run=args.dry_run == "true",
             )
         else:
             finalize(
                 args.repository, json.loads(os.environ["REVIEW_QUEUE"]),
                 continuation_ref=os.environ.get("REVIEW_CONTINUATION_REF", ""),
-                non_publishing=args.non_publishing == "true",
+                dry_run=args.dry_run == "true",
                 staged_outcomes=args.staged_outcomes,
                 agent_output=args.agent_output,
             )

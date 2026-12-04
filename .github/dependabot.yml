@@ -16,6 +16,11 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/" # Location of package manifests
+    exclude-paths:
+      - ".github/workflows/*.lock.yml"
+    # Upgrade compiler-owned helpers with gh-aw and regenerated workflows, including security fixes.
+    ignore:
+      - dependency-name: "github/gh-aw-actions/*"
     schedule:
       interval: "weekly"
     groups:
@@ -25,22 +30,32 @@ updates:
     cooldown:
       default-days: 7
 
-  # Broker images for the live network suite. Test infrastructure, so the exclusion above
+  # Broker images for the live interop suite. Test infrastructure, so the exclusion above
   # doesn't apply -- nothing here reaches consumers.
   #
   # Broker image bumps run the full `Interop` matrix before merge. The PR coordinator
-  # selects its Mosquitto check for source changes and all brokers for interop changes.
+  # also selects all brokers for relevant source, test, and build-input changes.
   #
   # NOT covered, and needing a manual bump: the AIO MQ chart version in
-  # tests/network/fixtures/brokers/aio-mq/up.sh (a shell variable pulled from an OCI registry, which
+  # tests/interop/fixtures/brokers/aio-mq/up.sh (a shell variable pulled from an OCI registry, which
   # Dependabot's helm support doesn't handle), and the pinned k3d and Helm versions in
   # .github/workflows/interop.yaml.
   - package-ecosystem: "docker-compose"
     directories:
-      - "/tests/network/fixtures/brokers/*"
+      - "/tests/interop/fixtures/brokers/*"
     schedule:
       interval: "weekly"
     groups:
       broker-images:
+        patterns:
+          - "*"
+
+  # Java dependencies and build plugins for the HiveMQ test extension.
+  - package-ecosystem: "maven"
+    directory: "/tests/interop/fixtures/brokers/hivemq-ce/extensions/custom-counter"
+    schedule:
+      interval: "weekly"
+    groups:
+      broker-test-java:
         patterns:
           - "*"

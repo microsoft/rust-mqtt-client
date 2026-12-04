@@ -93,7 +93,7 @@ class ReportAdvisoriesTests(unittest.TestCase):
         (directory / "exit-code.txt").write_text(f"{int(bool(unhandled))}\n")
         return directory
 
-    def run_report(self, non_publishing=None, scan_result="success"):
+    def run_report(self, dry_run=None, scan_result="success"):
         arguments = [
             "report_advisories.py",
             "--reports", str(self.reports),
@@ -102,41 +102,41 @@ class ReportAdvisoriesTests(unittest.TestCase):
             "--scan-result", scan_result,
             "--summary", str(self.summary),
         ]
-        if non_publishing is not None:
-            arguments.extend(["--non-publishing", str(non_publishing).lower()])
+        if dry_run is not None:
+            arguments.extend(["--dry-run", str(dry_run).lower()])
         with (
             patch.object(sys, "argv", arguments),
             patch.object(report.subprocess, "check_output", side_effect=["a" * 40, "source tree"]),
         ):
             return report.main()
 
-    def test_non_publishing_accepts_clean_scans_without_github_calls(self):
+    def test_dry_run_accepts_clean_scans_without_github_calls(self):
         self.write_scan("latest")
         self.write_scan("minimal")
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True), 0)
+            self.assertEqual(self.run_report(dry_run=True), 0)
         self.assertIn("Both dependency resolutions completed", self.summary.read_text())
 
-    def test_non_publishing_reports_findings_without_github_calls(self):
+    def test_dry_run_reports_findings_without_github_calls(self):
         self.write_scan("latest", unhandled=(FIRST,))
         self.write_scan("minimal", unhandled=(FIRST,))
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True, scan_result="failure"), 1)
+            self.assertEqual(self.run_report(dry_run=True, scan_result="failure"), 1)
         summary = self.summary.read_text()
         self.assertIn("Unhandled dependency findings: **1**", summary)
         self.assertIn(FIRST, summary)
 
-    def test_non_publishing_reports_missing_scans_without_github_calls(self):
+    def test_dry_run_reports_missing_scans_without_github_calls(self):
         self.write_scan("latest")
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True, scan_result="failure"), 1)
+            self.assertEqual(self.run_report(dry_run=True, scan_result="failure"), 1)
         self.assertIn("Dependency advisory infrastructure failure", self.summary.read_text())
 
-    def test_non_publishing_does_not_hide_failed_scan_jobs(self):
+    def test_dry_run_does_not_hide_failed_scan_jobs(self):
         self.write_scan("latest")
         self.write_scan("minimal")
         with patch.object(report, "gh", side_effect=AssertionError("Unexpected GitHub call")):
-            self.assertEqual(self.run_report(non_publishing=True, scan_result="failure"), 1)
+            self.assertEqual(self.run_report(dry_run=True, scan_result="failure"), 1)
         self.assertIn("Scan job result was failure despite clean reports", self.summary.read_text())
 
     def test_default_mode_still_publishes_findings(self):
@@ -185,6 +185,59 @@ class ReportAdvisoriesTests(unittest.TestCase):
         self.write_scan("latest")
         self.write_scan("minimal")
         validate_ignored_advisories(self.reports)
+
+    def test_accepts_empty_audit_streams_only_after_complete_unmatched_scans(self):
+        for resolution in ("latest", "minimal"):
+            directory = self.write_scan(resolution)
+            (directory / "advisories.jsonl").write_text("")
+        validate_ignored_advisories(self.reports)
+        self.assertEqual(collect_scans(self.reports, "success"), ({}, []))
+        path = self.reports / "dependency-advisories-minimal" / "diagnostics.jsonl"
+        path.write_text("")
+        with self.assertRaisesRegex(ValueError, "scanner completion summary"):
+            validate_ignored_advisories(self.reports)
+
+    def test_empty_audit_stream_does_not_hide_matched_or_ignored_advisories(self):
+        for resolution, fields in (
+            ("latest", {"unhandled": (FIRST,)}),
+            ("minimal", {"ignored": (FIRST,)}),
+        ):
+            with self.subTest(fields=fields):
+                directory = self.write_scan(resolution, **fields)
+                (directory / "advisories.jsonl").write_text("")
+                with self.assertRaisesRegex(ValueError, "Missing complete advisory data"):
+                    report.read_scan(directory)
+
+    def test_empty_audit_stream_preserves_unused_ignore_validation(self):
+        for resolution in ("latest", "minimal"):
+            directory = self.write_scan(resolution, unused=(FIRST,))
+            (directory / "advisories.jsonl").write_text("")
+        with self.assertRaisesRegex(ValueError, f"Remove unused deny.toml advisory ignores.*{FIRST}"):
+            validate_ignored_advisories(self.reports)
+
+    def test_suppressed_advisory_notes_still_require_audit_evidence(self):
+        directory = self.write_scan("latest", ignored=(FIRST,))
+        path = directory / "diagnostics.jsonl"
+        path.write_text(path.read_text().splitlines()[-1] + "\n")
+        (directory / "advisories.jsonl").write_text("")
+        with self.assertRaisesRegex(ValueError, "Missing complete advisory data"):
+            report.read_scan(directory)
+
+    def test_patched_ignore_warnings_are_part_of_the_advisory_summary(self):
+        directory = self.write_scan("latest", ignored=(FIRST,))
+        path = directory / "diagnostics.jsonl"
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        events[-1]["fields"]["advisories"]["warnings"] = 1
+        events.insert(0, {
+            "type": "diagnostic",
+            "fields": {
+                "severity": "warning",
+                "code": "patched",
+                "message": "ignored advisory can be fixed by updating",
+            },
+        })
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        self.assertEqual(report.read_scan(directory).findings, [])
 
     def test_configuration_warnings_do_not_affect_advisory_count(self):
         self.write_scan("latest")
@@ -249,6 +302,45 @@ class ReportAdvisoriesTests(unittest.TestCase):
         self.write_scan("minimal")
         with self.assertRaisesRegex(ValueError, "Invalid unused advisory identifier"):
             validate_ignored_advisories(self.reports)
+
+
+class ScanFailurePublicationTests(unittest.TestCase):
+    def test_same_failure_on_another_run_does_not_comment_but_changed_failure_does(self):
+        repository = "owner/repository"
+        previous = report.render_issues({}, ["latest: same timeout"], "https://example.test/runs/1")[0]
+        previous.report = previous.report.replace("Canary test failures.", "Nightly test failures.", 1)
+        current = {
+            "number": 1, "id": 1, "state": "open", "html_url": "https://example.test/issues/1",
+            "created_at": "2026-01-01T00:00:00Z", "user": {"login": "github-actions[bot]"},
+            "body": report.issue_body(previous, repository),
+        }
+        # Also exercise migration from the pre-deduplication report format.
+        legacy = current["body"].split("\n\n<!-- ci-failure-state:", 1)[0]
+        for body in (current["body"], legacy):
+            current["body"] = body
+            posts = []
+
+            def github(*arguments, body=None):
+                if arguments[:3] == ("api", "--method", "GET"):
+                    return json.dumps([[current]])
+                if arguments[:3] == ("api", "--method", "POST"):
+                    posts.append(json.loads(body))
+                    return "{}"
+                raise AssertionError(arguments)
+
+            with self.subTest(legacy=body == legacy), \
+                 patch.object(report, "gh", side_effect=github), \
+                 patch.object(report, "issue_comments", return_value=[]):
+                same = report.render_issues(
+                    {}, ["latest: same timeout"], "https://example.test/runs/2",
+                )
+                report.publish_issues(same, repository)
+                self.assertEqual(posts, [])
+                changed = report.render_issues(
+                    {}, ["latest: different error"], "https://example.test/runs/3",
+                )
+                report.publish_issues(changed, repository)
+                self.assertEqual(len(posts), 1)
 
 
 if __name__ == "__main__":
