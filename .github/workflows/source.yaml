@@ -77,6 +77,11 @@ jobs:
     - name: Check
       run: make -j check-source
 
+    - name: Verify crate packages
+      run: |
+        cargo package --locked
+        cargo package --locked --features websockets
+
   # Compile-guard for the fuzz targets. The `fuzz/` crate is a detached
   # workspace (its own `[workspace]`), so nothing else in this gate builds it --
   # yet its targets reach into internal APIs exposed by the `__fuzzing` feature,
