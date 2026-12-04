@@ -305,12 +305,16 @@ class ReportAdvisoriesTests(unittest.TestCase):
 
 
 class ScanFailurePublicationTests(unittest.TestCase):
-    def test_missing_current_state_is_rejected_before_reopening(self):
+    def test_current_state_is_required_before_suppression_or_reopening(self):
         repository = "owner/repository"
         failure = report.render_issues({}, ["latest: timeout"], "https://example.test/run")[0]
-        for invalid in ("issue", "comment"):
+        changed = report.render_issues({}, ["latest: different error"], "https://example.test/run")[0]
+        for status, invalid in (
+            ("closed", "issue"), ("closed", "comment"),
+            ("closed", "unmarked_comment"), ("open", "unmarked_comment"),
+        ):
             current = {
-                "number": 1, "id": 1, "state": "closed",
+                "number": 1, "id": 1, "state": status,
                 "created_at": "2026-01-01T00:00:00Z",
                 "user": {"login": "github-actions[bot]"},
                 "body": report.issue_body(failure, repository),
@@ -319,16 +323,18 @@ class ScanFailurePublicationTests(unittest.TestCase):
             if invalid == "issue":
                 current["body"] = current["body"].split("\n\n<!-- ci-failure-state:", 1)[0]
             else:
-                state = {"identity": "dependency-advisory:scan-failure", "fingerprint": "a" * 64}
+                body = (
+                    f"{report.scan_comment_marker('scan-failure')}\n"
+                    f"{report.REPORT_START}\n{changed.report}\n{report.REPORT_END}"
+                )
+                if invalid == "comment":
+                    state = {"identity": "dependency-advisory:scan-failure", "fingerprint": "a" * 64}
+                    body += f"\n\n<!-- ci-failure-state:{json.dumps(state)} -->"
                 comments.append({
                     **current, "id": 2, "created_at": "2026-01-02T00:00:00Z",
-                    "body": (
-                        f"{report.scan_comment_marker('scan-failure')}\n"
-                        f"{report.REPORT_START}\n{failure.report}\n{report.REPORT_END}\n\n"
-                        f"<!-- ci-failure-state:{json.dumps(state)} -->"
-                    ),
+                    "body": body,
                 })
-            with self.subTest(invalid=invalid), \
+            with self.subTest(status=status, invalid=invalid), \
                  patch.object(report, "gh", return_value=json.dumps([[current]])) as github, \
                  patch.object(report, "ensure_labels"), \
                  patch.object(report, "issue_comments", return_value=comments), \

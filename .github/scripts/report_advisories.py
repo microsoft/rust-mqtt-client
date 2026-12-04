@@ -13,8 +13,8 @@ import sys
 
 from github_api import gh
 from issue_reporting import (
-    annotate_failure, ensure_labels, latest_failure_state, publish_changed_failure, update_issue_metadata,
-    workflow_authored,
+    annotate_failure, ensure_labels, failure_state, latest_failure_state, publish_changed_failure,
+    update_issue_metadata, workflow_authored,
 )
 
 
@@ -561,6 +561,8 @@ def current_scan(issue, comments):
     )
     if match is None:
         raise ValueError(f"Invalid generated scan report for {key}")
+    if key == "scan-failure" and failure_state(body, "dependency-advisory:scan-failure") is None:
+        raise ValueError(f"Missing generated failure-report state for {key}")
     return {**published, "body": match.group(1)}
 
 
