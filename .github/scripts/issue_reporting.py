@@ -27,10 +27,14 @@ def failure_state(body, identity):
     for raw in FAILURE_STATE.findall(body or ""):
         state = json.loads(raw)
         if (
-            not isinstance(state, dict) or set(state) != {"identity", "fingerprint"}
+            not isinstance(state, dict)
+            or set(state) not in (
+                {"identity", "fingerprint"}, {"identity", "fingerprint", "recurrence"},
+            )
             or not isinstance(state["identity"], str)
             or not isinstance(state["fingerprint"], str)
             or re.fullmatch(r"[0-9a-f]{64}", state["fingerprint"]) is None
+            or type(state.get("recurrence", 0)) is not int or state.get("recurrence", 0) < 0
         ):
             raise ValueError("Invalid generated failure-report state")
         if state["identity"] == identity:
@@ -40,10 +44,27 @@ def failure_state(body, identity):
     return states[0] if states else None
 
 
-def annotate_failure(body, identity, evidence):
-    state = {"identity": identity, "fingerprint": failure_fingerprint(identity, evidence)}
+def annotate_failure(body, identity, evidence, *, recurrence=0):
+    state = {
+        "identity": identity, "fingerprint": failure_fingerprint(identity, evidence),
+        "recurrence": recurrence,
+    }
     body = body.replace("<!-- ci-failure-state:", "&lt;!-- ci-failure-state:")
     return f"{body}\n\n<!-- ci-failure-state:{json.dumps(state, sort_keys=True)} -->"
+
+
+def latest_reopening(github, repository, number):
+    pages = json.loads(github(
+        "api", "--method", "GET", "--paginate", "--slurp",
+        f"repos/{repository}/issues/{number}/events", "-f", "per_page=100",
+    ))
+    reopened = [event for page in pages for event in page if event.get("event") == "reopened"]
+    if not reopened:
+        return 0
+    latest = max(reopened, key=lambda event: (event["created_at"], event["id"]))
+    if type(latest["id"]) is not int or latest["id"] < 1:
+        raise ValueError("Invalid native reopening event identity")
+    return latest["id"]
 
 
 def publish_changed_failure(
@@ -58,11 +79,17 @@ def publish_changed_failure(
         failure_fingerprint(identity, previous_evidence) if previous_evidence is not None else None
     )
     current = failure_fingerprint(identity, evidence)
-    if previous == current and issue["state"] == "open":
+    recurrence = latest_reopening(github, repository, issue["number"])
+    reported_recurrence = (
+        failure_state(latest["body"], identity).get("recurrence", 0) if latest else 0
+    )
+    if previous == current and reported_recurrence == recurrence and issue["state"] == "open":
         print(f"Failure evidence unchanged for #{issue['number']}; no comment posted.")
         return False
     github(
         "api", "--method", "POST", f"repos/{repository}/issues/{issue['number']}/comments",
-        "--input", "-", body=json.dumps({"body": annotate_failure(body, identity, evidence)}),
+        "--input", "-", body=json.dumps({
+            "body": annotate_failure(body, identity, evidence, recurrence=recurrence),
+        }),
     )
     return True

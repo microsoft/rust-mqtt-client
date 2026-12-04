@@ -120,7 +120,8 @@ Failure reporters share [comment suppression](../.github/scripts/issue_reporting
 They compare stable evidence, not run URLs or timestamps: failed jobs/steps for CI,
 URL/status pairs for external links, and scan errors for advisory infrastructure.
 Unchanged reports post no comment; changed reports and recurrences after closure
-remain visible. Workflow reporting is disabled during PR and dry-run validation.
+remain visible. Native reopening events preserve recurrence identity across
+publication retries. Workflow reporting is disabled during PR and dry-run validation.
 
 Release-preparation dry runs retain the full native push range, including every
 version bump in a multi-commit push. Other validation events use the tested
