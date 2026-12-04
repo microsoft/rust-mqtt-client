@@ -5,12 +5,11 @@
 #   1. Gate vs. nightly. This workflow owns everything that can go red because
 #      the *outside world moved* rather than because our code changed -- so it
 #      must not gate unrelated PRs. That includes: toolchains beyond MSRV+stable (beta and
-#      nightly, to get early warning of future breakage) and external documentation
-#      links (third-party sites can change or go down). Dependency advisories have
-#      their own workflow (`advisories.yaml`) so triage cannot obscure test failures.
+#      nightly, to get early warning of future breakage). External links and dependency
+#      advisories have their own workflows (`external-links.yaml` and `advisories.yaml`)
+#      so triage cannot obscure test failures.
 #      Since a scheduled run has no PR to turn red, the `notify` job opens a tracking
 #      issue on failure. Deterministic, code-caused checks belong in the gate.
-#      Self-validation, including manual dry runs, uses offline links.
 #
 #   2. Static analysis vs. running tests. Same split as the gate: static
 #      analysis is a single-toolchain concern and is NOT re-run per toolchain
@@ -23,7 +22,7 @@ on:
   workflow_call:
     inputs:
       dry_run:
-        description: Run the full test matrix and offline link checks without posting failure issues
+        description: Run the full test matrix without posting failure issues
         required: true
         type: boolean
   schedule:
@@ -31,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run the full test matrix and offline link checks without posting failure issues
+        description: Run the full test matrix without posting failure issues
         default: false
         type: boolean
 
@@ -93,27 +92,12 @@ jobs:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
       run: make -j test
 
-  links:
-    name: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && 'Link action dependency validation' || 'Documentation links (online)' }}
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 5
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Check Markdown links
-      uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-      with:
-        # Exercise the action in dry runs without depending on external websites.
-        args: ${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && '--offline --include-fragments --no-progress' || '--include-fragments --no-progress --timeout 30 --max-retries 2' }} '**/*.md'
-        fail: true
-
   # Scheduled and manual runs have no PR to turn red and no author watching, so surface
   # failures by opening (or updating) a tracking issue. nightly-toolchain
   # failures are neutralized by continue-on-error above and won't reach here.
   notify:
     name: Report failure
-    needs: [test, links]
+    needs: test
     if: failure() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5

@@ -6,6 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -71,7 +73,8 @@ class PRSelectionTests(unittest.TestCase):
     def test_each_workflow_and_its_components_select_self_validation(self):
         for path, expected in (
             (".github/workflows/advisory-tests.yaml", {"infrastructure", "links"}),
-            (".github/workflows/links.yaml", {"links"}),
+            (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
+            (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/nightly.yaml", {"nightly", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "links"}),
             (".github/workflows/advisory-risk-review.md", {
@@ -150,6 +153,39 @@ class PRSelectionTests(unittest.TestCase):
         ):
             with self.subTest(paths=paths):
                 self.assert_selection(paths, {"source", "interop", "infrastructure", "links"})
+
+
+class LinkWorkflowBoundaryTests(unittest.TestCase):
+    def workflow(self, name):
+        return (SCRIPT.parents[1] / "workflows" / name).read_text()
+
+    def test_internal_links_are_unconditionally_offline_and_read_only(self):
+        internal = self.workflow("internal-links.yaml")
+        arguments = re.findall(r"^        args: (.+)$", internal, re.MULTILINE)
+        self.assertEqual(len(arguments), 1)
+        self.assertNotIn("${{", arguments[0])
+        options = shlex.split(arguments[0])
+        self.assertIn("--offline", options)
+        self.assertIn("--include-fragments", options)
+        self.assertNotIn("inputs:", internal)
+        self.assertNotIn("issues: write", internal)
+        self.assertIn("    uses: ./.github/workflows/internal-links.yaml\n", self.workflow("pr.yaml"))
+
+    def test_external_checks_and_reporting_are_schedule_only_not_pr_callees(self):
+        external = self.workflow("external-links.yaml")
+        events = external.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+        self.assertEqual(re.findall(r"^  (\w+):", events, re.MULTILINE), ["schedule"])
+        jobs = external.split("\njobs:\n", 1)[1]
+        for job in re.split(r"^  \w+:\n", jobs, flags=re.MULTILINE)[1:]:
+            with self.subTest(job=job.splitlines()[0]):
+                conditions = re.findall(r"^    if: (.+)$", job, re.MULTILINE)
+                self.assertEqual(len(conditions), 1)
+                self.assertIn(conditions[0], {
+                    "github.event_name == 'schedule'",
+                    "failure() && github.event_name == 'schedule'",
+                })
+        self.assertNotIn("external-links.yaml", self.workflow("pr.yaml"))
+        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("nightly.yaml"))
 
 
 class PRResultTests(unittest.TestCase):
@@ -335,10 +371,10 @@ class PRRevisionTests(unittest.TestCase):
         self.assert_selected({"links", "nightly"})
 
     def test_unmapped_workflows_fail_before_router_changes_can_select_everything(self):
-        mapped = self.commit(".github/workflows/links.yaml", "name: Documentation links\n")
+        mapped = self.commit(".github/workflows/internal-links.yaml", "name: Internal links\n")
         result = self.select("pull_request", self.initial, mapped)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"links"})
+        self.assert_selected({"infrastructure", "links"})
         for suffix in (".yaml", ".yml", ".md"):
             path = f".github/workflows/unregistered{suffix}"
             self.commit(path, "name: Unregistered workflow\n")
@@ -352,6 +388,14 @@ class PRRevisionTests(unittest.TestCase):
                     self.assertIn("No PR validation route registered", result.stderr)
                     self.assertIn(path, result.stderr)
                     self.assertFalse(self.output.exists())
+
+    def test_external_workflow_uses_offline_configuration_validation_including_forks(self):
+        head = self.commit(".github/workflows/external-links.yaml", "name: External links\n")
+        for trusted_pr in (True, False):
+            with self.subTest(trusted_pr=trusted_pr):
+                result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"infrastructure", "links"})
 
     def test_renamed_workflow_requires_a_route_for_its_new_name(self):
         base = self.commit(".github/workflows/nightly.yaml", "name: Nightly\n")

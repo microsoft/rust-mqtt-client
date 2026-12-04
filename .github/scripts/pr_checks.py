@@ -20,7 +20,7 @@ CHECKS = {
     "source": "Source validation",
     "interop": "Interop",
     "infrastructure": "Infrastructure tests",
-    "links": "Documentation links",
+    "links": "Internal links",
     "nightly": "Nightly self-validation",
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
@@ -48,9 +48,10 @@ AGENTIC_INPUTS = {
     ".github/aw/actions-lock.json",
 }
 PR_INPUTS = {
-    "links": {".github/workflows/links.yaml"},
+    "links": {".github/workflows/internal-links.yaml"},
     "infrastructure": {
         ".github/workflows/advisory-tests.yaml", ".github/workflows/interop.yaml",
+        ".github/workflows/internal-links.yaml", ".github/workflows/external-links.yaml",
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
     "nightly": {

@@ -1,6 +1,6 @@
-# Local files and heading anchors are deterministic; external URLs are
-# checked separately by the nightly workflow.
-name: 'Documentation links'
+# Repository files and Markdown heading anchors are always checked offline.
+# External URL availability belongs to external-links.yaml's nightly schedule.
+name: 'Internal links'
 
 on:
   workflow_call:
@@ -19,7 +19,7 @@ on:
       - 'LICENSE'
 
 concurrency:
-  group: links-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: internal-links-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   links:
-    name: Documentation links (local)
+    name: Internal links
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
 
@@ -36,7 +36,7 @@ jobs:
       with:
         persist-credentials: false
 
-    - name: Check local Markdown links
+    - name: Check repository files and Markdown heading anchors
       uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
       with:
         args: --offline --include-fragments --no-progress '**/*.md'

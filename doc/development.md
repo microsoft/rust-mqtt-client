@@ -135,19 +135,29 @@ The inventory comes from Git, including for forks, without executing proposed co
 | --- | --- |
 | Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source or Fuzz workflow |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
-| Infrastructure | Automation scripts, Interop fixtures and workflow, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
-| Local documentation links | Every PR, regardless of changed paths |
+| Infrastructure | Automation scripts, Interop fixtures and workflow, Internal/External links workflow configuration, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
+| Internal links | Every PR, regardless of changed paths |
 | Nightly self-validation | Its workflow, root Cargo files, Cargo configuration, Rust pin, Makefile |
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
 | Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector, shared reporter, Python pin |
 
-Local Markdown links and heading anchors are checked on every PR because any
-renamed or deleted file can be a documentation link target, even when no
+[Internal links](../.github/workflows/internal-links.yaml) checks repository
+files and Markdown heading anchors offline on every PR, including forks, because
+any renamed or deleted file can be a documentation link target, even when no
 Markdown changes. This does not scan URLs inside arbitrary source files or
-check external URL availability. Main-push link checks retain their separate
-path-filtered trigger.
+check external URL availability. Main-push internal-link checks retain their
+separate path-filtered trigger, and manual checks remain offline too.
+
+[External links](../.github/workflows/external-links.yaml) checks HTTP(S) URL
+availability only on its daily 11:00 UTC schedule. It has no PR, push, reusable,
+or manual entrypoint and never joins the required PR gate, even when routing
+changes select every validator. Its configuration changes instead select
+Infrastructure syntax/action validation and workflow-boundary regressions,
+alongside the ordinary offline Internal links check. Scheduled failures open
+or update their own `workflow:external-links` tracking issue, independently of
+Nightly's test failures.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
@@ -261,16 +271,17 @@ before this workflow can be required in a merge queue.
 planned for replacement by OneFuzz. PRs retain the existing Source compile
 guard only; no fuzz smoke run or required fuzz execution is introduced.
 
-Scheduled and manual operational triggers remain on their owning workflows.
+Scheduled and applicable manual operational triggers remain on their owning
+workflows.
 Interop and Nightly also accept `dry_run` to suppress failure-issue creation
-without shortening their Rust test workloads. Nightly dry runs, including
-manual invocations, exercise the link-checking action offline and do not check
-external URLs; normal scheduled/manual runs retain online link checks.
+without shortening their Rust test workloads. Nightly no longer checks links;
+External links has only a scheduled trigger, while Internal links always runs
+offline.
 PR events suppress writes even if a caller passes `false`.
 Dry-run and operational runs have separate concurrency groups so validation
 cannot cancel a live check.
 Main pushes retain coordinated Source/Interop checks and the independent
-Infrastructure/Links push checks. Azure Pipelines crate publication is separate;
+Infrastructure/Internal links push checks. Azure Pipelines crate publication is separate;
 its configured YAML path is unchanged.
 
 Reusable workflows use distinct concurrency groups. Agentic artifact downloads

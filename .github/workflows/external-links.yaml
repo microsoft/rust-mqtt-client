@@ -1,0 +1,76 @@
+# External URL availability is intentionally excluded from PR and manual validation.
+name: 'External links'
+
+on:
+  schedule:
+    - cron: '0 11 * * *'   # 11:00 UTC daily, on the default branch only.
+
+concurrency:
+  group: external-links-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: External links
+    if: github.event_name == 'schedule'
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Check external Markdown URLs
+      uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+      with:
+        args: --scheme http --scheme https --include-fragments --no-progress --timeout 30 --max-retries 2 '**/*.md'
+        fail: true
+
+  notify:
+    name: Report failure
+    needs: links
+    if: failure() && github.event_name == 'schedule'
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+    - name: Open or update tracking issue
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        title="External links workflow failed"
+        body="The scheduled external URL check failed. Run: ${RUN_URL}"
+        labels="$(
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/labels?per_page=100" \
+            --jq '.[].name'
+        )"
+        if ! grep -Fxiq -- "ci-failure" <<<"${labels}"; then
+          gh label create "ci-failure" --repo "${GITHUB_REPOSITORY}" \
+            --color "b60205" --description "A CI check failed and needs investigation"
+        fi
+        if ! grep -Fxiq -- "workflow:external-links" <<<"${labels}"; then
+          gh label create "workflow:external-links" --repo "${GITHUB_REPOSITORY}" \
+            --color "1d76db" --description "Failure reported by the External links workflow"
+        fi
+        number="$(
+          gh issue list --repo "${GITHUB_REPOSITORY}" --state open --type Bug \
+            --json number,title \
+            --jq "[.[] | select(.title == \"${title}\")][0].number // empty"
+        )"
+        if [ -n "${number}" ]; then
+          gh issue edit "${number}" --repo "${GITHUB_REPOSITORY}" \
+            --add-label "ci-failure" --add-label "workflow:external-links"
+          gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body "${body}"
+        else
+          gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body "${body}" \
+            --type Bug --label "ci-failure" --label "workflow:external-links"
+        fi
