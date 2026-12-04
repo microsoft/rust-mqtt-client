@@ -277,31 +277,31 @@ jobs:
   # Scheduled and manual runs have no PR to turn red and no author watching, so surface
   # failures by opening (or updating) a tracking issue.
   notify:
-    name: Report failure
+    name: Report Interop failure
     needs: [interop, coverage]
     if: failure() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       issues: write
+    concurrency:
+      group: failure-report-interop-${{ github.repository }}
+      cancel-in-progress: false
 
     steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
     - name: Open or update tracking issue
       env:
         GH_TOKEN: ${{ github.token }}
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
-        set -euo pipefail
-        title="Interop workflow failed"
-        body="The scheduled interop workflow failed. Run: ${RUN_URL}"
-        number="$(
-          gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
-            --json number,title \
-            --jq "[.[] | select(.title == \"${title}\")][0].number // empty"
-        )"
-        if [ -n "${number}" ]; then
-          gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body "${body}"
-        else
-          gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body "${body}"
-        fi
+        python3 -B .github/scripts/report_workflow_failure.py \
+          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+          --identity workflow:interop --reporter-job "Report Interop failure" \
+          --title "Interop workflow failed"

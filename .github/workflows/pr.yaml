@@ -139,6 +139,7 @@ jobs:
     if: needs.changes.outputs.interop == 'true'
     # The callee's scheduled/manual notifier needs this allowance; its test jobs remain read-only.
     permissions:
+      actions: read
       contents: read
       issues: write
     uses: ./.github/workflows/interop.yaml
@@ -162,6 +163,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.nightly == 'true'
     permissions:
+      actions: read
       contents: read
       issues: write
     uses: ./.github/workflows/nightly.yaml

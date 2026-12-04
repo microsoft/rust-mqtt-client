@@ -99,6 +99,11 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/review_advisories.py", {"infrastructure", "links", "advisory_review"}),
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
             (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
+            (".github/scripts/report_workflow_failure.py", {
+                "infrastructure", "links", "interop", "nightly",
+            }),
+            (".github/scripts/issue_reporting.py", set(CHECKS) - {"source"}),
+            (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)

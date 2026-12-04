@@ -28,6 +28,9 @@ CHECKS = {
     "fork_authorization": "Fork authorization self-validation",
 }
 BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
+FAILURE_REPORT_INPUTS = {
+    ".github/scripts/issue_reporting.py", ".github/scripts/report_workflow_failure.py",
+}
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
     ".github/workflows/fuzz.yaml",
@@ -56,27 +59,31 @@ PR_INPUTS = {
     },
     "nightly": {
         ".github/workflows/nightly.yaml", "Cargo.toml", "Cargo.lock",
-        "rust-toolchain.toml", "Makefile",
+        "rust-toolchain.toml", "Makefile", *FAILURE_REPORT_INPUTS,
     },
     "advisories": {
         ".github/workflows/advisories.yaml", ".github/scripts/report_advisories.py",
         "Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain.toml", ".python-version",
+        ".github/scripts/issue_reporting.py",
     },
     "advisory_review": {
         ".github/workflows/advisory-risk-review.md",
         ".github/workflows/advisory-risk-review.lock.yml",
         ".github/aw/actions-lock.json", ".github/scripts/review_advisories.py",
         ".github/scripts/report_advisories.py", ".python-version",
+        ".github/scripts/issue_reporting.py",
     },
     "release_preparation": {
         ".github/workflows/release-preparation.md",
         ".github/workflows/release-preparation.lock.yml",
         ".github/aw/actions-lock.json", ".github/scripts/prepare_release.py",
         ".github/scripts/report_advisories.py", ".python-version", "Cargo.toml",
+        ".github/scripts/issue_reporting.py",
     },
     "fork_authorization": {
         ".github/scripts/test_fork_validation.py", ".github/scripts/report_advisories.py",
         ".python-version",
+        ".github/scripts/issue_reporting.py",
     },
 }
 
@@ -121,6 +128,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected["source"] = True
         if (
             build_input
+            or path in FAILURE_REPORT_INPUTS
             or path in {"Makefile", ".github/workflows/interop.yaml"}
             or path.startswith(("src/", "tests/"))
         ):

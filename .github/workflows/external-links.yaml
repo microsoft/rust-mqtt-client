@@ -29,48 +29,56 @@ jobs:
       with:
         args: --scheme http --scheme https --include-fragments --no-progress --timeout 30 --max-retries 2 '**/*.md'
         fail: true
+        format: json
+        output: lychee/out.json
+
+    - name: Preserve failure evidence
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: external-links-${{ github.run_attempt }}
+        path: lychee/out.json
+        if-no-files-found: ignore
+        retention-days: 14
 
   notify:
-    name: Report failure
+    name: Report external-link failure
     needs: links
     if: failure() && github.event_name == 'schedule'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       issues: write
 
     steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+    - name: Download failure evidence
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: external-links-${{ github.run_attempt }}
+        path: external-link-report
     - name: Open or update tracking issue
       env:
         GH_TOKEN: ${{ github.token }}
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
-        set -euo pipefail
-        title="External links workflow failed"
-        body="The scheduled external URL check failed. Run: ${RUN_URL}"
-        labels="$(
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/labels?per_page=100" \
-            --jq '.[].name'
-        )"
-        if ! grep -Fxiq -- "ci-failure" <<<"${labels}"; then
-          gh label create "ci-failure" --repo "${GITHUB_REPOSITORY}" \
-            --color "b60205" --description "A CI check failed and needs investigation"
-        fi
-        if ! grep -Fxiq -- "workflow:external-links" <<<"${labels}"; then
-          gh label create "workflow:external-links" --repo "${GITHUB_REPOSITORY}" \
-            --color "1d76db" --description "Failure reported by the External links workflow"
-        fi
-        number="$(
-          gh issue list --repo "${GITHUB_REPOSITORY}" --state open --type Bug \
-            --json number,title \
-            --jq "[.[] | select(.title == \"${title}\")][0].number // empty"
-        )"
-        if [ -n "${number}" ]; then
-          gh issue edit "${number}" --repo "${GITHUB_REPOSITORY}" \
-            --add-label "ci-failure" --add-label "workflow:external-links"
-          gh issue comment "${number}" --repo "${GITHUB_REPOSITORY}" --body "${body}"
+        if [ -f external-link-report/out.json ]; then
+          python3 -B .github/scripts/external_link_evidence.py \
+            external-link-report/out.json > "$RUNNER_TEMP/external-link-evidence.json"
         else
-          gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body "${body}" \
-            --type Bug --label "ci-failure" --label "workflow:external-links"
+          echo "::warning::No lychee report was produced; reporting the failed workflow steps."
+          printf '%s\n' '{"report":"not produced"}' > "$RUNNER_TEMP/external-link-evidence.json"
         fi
+        python3 -B .github/scripts/report_workflow_failure.py \
+          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+          --identity workflow:external-links --reporter-job "Report external-link failure" \
+          --title "External links workflow failed" --issue-type Bug \
+          --label ci-failure --label workflow:external-links \
+          --evidence-file "$RUNNER_TEMP/external-link-evidence.json"
