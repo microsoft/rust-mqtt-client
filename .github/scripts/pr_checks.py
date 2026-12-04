@@ -46,6 +46,7 @@ AGENTIC_INPUTS = {
     ".github/aw/actions-lock.json",
 }
 PR_INPUTS = {
+    "links": {".github/workflows/links.yaml"},
     "infrastructure": {
         ".github/workflows/advisory-tests.yaml", ".github/workflows/interop.yaml",
         ".python-version", "Makefile", *AGENTIC_INPUTS,
@@ -75,6 +76,23 @@ PR_INPUTS = {
         ".python-version",
     },
 }
+
+
+def verify_workflow_routes(paths):
+    known = ROUTING_INPUTS | SOURCE_INPUTS
+    for inputs in PR_INPUTS.values():
+        known.update(inputs)
+    unknown = sorted(
+        path for path in paths
+        if Path(path).parent == Path(".github/workflows")
+        and Path(path).suffix in {".yaml", ".yml", ".md"}
+        and path not in known
+    )
+    if unknown:
+        raise ValueError(
+            f"No PR validation route registered for: {', '.join(unknown)}. "
+            "Add each workflow to its validation inputs."
+        )
 
 
 def select_checks(paths, event="pull_request", trusted_pr=True):
@@ -133,6 +151,13 @@ def select_revisions(event, base, head, trusted_pr):
         raise ValueError("Both base and head must be full Git commit SHAs")
     if head == "0" * 40:
         raise ValueError("The head commit must not be empty")
+    workflows = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "-z", f"{head}^{{commit}}", "--", ".github/workflows"],
+        check=True, capture_output=True,
+    )
+    verify_workflow_routes(
+        os.fsdecode(path) for path in workflows.stdout.split(b"\0") if path
+    )
     if base == "0" * 40:
         if event != "push":
             raise ValueError("A pull request must have a base commit")

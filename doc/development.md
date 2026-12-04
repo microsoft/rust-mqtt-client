@@ -126,6 +126,10 @@ revision's first parent rather than the reported PR target tip.
 Its [selector](../.github/scripts/pr_checks.py) uses the complete PR diff from
 the merge base, including deleted paths and both sides of renames. Selections
 are additive; changing the coordinator or selector validates every target.
+Before selection, the tested head's top-level workflow YAML and agentic Markdown
+files must all have a known validation route. Adding or renaming a workflow
+without registering its inputs fails selection; removed files need no route.
+The inventory comes from Git, including for forks, without executing proposed code.
 
 | Target | Relevant inputs |
 | --- | --- |
