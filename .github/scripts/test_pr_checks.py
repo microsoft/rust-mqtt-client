@@ -294,8 +294,43 @@ class PRRevisionTests(unittest.TestCase):
         result = self.select("pull_request", base, head, lint_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-        self.assertIn("scripts/unchanged.sh", json.loads(outputs["lint_paths"]))
-        self.assertNotIn(".github/workflows/release-preparation.lock.yml", json.loads(outputs["lint_paths"]))
+        self.assertEqual(outputs["lint_paths"], "")
+
+    def test_full_lint_uses_the_merge_inventory_after_base_deletes_a_script(self):
+        self.commit("scripts/removed.sh", "#!/bin/bash\ntrue\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit(".github/scripts/lint_infra.py", "# Validator change\n")
+        self.git("checkout", "--quiet", "main")
+        self.git("rm", "scripts/removed.sh")
+        self.git("commit", "--quiet", "-m", "Remove script on target branch")
+        base = self.git("rev-parse", "HEAD")
+        result = self.select("pull_request", base, head, lint_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(outputs["lint_paths"], "")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT.with_name("lint_infra.py")), "--all"],
+            cwd=self.repository, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_changed_script_renamed_by_the_base_is_linted_at_its_merge_path(self):
+        self.commit("scripts/original.sh", "#!/bin/bash\ntrue\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit("scripts/original.sh", "#!/bin/bash\necho changed\n")
+        self.git("checkout", "--quiet", "main")
+        self.git("mv", "scripts/original.sh", "scripts/renamed.sh")
+        self.git("commit", "--quiet", "-m", "Rename script on target")
+        base = self.git("rev-parse", "HEAD")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        merge = self.git("rev-parse", "HEAD")
+        result = self.select(
+            "pull_request", base, head, lint_output=True, lint_revision=merge,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(json.loads(outputs["lint_paths"]), ["scripts/renamed.sh"])
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -331,7 +366,7 @@ class PRRevisionTests(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "Test fixture")
         return self.git("rev-parse", "HEAD")
 
-    def select(self, event, base, head, trusted_pr=True, lint_output=False):
+    def select(self, event, base, head, trusted_pr=True, lint_output=False, lint_revision=None):
         self.output.unlink(missing_ok=True)
         result = subprocess.run(
             [
@@ -340,6 +375,7 @@ class PRRevisionTests(unittest.TestCase):
                 "--trusted-pr", str(trusted_pr).lower(),
                 "--output", str(self.output),
                 *(["--lint-output", str(self.output)] if lint_output else []),
+                *(["--lint-revision", lint_revision] if lint_revision else []),
             ],
             cwd=self.repository, env=self.environment,
             capture_output=True, text=True, check=False,

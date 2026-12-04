@@ -106,9 +106,21 @@ def lintable_path(path):
     )
 
 
-def select_lint_paths(event, base, head):
+def select_lint_paths(event, base, head, revision=None):
+    revision = revision or head
+    if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+        raise ValueError("The lint revision must be a full Git commit SHA")
+    diff_base = base
+    if event == "pull_request" and revision != head:
+        parents = subprocess.run(
+            ["git", "rev-list", "--parents", "-n", "1", revision],
+            check=True, capture_output=True, text=True,
+        ).stdout.split()
+        if len(parents) != 3 or parents[2] != head:
+            raise ValueError("The lint revision must be the tested PR merge")
+        diff_base = parents[1]
     files = subprocess.run(
-        ["git", "ls-tree", "-r", "--name-only", "-z", head], check=True, capture_output=True,
+        ["git", "ls-tree", "-r", "--name-only", "-z", revision], check=True, capture_output=True,
     )
     tracked = {os.fsdecode(path) for path in files.stdout.split(b"\0") if path}
     if base == "0" * 40:
@@ -116,11 +128,13 @@ def select_lint_paths(event, base, head):
     else:
         separator = "..." if event == "pull_request" else ".."
         diff = subprocess.run(
-            ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}"],
+            ["git", "diff", "--name-only", "--no-renames", "-z", f"{diff_base}{separator}{revision}"],
             check=True, capture_output=True,
         )
         changed = {os.fsdecode(path) for path in diff.stdout.split(b"\0") if path}
-    candidates = tracked if changed & LINT_INPUTS else changed & tracked
+    if changed & LINT_INPUTS:
+        return None
+    candidates = changed & tracked
     return sorted(path for path in candidates if lintable_path(path))
 
 
@@ -266,6 +280,7 @@ def main():
     select.add_argument("--trusted-pr", required=True, choices=["true", "false"])
     select.add_argument("--output", required=True, type=Path)
     select.add_argument("--lint-output", type=Path)
+    select.add_argument("--lint-revision")
     verify = operations.add_parser("verify")
     verify.add_argument("--selection-result", required=True)
     verify.add_argument("--authorized-checks", type=Path)
@@ -284,9 +299,8 @@ def main():
                     output.write(f"{check}={str(enabled).lower()}\n")
             if args.lint_output is not None:
                 with args.lint_output.open("a") as output:
-                    output.write("lint_paths=" + json.dumps(
-                        select_lint_paths(args.event, args.base, args.head),
-                    ) + "\n")
+                    paths = select_lint_paths(args.event, args.base, args.head, args.lint_revision)
+                    output.write("lint_paths=" + (json.dumps(paths) if paths is not None else "") + "\n")
             labels = [CHECKS[check] for check, enabled in selected.items() if enabled]
             print(f"Selected workflows: {', '.join(labels) or 'none'}.")
             if os.environ.get("GITHUB_STEP_SUMMARY"):

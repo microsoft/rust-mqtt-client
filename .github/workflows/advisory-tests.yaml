@@ -57,7 +57,20 @@ jobs:
     - name: Install automation validators
       uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
-        tool: actionlint@1.7.12,shellcheck@0.12.0
+        tool: actionlint@1.7.12
+    - name: Install ShellCheck
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tools="$RUNNER_TEMP/shellcheck-v0.12.0"
+        mkdir -p "$tools"
+        gh release download v0.12.0 --repo koalaman/shellcheck \
+          --pattern shellcheck-v0.12.0.linux.x86_64.tar.xz --dir "$tools"
+        (cd "$tools" && printf '%s\n' \
+          '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck-v0.12.0.linux.x86_64.tar.xz' |
+          sha256sum --check)
+        tar -xf "$tools/shellcheck-v0.12.0.linux.x86_64.tar.xz" -C "$tools"
+        echo "$tools/shellcheck-v0.12.0" >> "$GITHUB_PATH"
     - name: Install the Azure YAML validator
       run: python3 -m pip install --disable-pip-version-check -r .github/requirements-lint.txt
     - name: Validate routed automation files

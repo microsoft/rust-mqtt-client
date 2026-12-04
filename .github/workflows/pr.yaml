@@ -107,6 +107,7 @@ jobs:
       run: |
         git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
         test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_HEAD"
+        git fetch --no-tags origin "$GITHUB_SHA"
 
     - name: Setup Python (pinned via .python-version)
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -127,7 +128,8 @@ jobs:
           --head "$HEAD_SHA" \
           --trusted-pr "$TRUSTED_PR" \
           --output "$GITHUB_OUTPUT" \
-          --lint-output "$GITHUB_OUTPUT"
+          --lint-output "$GITHUB_OUTPUT" \
+          --lint-revision "$GITHUB_SHA"
 
   source:
     name: Source validation
