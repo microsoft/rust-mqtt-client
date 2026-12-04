@@ -31,6 +31,8 @@ BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
     ".github/workflows/fuzz.yaml",
+    ".gitignore",
+    ".gitattributes",
     "Makefile",
     "rustfmt.toml",
     ".rustfmt.toml",

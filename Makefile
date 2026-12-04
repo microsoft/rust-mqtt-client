@@ -13,6 +13,8 @@ test:
 	cargo test --lib
 # TEMPORARY, remove with the feature. Lib-only: the strict integration tests reject what it allows.
 	cargo test --lib --features __allow_omitted_auth_method
+	cargo test --doc
+	cargo test --doc --features websockets
 # `--tests` rather than `--test '*'`: the glob counts as explicit target selection,
 # so Cargo hard-errors on a target whose `required-features` are unmet (the live
 # interop suites). Bulk selection skips those instead.

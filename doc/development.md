@@ -149,6 +149,10 @@ Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
 select the whole Source package for formatting/Clippy, including the library
 matrix and fuzz compile guard; finer-grained selection is deferred.
+Library tests include doctests with default and WebSocket features. The pinned
+Source check also verifies both crate packages, without publishing. Root Git
+ignore and attributes changes select Source validation because they can affect
+the packaged files.
 
 The final **Required PR checks** result requires selection to succeed, every
 selected reusable workflow to succeed, and every unselected workflow to be

@@ -56,6 +56,8 @@ class PRSelectionTests(unittest.TestCase):
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
             (".github/workflows/source.yaml", {"source", "links"}),
+            (".gitignore", {"source", "links"}),
+            (".gitattributes", {"source", "links"}),
             ("clippy.toml", {"source", "links"}),
             ("deny.toml", {"source", "links", "advisories"}),
             ("examples/scenario_1_simple.rs", {"source", "links"}),
@@ -104,7 +106,7 @@ class PRSelectionTests(unittest.TestCase):
         self.assert_selection([".github/dependabot.yml"], {"links"})
 
     def test_every_pr_selects_links_without_recognized_changed_paths(self):
-        for paths in ([], [".gitignore"], ["assets/diagram.svg"]):
+        for paths in ([], [".editorconfig"], ["assets/diagram.svg"]):
             for trusted_pr in (True, False):
                 with self.subTest(paths=paths, trusted_pr=trusted_pr):
                     self.assert_selection(paths, {"links"}, trusted_pr=trusted_pr)
