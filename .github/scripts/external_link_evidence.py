@@ -23,7 +23,9 @@ def failure_evidence(report):
                 url, status = entry.get("url"), entry.get("status")
                 if not isinstance(url, str) or not url or not isinstance(status, dict) or not status:
                     raise ValueError("Lychee failure must contain a URL and status")
-                failures.add(json.dumps({"url": url, "status": status}, sort_keys=True))
+                failures.add(json.dumps(
+                    {"url": url, "status": status}, sort_keys=True, allow_nan=False,
+                ))
     return [json.loads(failure) for failure in sorted(failures)]
 
 
@@ -35,9 +37,14 @@ def main():
         report = json.loads(args.report.read_text())
         if not isinstance(report, dict):
             raise ValueError("Lychee report must be an object")
+        if type(report.get("total")) is not int or report["total"] < 0:
+            raise ValueError("Lychee report has no valid total URL count")
+        if report["total"] == 0:
+            raise ValueError("External link scan found no URLs")
         print(json.dumps(failure_evidence(report), sort_keys=True, separators=(",", ":")))
     except (OSError, ValueError) as error:
         print(f"External link evidence failed: {error}", file=sys.stderr)
+        print(json.dumps({"evidence_error": str(error)}))
         return 1
     return 0
 

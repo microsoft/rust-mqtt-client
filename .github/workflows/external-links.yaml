@@ -24,6 +24,10 @@ jobs:
       with:
         persist-credentials: false
 
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+
     - name: Check external Markdown URLs
       uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
       with:
@@ -31,6 +35,9 @@ jobs:
         fail: true
         format: json
         output: lychee/out.json
+
+    - name: Require external URLs in the scan
+      run: python3 -B .github/scripts/external_link_evidence.py lychee/out.json > /dev/null
 
     - name: Preserve failure evidence
       if: failure()
@@ -69,9 +76,13 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
+        evidence_status=0
         if [ -f external-link-report/out.json ]; then
           python3 -B .github/scripts/external_link_evidence.py \
-            external-link-report/out.json > "$RUNNER_TEMP/external-link-evidence.json"
+            external-link-report/out.json > "$RUNNER_TEMP/external-link-evidence.json" || evidence_status=$?
+          if [ "$evidence_status" -ne 0 ]; then
+            echo "::warning::Detailed URL evidence could not be read; reporting the failed workflow steps."
+          fi
         else
           echo "::warning::No lychee report was produced; reporting the failed workflow steps."
           printf '%s\n' '{"report":"not produced"}' > "$RUNNER_TEMP/external-link-evidence.json"
@@ -82,3 +93,4 @@ jobs:
           --title "External links workflow failed" --issue-type Bug \
           --label ci-failure --label workflow:external-links \
           --evidence-file "$RUNNER_TEMP/external-link-evidence.json"
+        exit "$evidence_status"
