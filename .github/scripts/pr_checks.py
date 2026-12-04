@@ -19,7 +19,7 @@ AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {
     "source": "Source validation",
     "interop": "Interop",
-    "infrastructure": "Infrastructure tests",
+    "infrastructure": "Infrastructure validation",
     "links": "Internal links",
     "nightly": "Canary self-validation",
     "advisories": "Dependency advisories",
@@ -316,7 +316,7 @@ def main():
                             "\nFork PR: required authenticated AI dry runs cannot use the fork "
                             "token. **Required PR checks will fail** until successful "
                             "maintainer-authorized same-repository validation is available. "
-                            "Infrastructure tests and generated-workflow validation alone "
+                            "Infrastructure validation alone "
                             "do not satisfy the gate. GitHub's normal workflow approval "
                             "does not grant the missing token permissions. A maintainer can "
                             f"authorize this exact snapshot with `/ok-to-test {args.head}`.\n"

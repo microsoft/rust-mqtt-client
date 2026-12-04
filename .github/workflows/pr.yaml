@@ -151,7 +151,7 @@ jobs:
       dry_run: ${{ github.event_name != 'push' }}
 
   infrastructure:
-    name: Infrastructure tests
+    name: Infrastructure validation
     needs: changes
     if: needs.changes.outputs.infrastructure == 'true'
     uses: ./.github/workflows/advisory-tests.yaml

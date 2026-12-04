@@ -4,8 +4,10 @@
 from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,6 +16,43 @@ import lint_infra
 
 
 class InfrastructureLintTests(unittest.TestCase):
+    def test_make_entry_point_forwards_scope_and_preserves_check_failures(self):
+        makefile = Path(__file__).parents[2] / "Makefile"
+        routed = json.dumps(["scripts/name with spaces$(REFERENCE).sh"])
+        for paths, exit_code, expected in (
+            (None, 0, ["--all"]),
+            (routed, 0, ["--paths-json", routed]),
+            ("[]", 7, ["--paths-json", "[]"]),
+        ):
+            with self.subTest(paths=paths, exit_code=exit_code), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                executable = root / "python3"
+                executable.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json,os,sys\n"
+                    "from pathlib import Path\n"
+                    "Path(os.environ['CHECK_ARGS']).write_text(json.dumps(sys.argv[1:]))\n"
+                    "sys.exit(int(os.environ['CHECK_EXIT']))\n"
+                )
+                executable.chmod(0o755)
+                arguments = root / "arguments.json"
+                environment = {
+                    **os.environ, "PATH": f"{root}:{os.environ['PATH']}",
+                    "CHECK_ARGS": str(arguments), "CHECK_EXIT": str(exit_code),
+                }
+                environment.pop("LINT_PATHS", None)
+                if paths is not None:
+                    environment["LINT_PATHS"] = paths
+                result = subprocess.run(
+                    ["make", "--no-print-directory", "-f", str(makefile), "check-infra"],
+                    cwd=root, env=environment, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode == 0, exit_code == 0, result.stderr)
+                self.assertEqual(
+                    json.loads(arguments.read_text()),
+                    ["-B", ".github/scripts/lint_infra.py", *expected],
+                )
+
     def test_only_selected_scripts_are_checked_and_each_gets_a_syntax_check(self):
         with tempfile.TemporaryDirectory() as temporary, \
              patch.object(lint_infra.subprocess, "run") as process, redirect_stdout(io.StringIO()):
