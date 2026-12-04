@@ -144,11 +144,11 @@ The inventory comes from Git, including for forks, without executing proposed co
 
 | Target | Relevant inputs |
 | --- | --- |
-| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source or Fuzz workflow |
+| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source/Build/shared Rust-test/Fuzz workflows, shared Rust-test/reporting helpers |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
 | Infrastructure | Workflow YAML, automation Python/Bash, Interop fixtures, Azure pipeline YAML, Python/linter pins, Makefile, agentic sources/locks and action-pin cache |
 | Internal links | Every PR, regardless of changed paths |
-| Canary self-validation | Its workflow/policy reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
+| Canary self-validation | Its workflow, shared Rust-test workflow/policy reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
@@ -168,21 +168,32 @@ changes select every validator. Its configuration changes instead select
 Infrastructure syntax/action validation and workflow-boundary regressions,
 alongside the ordinary offline Internal links check. Scheduled failures open
 or update their own `workflow:external-links` tracking issue, independently of
-Canary's test failures.
+Build and Canary test failures.
 
-[Canary](../.github/workflows/canary.yaml) runs the full library test workload
-daily on MSRV, stable, beta, and nightly Rust, each resolving the latest allowed
-dependencies without a committed root lockfile. Unlike Source PR validation,
-it has no minimum-direct dependency axis, packaging/static checks, fuzz guard,
-or broker tests. Repetition on supported Rust detects dependency drift even
-when no source PR is opened; prerelease Rust also detects future compiler drift.
+[Build](../.github/workflows/build.yaml) runs daily on MSRV and stable Rust,
+crossed with latest-compatible and minimum-direct dependency resolutions.
+Source PR validation covers the same endpoints. Each owning workflow declares
+its matrix and required/informational policy; the read-only
+[Rust-test workflow](../.github/workflows/rust-tests.yaml) executes one concrete
+toolchain/dependency pair and captures diagnostics, without choosing coverage
+or knowing its callers. These small matrix declarations are intentionally
+separate from shared execution. Scheduled repetition detects supported
+compiler/dependency drift even when no source PR is opened. The README Build
+badge tracks only this scheduled workflow.
 
-Any operational arm failure makes Canary red. MSRV/stable require immediate
-triage (`priority:high`), beta investigation before promotion (`priority:medium`),
-and nightly lower-priority investigation (`priority:low`). Red means unhealthy,
-not equally urgent. Tracking issues have native Bug type, `ci-failure`, and
-`workflow:canary`, with stable identities per arm and check/infrastructure
-category. Only setup, runner, or evidence/reporting failures receive
+[Canary](../.github/workflows/canary.yaml) uses that same workload on beta and
+nightly Rust with latest-compatible dependencies. Its status and reporting are
+independent of Build. Neither scheduled wrapper repeats Source's pinned
+packaging/static checks, fuzz guard, or broker tests.
+
+Any operational arm failure makes its owning workflow red. Build failures
+require immediate triage (`priority:high`), beta investigation before promotion
+(`priority:medium`), and nightly lower-priority investigation (`priority:low`).
+Tracking issues have native Bug type, `ci-failure`, and `workflow:build` or
+`workflow:canary`, with stable identities per toolchain, dependency resolution,
+and check/infrastructure category. Each notifier declares its own priority
+policy; the shared reporter does not infer urgency from a caller or channel.
+Only setup, runner, or evidence/reporting failures receive
 `infrastructure`; a test/build failure alone does not establish its cause.
 No compiler-version/channel or upstream-blame labels are applied.
 
@@ -194,10 +205,11 @@ failed producer's native attempt, not the notifier's new attempt. Missing or
 malformed diagnostic artifacts are reported as infrastructure failures and keep
 the reporting job red.
 
-PR/dry-run self-validation still executes every arm. Only beta/nightly's Test
-step is informational there, with its real outcome preserved in warnings,
-summaries, and artifacts. Supported tests and all setup/evidence steps remain
-required; the generic required-check aggregator is unchanged.
+PR validation executes the supported matrix through Source and, when selected,
+the prerelease matrix through Canary. Only beta/nightly's Test step is
+informational in PR/dry-run validation, with its real outcome preserved in
+warnings, summaries, and artifacts. Supported tests and all setup/evidence
+steps remain required; the generic required-check aggregator is unchanged.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
@@ -313,7 +325,7 @@ guard only; no fuzz smoke run or required fuzz execution is introduced.
 
 Scheduled and applicable manual operational triggers remain on their owning
 workflows.
-Interop and Canary also accept `dry_run` to suppress failure-issue creation
+Build, Interop, and Canary accept `dry_run` to suppress failure-issue creation
 without shortening their Rust test workloads. Canary's prerelease test outcomes
 are informational in that validation mode, as described above. Canary does not check links;
 External links has only a scheduled trigger, while Internal links always runs

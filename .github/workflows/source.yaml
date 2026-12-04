@@ -1,16 +1,12 @@
 # Source validation: pre-merge checks. Runs when source or build inputs change.
 #
-# Guiding principles (kept consistent with `canary.yaml`):
+# Guiding principles (kept consistent with `build.yaml` and `canary.yaml`):
 #
-#   1. Gate vs. scheduled checks. This workflow tests only what a *code change* can
-#      break -- checks that are deterministic with respect to our own source.
-#      A failure here should always be actionable by the PR author. Anything
-#      that can go red because the *outside world moved* (new compiler
-#      releases, freshly published advisories, dependency drift on unpinned
-#      transitive versions) lives in `canary.yaml` or `advisories.yaml`, so it never blocks
-#      an unrelated PR. Concretely: MSRV + stable are gated; beta/nightly
-#      toolchains are not. The PR coordinator selects advisory-DB validation
-#      only when the advisory workflow or its inputs change.
+#   1. Gate vs. scheduled checks. Source gates changes on supported Rust.
+#      Build repeats the same tests on a schedule to detect compiler/dependency
+#      drift between PRs. Canary tests beta/nightly separately without gating
+#      unrelated changes. Advisory scans have their own workflow; the PR
+#      coordinator selects them only when their inputs change.
 #
 #   2. Static analysis vs. running tests. All static analysis (rustfmt, clippy,
 #      cargo-deny, cargo-machete -- via `make check-source`) runs on the SINGLE pinned
@@ -119,74 +115,17 @@ jobs:
     - name: Check fuzz targets
       run: cargo check --manifest-path fuzz/Cargo.toml
 
-  # Full test suite across the supported toolchains (the MSRV declared in
-  # Cargo.toml's `rust-version` and the latest stable) crossed with the
-  # dependency resolution (latest compatible vs. our declared minimums).
-  # `beta`/`nightly` toolchains are exercised separately by the scheduled
-  # `canary.yaml` workflow.
-  #
-  # The `deps` axis:
-  # - `latest`  : newest compatible versions -- what we develop against.
-  # - `minimal` : our DIRECT dependencies resolved to the lowest version each
-  #   constraint permits (`-Z direct-minimal-versions`; transitive deps resolve
-  #   normally, avoiding the third-party under-declaration noise of full
-  #   `-Z minimal-versions`). Verifies the lower bounds we promise consumers
-  #   actually build/test. A failure means we used an API newer than a declared
-  #   floor -- a deterministic, code-caused regression -- so it belongs in the
-  #   gate. Endpoints only: versions between min and latest are assumed
-  #   compatible by SemVer and handled reactively if a dep violates it.
-  #
-  # The full 2x2 matters: MSRV+minimal is the strictest corner for old deps,
-  # while stable+minimal catches the (rarer) case of an old dependency version
-  # that fails to compile on a newer compiler.
   test:
-    name: Test (rust ${{ matrix.rust }}, ${{ matrix.deps }} deps)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 10
-
+    name: Tests
     strategy:
       fail-fast: false
       matrix:
-        # Keep "1.88" in sync with `rust-version` in Cargo.toml when bumping MSRV.
+        # Keep "1.88" in sync with `rust-version` in Cargo.toml.
         rust: ["1.88", "stable"]
         deps: ["latest", "minimal"]
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # No global warning-denial on the toolchain matrix (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
-
-    # Nightly is needed only to run the unstable `-Z direct-minimal-versions`
-    # resolver (minimal legs only); it never compiles our code -- the build and
-    # test run on the matrix toolchain below.
-    - name: Install nightly Rust (for the minimal-versions resolver)
-      if: matrix.deps == 'minimal'
-      run: rustup toolchain install nightly --profile minimal
-
-    - name: Install Rust ${{ matrix.rust }}
-      run: rustup toolchain install ${{ matrix.rust }} --profile minimal
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # `deps` is part of the key: latest and minimal builds produce
-        # incompatible target/ artifacts and must not share a cache.
-        shared-key: test-${{ matrix.rust }}-${{ matrix.deps }}
-
-    - name: Resolve direct dependencies to their minimum versions
-      if: matrix.deps == 'minimal'
-      run: cargo +nightly generate-lockfile -Z direct-minimal-versions
-
-    # RUSTUP_TOOLCHAIN selects the matrix toolchain for the build/test without
-    # deleting the rust-toolchain.toml pin. On minimal legs it runs against the
-    # lockfile produced by the resolver step above.
-    - name: Test
-      env:
-        RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
-      run: make -j test
+    uses: ./.github/workflows/rust-tests.yaml
+    with:
+      rust: ${{ matrix.rust }}
+      deps: ${{ matrix.deps }}
+      artifact_prefix: source
+      informational: false

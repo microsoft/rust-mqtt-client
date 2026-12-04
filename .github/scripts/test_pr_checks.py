@@ -58,6 +58,7 @@ class PRSelectionTests(unittest.TestCase):
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
             (".github/workflows/source.yaml", {"source", "infrastructure", "links"}),
+            (".github/workflows/build.yaml", {"source", "infrastructure", "links"}),
             (".gitignore", {"source", "links"}),
             (".gitattributes", {"source", "links"}),
             ("clippy.toml", {"source", "links"}),
@@ -76,7 +77,8 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/canary.yaml", {"canary", "infrastructure", "links"}),
-            (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
+            (".github/workflows/rust-tests.yaml", {"source", "canary", "infrastructure", "links"}),
+            (".github/scripts/rust_tests.py", {"source", "canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
             (".azure_pipelines/release.yml", {"infrastructure", "links"}),
             ("scripts/install-build-deps.sh", {"infrastructure", "links"}),
@@ -103,12 +105,12 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
             (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
             (".github/scripts/report_workflow_failure.py", {
-                "infrastructure", "links", "interop", "canary",
+                "source", "infrastructure", "links", "interop", "canary",
             }),
             (".github/scripts/issue_reporting.py", {
-                "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
+                "source", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
             }),
-            (".github/scripts/github_api.py", set(CHECKS) - {"source"}),
+            (".github/scripts/github_api.py", set(CHECKS)),
             (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
         ):
             with self.subTest(path=path):
@@ -512,7 +514,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit(".github/scripts/github_api.py", "Shared GitHub client change.\n")
         result = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected(set(CHECKS) - {"source"})
+        self.assert_selected(set(CHECKS))
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Required PR checks will fail", summary)
         self.assertIn("normal workflow approval", summary)
