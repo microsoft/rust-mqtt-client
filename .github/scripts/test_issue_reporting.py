@@ -102,6 +102,7 @@ class WorkflowFailureTests(unittest.TestCase):
         for job in changed_metadata:
             job["id"] += 100
             job["started_at"] = "2026-01-02T00:00:00Z"
+            job["run_attempt"] = 2
         self.assertEqual(workflow.failed_jobs(changed_metadata, "Report Interop failure"), expected)
         jobs[1]["steps"][0]["name"] = "Start fixtures"
         self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
@@ -136,6 +137,7 @@ class WorkflowFailureTests(unittest.TestCase):
                 workflow.publish(
                     "owner/repository", IDENTITY, "Workflow failed", [], None, evidence,
                     f"https://example.test/runs/{run}",
+                    report={"failed_checks": evidence, "compiler": f"compiler-{run}"},
                 )
 
         with patch.object(workflow, "gh", side_effect=github), \
@@ -144,6 +146,7 @@ class WorkflowFailureTests(unittest.TestCase):
             publish(["first"], 2)
             self.assertEqual(len(issues), 1)
             self.assertEqual(len(posts), 0)
+            self.assertIn("compiler-1", issues[0]["body"])
             publish(["changed"], 3)
             publish(["changed"], 4)
             self.assertEqual(len(posts), 1)
@@ -162,6 +165,8 @@ class WorkflowFailureTests(unittest.TestCase):
              patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), \
              patch.object(workflow, "gh") as github:
             self.assertEqual(workflow.main(), 1)
+            with self.assertRaisesRegex(ValueError, "cannot publish"):
+                workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
         github.assert_not_called()
 
     def test_failed_reopen_does_not_post_a_duplicate_before_retrying(self):

@@ -471,7 +471,7 @@ def render_issues(findings, failures, run_url):
             "Dependency advisory scan failed",
             "## Dependency advisory infrastructure failure\n\n"
             "One or more scans did not complete successfully. This is **not a clean "
-            "security scan** and is separate from Nightly test failures.\n\n"
+            "security scan** and is separate from Canary test failures.\n\n"
             f"[Workflow logs and available artifacts]({run_url})\n\n"
             "```text\n" + bounded("\n".join(failures)) + "\n```",
         ))

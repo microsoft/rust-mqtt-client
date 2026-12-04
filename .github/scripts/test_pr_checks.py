@@ -41,7 +41,7 @@ class PRSelectionTests(unittest.TestCase):
             ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
             (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
             (".python-version", {
-                "source", "interop", "infrastructure", "links", "advisories",
+                "source", "interop", "infrastructure", "links", "nightly", "advisories",
                 "advisory_review", "release_preparation", "fork_authorization",
             }),
             ("Cargo.toml", {
@@ -75,7 +75,8 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/advisory-tests.yaml", {"infrastructure", "links"}),
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/nightly.yaml", {"nightly", "links"}),
+            (".github/workflows/canary.yaml", {"nightly", "links"}),
+            (".github/scripts/canary.py", {"nightly", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "links"}),
             (".github/workflows/advisory-risk-review.md", {
                 "infrastructure", "links", "advisory_review",
@@ -190,7 +191,7 @@ class LinkWorkflowBoundaryTests(unittest.TestCase):
                     "failure() && github.event_name == 'schedule'",
                 })
         self.assertNotIn("external-links.yaml", self.workflow("pr.yaml"))
-        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("nightly.yaml"))
+        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary.yaml"))
 
 
 class PRResultTests(unittest.TestCase):
@@ -368,8 +369,8 @@ class PRRevisionTests(unittest.TestCase):
         self.assert_selected({"source", "interop", "links"})
 
     def test_deleted_workflow_still_selects_its_self_validation(self):
-        base = self.commit(".github/workflows/nightly.yaml", "name: Nightly\n")
-        (self.repository / ".github/workflows/nightly.yaml").unlink()
+        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
+        (self.repository / ".github/workflows/canary.yaml").unlink()
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -403,8 +404,8 @@ class PRRevisionTests(unittest.TestCase):
                 self.assert_selected({"infrastructure", "links"})
 
     def test_renamed_workflow_requires_a_route_for_its_new_name(self):
-        base = self.commit(".github/workflows/nightly.yaml", "name: Nightly\n")
-        self.git("mv", ".github/workflows/nightly.yaml", ".github/workflows/renamed.yaml")
+        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
+        self.git("mv", ".github/workflows/canary.yaml", ".github/workflows/renamed.yaml")
         head = self.commit("README.md", "Rename a workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertNotEqual(result.returncode, 0)

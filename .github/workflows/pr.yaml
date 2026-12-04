@@ -159,14 +159,14 @@ jobs:
     uses: ./.github/workflows/internal-links.yaml
 
   nightly:
-    name: Nightly self-validation
+    name: Canary self-validation
     needs: changes
     if: needs.changes.outputs.nightly == 'true'
     permissions:
       actions: read
       contents: read
       issues: write
-    uses: ./.github/workflows/nightly.yaml
+    uses: ./.github/workflows/canary.yaml
     with:
       dry_run: true
 

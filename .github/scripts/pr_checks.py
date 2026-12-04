@@ -21,7 +21,7 @@ CHECKS = {
     "interop": "Interop",
     "infrastructure": "Infrastructure tests",
     "links": "Internal links",
-    "nightly": "Nightly self-validation",
+    "nightly": "Canary self-validation",
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
     "release_preparation": "Release preparation",
@@ -58,8 +58,8 @@ PR_INPUTS = {
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
     "nightly": {
-        ".github/workflows/nightly.yaml", "Cargo.toml", "Cargo.lock",
-        "rust-toolchain.toml", "Makefile", *FAILURE_REPORT_INPUTS,
+        ".github/workflows/canary.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
+        "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
     },
     "advisories": {
         ".github/workflows/advisories.yaml", ".github/scripts/report_advisories.py",

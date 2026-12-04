@@ -144,7 +144,7 @@ The inventory comes from Git, including for forks, without executing proposed co
 | Interop | Any library or test file, shared build inputs, Interop workflow |
 | Infrastructure | Automation scripts, Interop fixtures and workflow, Internal/External links workflow configuration, Python pin, Makefile, Infrastructure workflow, agentic workflow sources/locks and action-pin cache |
 | Internal links | Every PR, regardless of changed paths |
-| Nightly self-validation | Its workflow, root Cargo files, Cargo configuration, Rust pin, Makefile |
+| Canary self-validation | Its workflow/policy reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
@@ -164,7 +164,40 @@ changes select every validator. Its configuration changes instead select
 Infrastructure syntax/action validation and workflow-boundary regressions,
 alongside the ordinary offline Internal links check. Scheduled failures open
 or update their own `workflow:external-links` tracking issue, independently of
-Nightly's test failures.
+Canary's test failures.
+
+[Canary](../.github/workflows/canary.yaml) runs the full library test workload
+daily on MSRV, stable, beta, and nightly Rust, each resolving the latest allowed
+dependencies without a committed root lockfile. Unlike Source PR validation,
+it has no minimum-direct dependency axis, packaging/static checks, fuzz guard,
+or broker tests. Repetition on supported Rust detects dependency drift even
+when no source PR is opened; prerelease Rust also detects future compiler drift.
+
+Any operational arm failure makes Canary red. MSRV/stable require immediate
+triage (`priority:high`), beta investigation before promotion (`priority:medium`),
+and nightly lower-priority investigation (`priority:low`). Red means unhealthy,
+not equally urgent. Tracking issues have native Bug type, `ci-failure`, and
+`workflow:compatibility`, with stable identities per arm and check/infrastructure
+category. Only setup, runner, or evidence/reporting failures receive
+`infrastructure`; a test/build failure alone does not establish its cause.
+No compiler-version/channel or upstream-blame labels are applied.
+
+Compiler `rustc -Vv`, the exact resolved `Cargo.lock`, test output, and a result
+snapshot are retained as diagnostics. Issue reports include compiler and lock
+evidence but compare native failed jobs/steps, not changing compiler versions,
+lock hashes, run URLs, or artifact identifiers. Notifier retries retrieve the
+failed producer's native attempt, not the notifier's new attempt. Missing or
+malformed diagnostic artifacts are reported as infrastructure failures and keep
+the reporting job red.
+
+PR/dry-run self-validation still executes every arm. Only beta/nightly's Test
+step is informational there, with its real outcome preserved in warnings,
+summaries, and artifacts. Supported tests and all setup/evidence steps remain
+required; the generic required-check aggregator is unchanged.
+After deployment to the default branch, migrate or triage any open
+`workflow:nightly` issues before deleting that obsolete label. The new workflow
+does not recreate it or silently reuse an unscoped legacy issue for an urgent
+supported-version failure.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
@@ -280,8 +313,9 @@ guard only; no fuzz smoke run or required fuzz execution is introduced.
 
 Scheduled and applicable manual operational triggers remain on their owning
 workflows.
-Interop and Nightly also accept `dry_run` to suppress failure-issue creation
-without shortening their Rust test workloads. Nightly no longer checks links;
+Interop and Canary also accept `dry_run` to suppress failure-issue creation
+without shortening their Rust test workloads. Canary's prerelease test outcomes
+are informational in that validation mode, as described above. Canary does not check links;
 External links has only a scheduled trigger, while Internal links always runs
 offline.
 PR events suppress writes even if a caller passes `false`.

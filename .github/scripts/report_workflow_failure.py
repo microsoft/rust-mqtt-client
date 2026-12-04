@@ -12,7 +12,7 @@ from issue_reporting import annotate_failure, failure_state, publish_changed_fai
 from report_advisories import gh, issue_comments
 
 
-def failed_jobs(jobs, reporter):
+def scoped_jobs(jobs, reporter):
     reporters = [
         job for job in jobs
         if job["name"] == reporter or job["name"].endswith(f" / {reporter}")
@@ -20,14 +20,20 @@ def failed_jobs(jobs, reporter):
     if len(reporters) != 1:
         raise ValueError("Cannot identify the unique native reporting job")
     prefix = reporters[0]["name"][:-len(reporter)]
+    return [
+        {**job, "name": job["name"][len(prefix):]}
+        for job in jobs
+        if job["name"].startswith(prefix) and job["id"] != reporters[0]["id"]
+    ]
+
+
+def failed_jobs(jobs, reporter):
     failures = []
-    for job in jobs:
-        if not job["name"].startswith(prefix) or job["id"] == reporters[0]["id"]:
-            continue
+    for job in scoped_jobs(jobs, reporter):
         if job["status"] != "completed" or job["conclusion"] in {"success", "skipped", "neutral"}:
             continue
         failures.append({
-            "job": job["name"][len(prefix):],
+            "job": job["name"],
             "conclusion": job["conclusion"],
             "steps": [
                 {"name": step["name"], "conclusion": step["conclusion"]}
@@ -40,7 +46,25 @@ def failed_jobs(jobs, reporter):
     return sorted(failures, key=lambda item: item["job"])
 
 
-def publish(repository, identity, title, labels, issue_type, evidence, run_url):
+def ensure_reporting_allowed():
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" or os.environ.get("DRY_RUN") == "true":
+        raise ValueError("PR and dry-run validation cannot publish workflow failure issues")
+
+
+def workflow_jobs(repository, run_id):
+    if run_id < 1:
+        raise ValueError("The workflow run ID must be positive")
+    ensure_reporting_allowed()
+    pages = json.loads(gh(
+        "api", "--method", "GET", "--paginate", "--slurp",
+        f"repos/{repository}/actions/runs/{run_id}/jobs",
+        "-f", "filter=latest", "-f", "per_page=100",
+    ))
+    return [job for page in pages for job in page["jobs"]]
+
+
+def publish(repository, identity, title, labels, issue_type, evidence, run_url, *, report=None):
+    ensure_reporting_allowed()
     pages = json.loads(gh(
         "api", "--method", "GET", "--paginate", "--slurp",
         f"repos/{repository}/issues", "-f", "state=all", "-f", "per_page=100",
@@ -71,7 +95,7 @@ def publish(repository, identity, title, labels, issue_type, evidence, run_url):
                     "--color", "b60205" if label == "ci-failure" else "1d76db",
                     "--description", description,
                 )
-    details = json.dumps(evidence, sort_keys=True, indent=2)
+    details = json.dumps(evidence if report is None else report, sort_keys=True, indent=2)
     if len(details) > 48000:
         details = details[:48000] + "\n[Truncated; see the workflow diagnostics.]"
     body = (
@@ -116,17 +140,8 @@ def main():
     parser.add_argument("--evidence-file", type=Path)
     args = parser.parse_args()
     try:
-        if args.run_id < 1:
-            raise ValueError("The workflow run ID must be positive")
-        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" or os.environ.get("DRY_RUN") == "true":
-            raise ValueError("PR and dry-run validation cannot publish workflow failure issues")
-        pages = json.loads(gh(
-            "api", "--method", "GET", "--paginate", "--slurp",
-            f"repos/{args.repository}/actions/runs/{args.run_id}/jobs",
-            "-f", "filter=latest", "-f", "per_page=100",
-        ))
         evidence = {"failed_checks": failed_jobs(
-            [job for page in pages for job in page["jobs"]], args.reporter_job,
+            workflow_jobs(args.repository, args.run_id), args.reporter_job,
         )}
         if args.evidence_file is not None:
             evidence["details"] = json.loads(args.evidence_file.read_text())
