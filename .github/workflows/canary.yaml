@@ -1,7 +1,7 @@
 # Daily forward-compatibility tests on beta/nightly Rust.
-# Supported owns current compatibility; Canary reports early warnings separately.
+# Standard Build owns current compatibility; Canary Build reports early warnings separately.
 
-name: 'Canary'
+name: 'Canary Build'
 
 on:
   workflow_call:
@@ -101,7 +101,7 @@ jobs:
         retention-days: 14
 
   notify:
-    name: Report Canary failures
+    name: Report Canary Build failures
     needs: test
     if: failure() && !cancelled() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
@@ -128,5 +128,5 @@ jobs:
       run: |
         python3 -B .github/scripts/canary.py report \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-          --reporter-job "Report Canary failures" \
+          --reporter-job "Report Canary Build failures" \
           --directory "$RUNNER_TEMP/canary-evidence"

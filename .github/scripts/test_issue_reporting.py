@@ -298,8 +298,8 @@ class WorkflowFailureTests(unittest.TestCase):
                 self.assertEqual(workflow.main(), 0)
                 self.assertEqual("infrastructure" in publisher.call_args.args[3], infrastructure)
 
-    def test_supported_workflow_reports_its_failed_matrix_as_one_high_priority_issue(self):
-        text = (Path(__file__).parents[1] / "workflows/supported.yaml").read_text()
+    def test_standard_build_reports_its_failed_matrix_as_one_high_priority_issue(self):
+        text = (Path(__file__).parents[1] / "workflows/standard.yaml").read_text()
         command = shlex.split(text.split("      run: |\n", 1)[1].replace("\\\n", " "))
         arguments = [
             "report_workflow_failure.py",
@@ -307,16 +307,16 @@ class WorkflowFailureTests(unittest.TestCase):
               for word in command[3:]],
         ]
         failures = [
-            {"id": number, "name": f"Supported / Test (rust {rust}, {deps} deps)",
+            {"id": number, "name": f"Standard Build / Test (rust {rust}, {deps} deps)",
              "status": "completed", "conclusion": "failure",
              "steps": [{"name": "Test", "conclusion": "failure"}]}
             for number, (rust, deps) in enumerate((("1.88", "latest"), ("stable", "minimal")), start=1)
         ]
         reporter = {
-            "id": 3, "name": "Supported / Report Supported failures",
+            "id": 3, "name": "Standard Build / Report Standard Build failures",
             "status": "in_progress", "conclusion": None, "steps": [],
         }
-        unrelated = {**failures[0], "id": 4, "name": "Canary / Test (rust beta)"}
+        unrelated = {**failures[0], "id": 4, "name": "Canary Build / Test (rust beta)"}
         with patch.object(sys, "argv", arguments), \
              patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule", "DRY_RUN": "false"}), \
              patch.object(workflow, "workflow_jobs", return_value=[*failures, reporter, unrelated]), \
@@ -324,12 +324,13 @@ class WorkflowFailureTests(unittest.TestCase):
             self.assertEqual(workflow.main(), 0)
         publisher.assert_called_once()
         report = publisher.call_args
-        self.assertEqual(report.args[1], "workflow:supported")
-        self.assertEqual(set(report.args[3]), {"ci-failure", "workflow:supported", "priority:high"})
+        self.assertEqual(report.args[1], "workflow:standard")
+        self.assertEqual(report.args[2], "Standard Build failed")
+        self.assertEqual(set(report.args[3]), {"ci-failure", "workflow:standard", "priority:high"})
         self.assertEqual(report.args[4], "Bug")
         self.assertEqual(
             {failure["job"] for failure in report.args[5]["failed_checks"]},
-            {job["name"].removeprefix("Supported / ") for job in failures},
+            {job["name"].removeprefix("Standard Build / ") for job in failures},
         )
         for environment in ({"GITHUB_EVENT_NAME": "pull_request"}, {"DRY_RUN": "true"}):
             with self.subTest(environment=environment), patch.object(sys, "argv", arguments), \

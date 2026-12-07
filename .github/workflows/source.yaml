@@ -1,10 +1,10 @@
 # Source validation: pre-merge checks. Runs when source or build inputs change.
 #
-# Guiding principles (kept consistent with `supported.yaml` and `canary.yaml`):
+# Guiding principles (kept consistent with `standard.yaml` and `canary.yaml`):
 #
 #   1. Gate vs. scheduled checks. Source gates changes on supported Rust.
-#      Supported repeats the same tests on a schedule to detect compiler/dependency
-#      drift between PRs. Canary tests beta/nightly separately without gating
+#      Standard Build repeats the same tests to detect compiler/dependency drift
+#      between PRs. Canary Build tests beta/nightly separately without gating
 #      unrelated changes. Advisory scans have their own workflow; the PR
 #      coordinator selects them only when their inputs change.
 #

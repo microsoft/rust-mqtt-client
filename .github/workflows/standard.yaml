@@ -1,5 +1,5 @@
 # Daily health of the toolchains and dependency versions we support.
-name: 'Supported'
+name: 'Standard Build'
 
 on:
   schedule:
@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run the supported test matrix without posting failure issues
+        description: Run the standard build matrix without posting failure issues
         default: false
         type: boolean
 
 concurrency:
-  group: supported-${{ github.repository }}-${{ github.ref }}-${{ inputs.dry_run == true }}
+  group: standard-${{ github.repository }}-${{ github.ref }}-${{ inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -65,7 +65,7 @@ jobs:
       run: make -j test
 
   notify:
-    name: Report Supported failures
+    name: Report Standard Build failures
     needs: test
     if: failure() && !cancelled() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: ubuntu-24.04
@@ -75,7 +75,7 @@ jobs:
       contents: read
       issues: write
     concurrency:
-      group: failure-report-supported-${{ github.repository }}
+      group: failure-report-standard-${{ github.repository }}
       cancel-in-progress: false
 
     steps:
@@ -92,7 +92,7 @@ jobs:
       run: |
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-          --identity workflow:supported --reporter-job "Report Supported failures" \
-          --title "Supported configurations failed" --issue-type Bug \
-          --label ci-failure --label workflow:supported --label priority:high \
+          --identity workflow:standard --reporter-job "Report Standard Build failures" \
+          --title "Standard Build failed" --issue-type Bug \
+          --label ci-failure --label workflow:standard --label priority:high \
           --check-step Test

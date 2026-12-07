@@ -44,7 +44,7 @@ def record_snapshot(workspace, directory, channel, outcome, attempt, information
     (directory / "metadata.json").write_text(json.dumps(snapshot, sort_keys=True, indent=2) + "\n")
     policy = "informational for this run" if informational else "required"
     summary = (
-        f"## Canary: {channel}\n\n"
+        f"## Canary Build: {channel}\n\n"
         f"Tests: **{outcome}** ({policy}).\n\n"
         f"Compiler:\n```text\n{compiler or 'Unavailable; see failed setup steps.'}\n```\n\n"
         f"Dependency lock: `{dependencies.get('lock_sha256', 'unavailable')}`.\n"
@@ -150,7 +150,7 @@ def report_failures(repository, run_id, directory, reporter):
                 labels.append("infrastructure")
             workflow.publish(
                 repository, f"workflow:canary:{channel}:{kind}",
-                f"Canary: {channel} {kind} failed", labels, "Bug", evidence,
+                f"Canary Build: {channel} {kind} failed", labels, "Bug", evidence,
                 f"https://github.com/{repository}/actions/runs/{run_id}",
                 report={
                     **evidence, "diagnostics": snapshot,

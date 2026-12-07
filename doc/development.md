@@ -144,11 +144,11 @@ The inventory comes from Git, including for forks, without executing proposed co
 
 | Target | Relevant inputs |
 | --- | --- |
-| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source/Supported/Fuzz workflows |
+| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source/Standard Build/Fuzz workflows |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
 | Infrastructure | Workflow YAML, automation Python/Bash, Interop fixtures, Azure pipeline YAML, Python/linter pins, Makefile, agentic sources/locks and action-pin cache |
 | Internal links | Every PR, regardless of changed paths |
-| Canary self-validation | Its workflow/diagnostics reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
+| Canary Build self-validation | Its workflow/diagnostics reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
 | Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
 | Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
 | Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
@@ -168,20 +168,20 @@ changes select every validator. Its configuration changes instead select
 Infrastructure syntax/action validation and workflow-boundary regressions,
 alongside the ordinary offline Internal links check. Scheduled failures open
 or update their own `workflow:external-links` tracking issue, independently of
-Supported and Canary test failures.
+Standard Build and Canary Build failures.
 
-[Supported](../.github/workflows/supported.yaml) runs daily on MSRV and stable Rust,
+[Standard Build](../.github/workflows/standard.yaml) runs daily on MSRV and stable Rust,
 crossed with latest-compatible and minimum-direct dependency resolutions.
 Source PR validation covers the same endpoints. Both execute `make test`
 directly with no Python test wrapper. Scheduled repetition detects supported
-compiler/dependency drift even when no source PR is opened. The README Supported
+compiler/dependency drift even when no source PR is opened. The README Build
 badge tracks only this scheduled workflow. Failures are regressions in promised
 configurations: the existing
 [workflow failure reporter](../.github/scripts/report_workflow_failure.py)
-creates or updates one `workflow:supported`, `priority:high` tracking issue
+creates or updates one `workflow:standard`, `priority:high` tracking issue
 containing all failed matrix jobs and steps.
 
-[Canary](../.github/workflows/canary.yaml) runs `make test` on beta and nightly
+[Canary Build](../.github/workflows/canary.yaml) runs `make test` on beta and nightly
 Rust with latest-compatible dependencies. It reports early warnings separately:
 beta requires investigation before promotion (`priority:medium`), while nightly
 has lower urgency (`priority:low`). Its dedicated
@@ -200,7 +200,7 @@ upstream-blame labels are applied. Neither schedule repeats Source's pinned
 packaging/static checks, fuzz guard, or broker tests.
 
 PR validation executes the supported matrix through Source and, when selected,
-the prerelease matrix through Canary. Only beta/nightly's Test step is
+the prerelease matrix through Canary Build. Only beta/nightly's Test step is
 informational in PR/dry-run validation, with its real outcome preserved in
 warnings, summaries, and artifacts. Supported tests and all setup/evidence
 steps remain required; the generic required-check aggregator is unchanged.
@@ -319,9 +319,9 @@ guard only; no fuzz smoke run or required fuzz execution is introduced.
 
 Scheduled and applicable manual operational triggers remain on their owning
 workflows.
-Supported, Interop, and Canary accept `dry_run` to suppress failure-issue creation
-without shortening their Rust test workloads. Canary's prerelease test outcomes
-are informational in that validation mode, as described above. Canary does not check links;
+Standard Build, Interop, and Canary Build accept `dry_run` to suppress failure-issue creation
+without shortening their Rust test workloads. Canary Build's prerelease test outcomes
+are informational in that validation mode, as described above. Canary Build does not check links;
 External links has only a scheduled trigger, while Internal links always runs
 offline.
 PR events suppress writes even if a caller passes `false`.

@@ -21,7 +21,7 @@ CHECKS = {
     "interop": "Interop",
     "infrastructure": "Infrastructure validation",
     "links": "Internal links",
-    "canary": "Canary self-validation",
+    "canary": "Canary Build self-validation",
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
     "release_preparation": "Release preparation",
@@ -34,7 +34,7 @@ FAILURE_REPORT_INPUTS = {
 }
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
-    ".github/workflows/supported.yaml",
+    ".github/workflows/standard.yaml",
     ".github/workflows/fuzz.yaml",
     ".gitignore",
     ".gitattributes",

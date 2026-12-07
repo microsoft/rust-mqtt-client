@@ -59,7 +59,7 @@ class PRSelectionTests(unittest.TestCase):
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
             (".github/workflows/source.yaml", {"source", "infrastructure", "links"}),
-            (".github/workflows/supported.yaml", {"source", "infrastructure", "links"}),
+            (".github/workflows/standard.yaml", {"source", "infrastructure", "links"}),
             (".gitignore", {"source", "links"}),
             (".gitattributes", {"source", "links"}),
             ("clippy.toml", {"source", "links"}),
@@ -171,14 +171,14 @@ class WorkflowBoundaryTests(unittest.TestCase):
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
 
-    def test_supported_and_source_keep_direct_required_tests_without_python(self):
+    def test_standard_and_source_keep_direct_required_tests_without_python(self):
         manifest = tomllib.loads((SCRIPT.parents[2] / "Cargo.toml").read_text())
         expected = {
             (rust, deps)
             for rust in (manifest["package"]["rust-version"], "stable")
             for deps in ("latest", "minimal")
         }
-        for name in ("source.yaml", "supported.yaml"):
+        for name in ("source.yaml", "standard.yaml"):
             test = self.workflow(name).split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
             axes = {
                 axis: json.loads(re.search(rf"(?m)^        {axis}: (.+)$", test).group(1))
@@ -198,7 +198,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
         canary = self.workflow("canary.yaml")
         compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", canary).group(1))
         self.assertEqual(set(compilers), {"beta", "nightly"})
-        for name in ("supported.yaml", "canary.yaml"):
+        for name in ("standard.yaml", "canary.yaml"):
             notify = self.workflow(name).split("\n  notify:\n", 1)[1]
             condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)
             with self.subTest(workflow=name):
@@ -206,6 +206,15 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 self.assertIn("github.event_name != 'pull_request'", condition)
                 self.assertIn("inputs.dry_run != true", condition)
                 self.assertIn("issues: write", notify)
+
+    def test_readme_build_badge_tracks_only_the_standard_schedule(self):
+        readme = (SCRIPT.parents[2] / "README.md").read_text()
+        badge = re.search(r"\[!\[Build\]\(([^)]+)\)\]\(([^)]+)\)", readme)
+        self.assertIsNotNone(badge)
+        self.assertIn("/standard.yaml?branch=main&event=schedule&label=Build", badge[1])
+        self.assertIn("/actions/workflows/standard.yaml?", badge[2])
+        self.assertIn("event%3Aschedule", badge[2])
+        self.assertNotIn("canary.yaml", badge[0])
 
     def test_internal_links_are_unconditionally_offline_and_read_only(self):
         internal = self.workflow("internal-links.yaml")

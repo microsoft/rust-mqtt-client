@@ -61,7 +61,7 @@ class CanaryTests(unittest.TestCase):
             r"(?m)^    name: (.+)$", self.workflow.split("\n  test:\n", 1)[1],
         ).group(1).replace("${{ matrix.rust }}", channel)
         return {
-            "id": self.next_job_id, "name": f"Canary / {name}",
+            "id": self.next_job_id, "name": f"Canary Build / {name}",
             "run_attempt": attempt, "status": "completed", "conclusion": "failure",
             "steps": [{"name": step, "conclusion": "failure"} for step in steps],
         }
@@ -121,7 +121,7 @@ class CanaryTests(unittest.TestCase):
         ).group(1)
         reporting_argument = re.search(r'--reporter-job "([^"]+)"', self.workflow).group(1)
         reporter = {
-            "id": 2, "name": f"Canary / {reporting_name}",
+            "id": 2, "name": f"Canary Build / {reporting_name}",
             "status": "in_progress", "conclusion": None, "steps": [],
         }
         unrelated = {**job, "id": 3, "name": "Source / Test (rust stable)"}
@@ -140,6 +140,7 @@ class CanaryTests(unittest.TestCase):
                 self.assertEqual(result, 0)
                 self.assertEqual(len(reports), 1)
                 self.assertEqual(reports[0].args[1], f"workflow:canary:{channel}:checks")
+                self.assertEqual(reports[0].args[2], f"Canary Build: {channel} checks failed")
                 self.assertEqual(set(reports[0].args[3]), {
                     "ci-failure", "workflow:canary", f"priority:{priority}",
                 })
@@ -195,7 +196,7 @@ class CanaryTests(unittest.TestCase):
             with self.subTest(environment=environment), patch.dict(os.environ, environment), \
                  patch.object(canary.workflow, "gh") as github:
                 with self.assertRaisesRegex(ValueError, "cannot publish"):
-                    canary.report_failures("owner/repository", 123, Path("unused"), "Report Canary failures")
+                    canary.report_failures("owner/repository", 123, Path("unused"), "Report Canary Build failures")
                 github.assert_not_called()
 
     def test_malformed_evidence_does_not_skip_other_failed_arms(self):
