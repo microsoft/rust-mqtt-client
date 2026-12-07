@@ -18,7 +18,7 @@ ROUTING_INPUTS = {
 AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {
     "static": "Static Checks",
-    "standard": "Standard Build",
+    "build": "Build",
     "interop": "Interop",
     "infrastructure": "Infrastructure validation",
     "links": "Internal links",
@@ -53,7 +53,7 @@ AGENTIC_INPUTS = {
     ".github/aw/actions-lock.json",
 }
 PR_INPUTS = {
-    "standard": {".github/workflows/standard-build-test.yaml", *FAILURE_REPORT_INPUTS},
+    "build": {".github/workflows/standard-build-test.yaml", *FAILURE_REPORT_INPUTS},
     "links": {".github/workflows/internal-links.yaml"},
     "infrastructure": {
         ".github/workflows/infrastructure.yaml", ".github/workflows/interop.yaml",
@@ -177,7 +177,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             or path.endswith((".rs", "/Cargo.toml", "/Cargo.lock"))
         ):
             selected["static"] = True
-            selected["standard"] = True
+            selected["build"] = True
         if (
             build_input
             or path in FAILURE_REPORT_INPUTS
@@ -197,7 +197,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected["advisories"] = True
     if event == "push":
         return {
-            check: enabled and check in {"static", "standard", "interop"}
+            check: enabled and check in {"static", "build", "interop"}
             for check, enabled in selected.items()
         }
     if not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
@@ -230,8 +230,8 @@ def select_revisions(event, base, head, trusted_pr):
             ["git", "cat-file", "-e", f"{head}^{{commit}}"],
             check=True, capture_output=True, text=True,
         )
-        print("Initial branch push; selecting Static Checks, Standard Build, and Interop.")
-        return {check: check in {"static", "standard", "interop"} for check in CHECKS}
+        print("Initial branch push; selecting Static Checks, Build, and Interop.")
+        return {check: check in {"static", "build", "interop"} for check in CHECKS}
     separator = "..." if event == "pull_request" else ".."
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}", "--"],
@@ -340,7 +340,7 @@ def main():
                 authorized = proof["checks"]
             verify_checks(args.selection_result, selected, results, authorized_checks=authorized)
             print("All selected PR validation workflows passed.")
-            if all(selected[check] == "false" for check in ("static", "standard", "interop")):
+            if all(selected[check] == "false" for check in ("static", "build", "interop")):
                 print("No static, build, or interop inputs changed; no build or broker was required.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)

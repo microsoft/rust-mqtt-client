@@ -29,27 +29,27 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_source_changes_select_all_brokers(self):
         for path, expected in (
-            ("src/client.rs", {"static", "standard", "interop", "links"}),
-            ("tests/simple.rs", {"static", "standard", "interop", "links"}),
-            ("Makefile", {"static", "standard", "interop", "infrastructure", "links", "canary"}),
+            ("src/client.rs", {"static", "build", "interop", "links"}),
+            ("tests/simple.rs", {"static", "build", "interop", "links"}),
+            ("Makefile", {"static", "build", "interop", "infrastructure", "links", "canary"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
 
     def test_interop_inputs_select_all_brokers(self):
         for path, expected in (
-            ("tests/interop/common/mod.rs", {"static", "standard", "interop", "links"}),
+            ("tests/interop/common/mod.rs", {"static", "build", "interop", "links"}),
             ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
             (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
             (".python-version", {
-                "static", "standard", "interop", "infrastructure", "links", "canary", "advisories",
+                "static", "build", "interop", "infrastructure", "links", "canary", "advisories",
                 "advisory_review", "release_preparation", "fork_authorization",
             }),
             ("Cargo.toml", {
-                "static", "standard", "interop", "links", "canary", "advisories", "release_preparation",
+                "static", "build", "interop", "links", "canary", "advisories", "release_preparation",
             }),
-            (".cargo/config.toml", {"static", "standard", "interop", "links", "canary", "advisories"}),
-            ("rust-toolchain.toml", {"static", "standard", "interop", "links", "canary", "advisories"}),
+            (".cargo/config.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
+            ("rust-toolchain.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
             (".github/workflows/pr.yaml", set(CHECKS)),
             (".github/scripts/pr_checks.py", set(CHECKS)),
         ):
@@ -58,15 +58,15 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
-            (".github/workflows/static-checks.yaml", {"static", "standard", "infrastructure", "links"}),
-            (".gitignore", {"static", "standard", "links"}),
-            (".gitattributes", {"static", "standard", "links"}),
-            ("clippy.toml", {"static", "standard", "links"}),
-            ("deny.toml", {"static", "standard", "links", "advisories"}),
-            ("examples/scenario_1_simple.rs", {"static", "standard", "links"}),
-            ("fuzz/fuzz_targets/packet_decode.rs", {"static", "standard", "links"}),
-            ("fuzz/Cargo.toml", {"static", "standard", "links"}),
-            (".github/workflows/fuzz.yaml", {"static", "standard", "infrastructure", "links"}),
+            (".github/workflows/static-checks.yaml", {"static", "build", "infrastructure", "links"}),
+            (".gitignore", {"static", "build", "links"}),
+            (".gitattributes", {"static", "build", "links"}),
+            ("clippy.toml", {"static", "build", "links"}),
+            ("deny.toml", {"static", "build", "links", "advisories"}),
+            ("examples/scenario_1_simple.rs", {"static", "build", "links"}),
+            ("fuzz/fuzz_targets/packet_decode.rs", {"static", "build", "links"}),
+            ("fuzz/Cargo.toml", {"static", "build", "links"}),
+            (".github/workflows/fuzz.yaml", {"static", "build", "infrastructure", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
@@ -76,7 +76,7 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/infrastructure.yaml", {"infrastructure", "links"}),
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/standard-build-test.yaml", {"standard", "infrastructure", "links"}),
+            (".github/workflows/standard-build-test.yaml", {"build", "infrastructure", "links"}),
             (".github/workflows/canary-build-test.yaml", {"canary", "infrastructure", "links"}),
             (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
@@ -105,10 +105,10 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
             (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
             (".github/scripts/report_workflow_failure.py", {
-                "standard", "infrastructure", "links", "interop", "canary",
+                "build", "infrastructure", "links", "interop", "canary",
             }),
             (".github/scripts/issue_reporting.py", {
-                "standard", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
+                "build", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
             }),
             (".github/scripts/github_api.py", set(CHECKS) - {"static"}),
             (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
@@ -148,11 +148,11 @@ class PRSelectionTests(unittest.TestCase):
                 trusted_pr=False,
             )
         self.assertIn("Required PR checks will fail", output.getvalue())
-        self.assert_selection(["src/client.rs"], {"static", "standard", "interop", "links"}, trusted_pr=False)
+        self.assert_selection(["src/client.rs"], {"static", "build", "interop", "links"}, trusted_pr=False)
 
-    def test_pushes_keep_static_standard_and_interop_coordination(self):
+    def test_pushes_keep_static_build_and_interop_coordination(self):
         self.assert_selection(
-            [".github/scripts/pr_checks.py"], {"static", "standard", "interop"}, event="push",
+            [".github/scripts/pr_checks.py"], {"static", "build", "interop"}, event="push",
         )
         self.assert_selection(
             [".github/workflows/release-preparation.md"], set(), event="push",
@@ -164,7 +164,7 @@ class PRSelectionTests(unittest.TestCase):
             ["tests/interop/fixtures/proxy.py", "src/client.rs"],
         ):
             with self.subTest(paths=paths):
-                self.assert_selection(paths, {"static", "standard", "interop", "infrastructure", "links"})
+                self.assert_selection(paths, {"static", "build", "interop", "infrastructure", "links"})
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
@@ -197,19 +197,20 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("make -j check-source", static)
         self.assertIn("cargo check --manifest-path fuzz/Cargo.toml", static)
 
-    def test_pr_calls_static_checks_and_standard_as_siblings_and_requires_both(self):
+    def test_pr_calls_static_checks_and_build_as_siblings_and_requires_both(self):
         coordinator = self.workflow("pr.yaml")
-        static = coordinator.split("\n  static:\n", 1)[1].split("\n  standard:\n", 1)[0]
+        static = coordinator.split("\n  static:\n", 1)[1].split("\n  build:\n", 1)[0]
         self.assertIn("uses: ./.github/workflows/static-checks.yaml", static)
         self.assertIn("if: needs.changes.outputs.static == 'true'", static)
-        call = coordinator.split("\n  standard:\n", 1)[1].split("\n  interop:\n", 1)[0]
+        call = coordinator.split("\n  build:\n", 1)[1].split("\n  interop:\n", 1)[0]
+        self.assertIn("name: Build\n", call)
         self.assertIn("uses: ./.github/workflows/standard-build-test.yaml", call)
-        self.assertIn("if: needs.changes.outputs.standard == 'true'", call)
+        self.assertIn("if: needs.changes.outputs.build == 'true'", call)
         self.assertIn("dry_run: true", call)
-        self.assertIn("      standard: ${{ steps.select.outputs.standard }}", coordinator)
+        self.assertIn("      build: ${{ steps.select.outputs.build }}", coordinator)
         required = coordinator.split("\n  required:\n", 1)[1]
         prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
-        for check in ("static", "standard"):
+        for check in ("static", "build"):
             self.assertIn(check, prerequisites)
             self.assertIn(f"{check.upper()}_REQUIRED: ${{{{ needs.changes.outputs.{check} }}}}", required)
             self.assertIn(f"{check.upper()}_RESULT: ${{{{ needs.{check}.result }}}}", required)
@@ -218,6 +219,22 @@ class WorkflowBoundaryTests(unittest.TestCase):
         reusable = self.workflow("standard-build-test.yaml").split("  workflow_call:\n", 1)[1].split("  schedule:\n", 1)[0]
         self.assertIn("required: true", reusable)
         self.assertIn("type: boolean", reusable)
+
+    def test_self_job_suffix_marks_automation_checks_without_renaming_canonical_validator_ids(self):
+        coordinator = self.workflow("pr.yaml")
+        validators = {"canary", "advisory_review", "release_preparation", "fork_authorization"}
+        self.assertEqual(
+            set(re.findall(r"(?m)^  (\w+_self):", coordinator)),
+            {f"{check}_self" for check in validators},
+        )
+        required = coordinator.split("\n  required:\n", 1)[1]
+        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
+        for check in validators:
+            with self.subTest(check=check):
+                self.assertIn(check, CHECKS)
+                self.assertNotIn(f"{check}_self", CHECKS)
+                self.assertIn(f"{check}_self", prerequisites)
+                self.assertIn(f"{check.upper()}_RESULT: ${{{{ needs.{check}_self.result }}}}", required)
 
     def test_package_verification_uses_every_compiler_with_latest_dependencies(self):
         for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
@@ -481,10 +498,10 @@ class PRRevisionTests(unittest.TestCase):
         base = self.commit("Cargo.toml", "Dependency change on main.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"static", "standard", "interop", "links"})
+        self.assert_selected({"static", "build", "interop", "links"})
         result = self.select("push", self.initial, base)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"static", "standard", "interop"})
+        self.assert_selected({"static", "build", "interop"})
 
     def test_docs_only_pr_needs_no_static_build_or_interop_execution(self):
         head = self.commit("README.md", "Updated documentation.\n")
@@ -515,7 +532,7 @@ class PRRevisionTests(unittest.TestCase):
             with self.subTest(trusted_pr=trusted_pr):
                 result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assert_selected({"standard", "infrastructure", "links"})
+                self.assert_selected({"build", "infrastructure", "links"})
 
     def test_renaming_an_interop_test_still_selects_its_old_inputs(self):
         base = self.commit("tests/interop/suite.rs", "Interop test.\n")
@@ -525,7 +542,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Archive an old test.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"static", "standard", "interop", "links"})
+        self.assert_selected({"static", "build", "interop", "links"})
 
     def test_deleted_workflow_still_selects_its_self_validation(self):
         base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
@@ -659,10 +676,10 @@ class PRRevisionTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
-    def test_initial_push_checks_static_standard_and_interop_and_invalid_revisions_fail(self):
+    def test_initial_push_checks_static_build_and_interop_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"static", "standard", "interop"})
+        self.assert_selected({"static", "build", "interop"})
         for event, base, head in (
             ("pull_request", "0" * 40, self.initial),
             ("pull_request", "invalid", self.initial),

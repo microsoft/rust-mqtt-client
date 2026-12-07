@@ -83,7 +83,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       static: ${{ steps.select.outputs.static }}
-      standard: ${{ steps.select.outputs.standard }}
+      build: ${{ steps.select.outputs.build }}
       interop: ${{ steps.select.outputs.interop }}
       infrastructure: ${{ steps.select.outputs.infrastructure }}
       lint_paths: ${{ steps.select.outputs.lint_paths }}
@@ -138,10 +138,10 @@ jobs:
     if: needs.changes.outputs.static == 'true'
     uses: ./.github/workflows/static-checks.yaml
 
-  standard:
-    name: Standard Build
+  build:
+    name: Build
     needs: changes
-    if: needs.changes.outputs.standard == 'true'
+    if: needs.changes.outputs.build == 'true'
     # Allow the callee's operational notifier; its Rust jobs stay read-only.
     permissions:
       actions: read
@@ -178,7 +178,7 @@ jobs:
     if: needs.changes.outputs.links == 'true'
     uses: ./.github/workflows/internal-links.yaml
 
-  canary:
+  canary_self:
     name: Canary Build self-validation
     needs: changes
     if: needs.changes.outputs.canary == 'true'
@@ -203,7 +203,7 @@ jobs:
     with:
       dry_run: true
 
-  advisory_review:
+  advisory_review_self:
     name: Advisory risk review dry run
     needs: changes
     if: needs.changes.outputs.advisory_review == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -219,7 +219,7 @@ jobs:
       # gh-aw hashes inputs, not workflow identity, to namespace artifacts.
       artifact_namespace: advisory-risk-review
 
-  release_preparation:
+  release_preparation_self:
     name: Release preparation dry run
     needs: changes
     if: needs.changes.outputs.release_preparation == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -233,7 +233,7 @@ jobs:
       dry_run: true
       artifact_namespace: release-preparation
 
-  fork_authorization:
+  fork_authorization_self:
     name: Fork authorization self-validation
     needs: changes
     if: needs.changes.outputs.fork_authorization == 'true'
@@ -252,7 +252,7 @@ jobs:
 
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Approved infrastructure validation' || 'Required PR checks' }}
-    needs: [authorization, changes, static, standard, interop, infrastructure, links, canary, advisories, advisory_review, release_preparation, fork_authorization]
+    needs: [authorization, changes, static, build, interop, infrastructure, links, canary_self, advisories, advisory_review_self, release_preparation_self, fork_authorization_self]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -294,25 +294,25 @@ jobs:
         AUTHORIZATION_RESULT: ${{ needs.authorization.result }}
         SELECTION_RESULT: ${{ needs.changes.result }}
         STATIC_REQUIRED: ${{ needs.changes.outputs.static }}
-        STANDARD_REQUIRED: ${{ needs.changes.outputs.standard }}
+        BUILD_REQUIRED: ${{ needs.changes.outputs.build }}
         INTEROP_REQUIRED: ${{ needs.changes.outputs.interop }}
         STATIC_RESULT: ${{ needs.static.result }}
-        STANDARD_RESULT: ${{ needs.standard.result }}
+        BUILD_RESULT: ${{ needs.build.result }}
         INTEROP_RESULT: ${{ needs.interop.result }}
         INFRASTRUCTURE_REQUIRED: ${{ needs.changes.outputs.infrastructure }}
         INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
         LINKS_REQUIRED: ${{ needs.changes.outputs.links }}
         LINKS_RESULT: ${{ needs.links.result }}
         CANARY_REQUIRED: ${{ needs.changes.outputs.canary }}
-        CANARY_RESULT: ${{ needs.canary.result }}
+        CANARY_RESULT: ${{ needs.canary_self.result }}
         ADVISORIES_REQUIRED: ${{ needs.changes.outputs.advisories }}
         ADVISORIES_RESULT: ${{ needs.advisories.result }}
         ADVISORY_REVIEW_REQUIRED: ${{ needs.changes.outputs.advisory_review }}
-        ADVISORY_REVIEW_RESULT: ${{ needs.advisory_review.result }}
+        ADVISORY_REVIEW_RESULT: ${{ needs.advisory_review_self.result }}
         RELEASE_PREPARATION_REQUIRED: ${{ needs.changes.outputs.release_preparation }}
-        RELEASE_PREPARATION_RESULT: ${{ needs.release_preparation.result }}
+        RELEASE_PREPARATION_RESULT: ${{ needs.release_preparation_self.result }}
         FORK_AUTHORIZATION_REQUIRED: ${{ needs.changes.outputs.fork_authorization }}
-        FORK_AUTHORIZATION_RESULT: ${{ needs.fork_authorization.result }}
+        FORK_AUTHORIZATION_RESULT: ${{ needs.fork_authorization_self.result }}
         EXTERNAL_AI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (needs.changes.outputs.advisory_review == 'true' || needs.changes.outputs.release_preparation == 'true') }}
       run: |
         test "$AUTHORIZATION_RESULT" = success
@@ -323,10 +323,10 @@ jobs:
         python3 .github/scripts/pr_checks.py verify \
           --selection-result "$SELECTION_RESULT" \
           --static "$STATIC_REQUIRED" \
-          --standard "$STANDARD_REQUIRED" \
+          --build "$BUILD_REQUIRED" \
           --interop "$INTEROP_REQUIRED" \
           --static-result "$STATIC_RESULT" \
-          --standard-result "$STANDARD_RESULT" \
+          --build-result "$BUILD_RESULT" \
           --interop-result "$INTEROP_RESULT" \
           --infrastructure "$INFRASTRUCTURE_REQUIRED" \
           --infrastructure-result "$INFRASTRUCTURE_RESULT" \
