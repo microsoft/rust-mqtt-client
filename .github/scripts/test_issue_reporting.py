@@ -299,7 +299,7 @@ class WorkflowFailureTests(unittest.TestCase):
                 self.assertEqual("infrastructure" in publisher.call_args.args[3], infrastructure)
 
     def test_standard_build_reports_its_failed_matrix_as_one_high_priority_issue(self):
-        text = (Path(__file__).parents[1] / "workflows/standard-build.yaml").read_text()
+        text = (Path(__file__).parents[1] / "workflows/standard-build-test.yaml").read_text()
         command = shlex.split(text.split("      run: |\n", 1)[1].replace("\\\n", " "))
         arguments = [
             "report_workflow_failure.py",

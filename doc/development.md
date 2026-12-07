@@ -171,7 +171,7 @@ alongside the ordinary offline Internal links check. Scheduled failures open
 or update their own `workflow:external-links` tracking issue, independently of
 Standard Build and Canary Build failures.
 
-[Standard Build](../.github/workflows/standard-build.yaml) runs daily on MSRV and stable Rust,
+[Standard Build](../.github/workflows/standard-build-test.yaml) runs daily on MSRV and stable Rust,
 crossed with latest-compatible and minimum-direct dependency resolutions.
 The PR coordinator calls this same reusable workflow with `dry_run: true`,
 requiring the complete matrix while disabling issue reporting. There is one
@@ -188,7 +188,7 @@ configurations: the existing
 creates or updates one `workflow:standard`, `priority:high` tracking issue
 containing all failed matrix jobs and steps.
 
-[Canary Build](../.github/workflows/canary-build.yaml) runs `make test` on beta and nightly
+[Canary Build](../.github/workflows/canary-build-test.yaml) runs `make test` on beta and nightly
 Rust with latest-compatible dependencies. It reports early warnings separately:
 beta requires investigation before promotion (`priority:medium`), while nightly
 has lower urgency (`priority:low`). Its dedicated

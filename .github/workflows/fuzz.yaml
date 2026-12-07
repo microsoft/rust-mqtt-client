@@ -1,11 +1,11 @@
 # Fuzz: scheduled, non-blocking, coverage-guided fuzzing of the untrusted-input
 # decoders. Deliberately its OWN workflow rather than part of `pr.yaml` or
-# `canary-build.yaml`, because fuzzing is a third category that fits neither:
+# `canary-build-test.yaml`, because fuzzing is a third category that fits neither:
 #
 #   - The PR gate owns DETERMINISTIC, code-caused checks. Fuzzing is
 #     non-deterministic and open-ended (no "pass" state), so it can't gate a PR.
 #     The gate only *compile-checks* the fuzz targets (the `fuzz` job there).
-#   - `standard-build.yaml` and `canary-build.yaml` track compiler/dependency drift;
+#   - `standard-build-test.yaml` and `canary-build-test.yaml` track compiler/dependency drift;
 #     `advisories.yaml` owns RustSec triage. A fuzz
 #     crash is the opposite: a bug in OUR decoder, i.e. CODE-caused. It's
 #     scheduled-not-gated only because it's non-deterministic and expensive.
@@ -19,7 +19,7 @@ name: 'Fuzz'
 
 on:
   schedule:
-    # 12:00 UTC (05:00 PT) daily -- staggered an hour after `canary-build.yaml` so the
+    # 12:00 UTC (05:00 PT) daily -- staggered an hour after `canary-build-test.yaml` so the
     # two scheduled workloads don't pile onto the same runner minute.
     - cron: '0 12 * * *'
   workflow_dispatch:

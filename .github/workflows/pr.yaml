@@ -147,7 +147,7 @@ jobs:
       actions: read
       contents: read
       issues: write
-    uses: ./.github/workflows/standard-build.yaml
+    uses: ./.github/workflows/standard-build-test.yaml
     with:
       dry_run: true
 
@@ -186,7 +186,7 @@ jobs:
       actions: read
       contents: read
       issues: write
-    uses: ./.github/workflows/canary-build.yaml
+    uses: ./.github/workflows/canary-build-test.yaml
     with:
       dry_run: true
 

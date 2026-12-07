@@ -53,7 +53,7 @@ AGENTIC_INPUTS = {
     ".github/aw/actions-lock.json",
 }
 PR_INPUTS = {
-    "standard": {".github/workflows/standard-build.yaml", *FAILURE_REPORT_INPUTS},
+    "standard": {".github/workflows/standard-build-test.yaml", *FAILURE_REPORT_INPUTS},
     "links": {".github/workflows/internal-links.yaml"},
     "infrastructure": {
         ".github/workflows/infrastructure.yaml", ".github/workflows/interop.yaml",
@@ -61,7 +61,7 @@ PR_INPUTS = {
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
     "canary": {
-        ".github/workflows/canary-build.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
+        ".github/workflows/canary-build-test.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
     },
     "advisories": {

@@ -76,8 +76,8 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/infrastructure.yaml", {"infrastructure", "links"}),
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/standard-build.yaml", {"standard", "infrastructure", "links"}),
-            (".github/workflows/canary-build.yaml", {"canary", "infrastructure", "links"}),
+            (".github/workflows/standard-build-test.yaml", {"standard", "infrastructure", "links"}),
+            (".github/workflows/canary-build-test.yaml", {"canary", "infrastructure", "links"}),
             (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
             (".azure_pipelines/release.yml", {"infrastructure", "links"}),
@@ -178,7 +178,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
             for rust in (manifest["package"]["rust-version"], "stable")
             for deps in ("latest", "minimal")
         }
-        test = self.workflow("standard-build.yaml").split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+        test = self.workflow("standard-build-test.yaml").split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
         axes = {
             axis: json.loads(re.search(rf"(?m)^        {axis}: (.+)$", test).group(1))
             for axis in ("rust", "deps")
@@ -202,7 +202,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
     def test_pr_calls_standard_build_in_dry_run_and_requires_its_result(self):
         coordinator = self.workflow("pr.yaml")
         call = coordinator.split("\n  standard:\n", 1)[1].split("\n  interop:\n", 1)[0]
-        self.assertIn("uses: ./.github/workflows/standard-build.yaml", call)
+        self.assertIn("uses: ./.github/workflows/standard-build-test.yaml", call)
         self.assertIn("if: needs.changes.outputs.standard == 'true'", call)
         self.assertIn("dry_run: true", call)
         self.assertIn("      standard: ${{ steps.select.outputs.standard }}", coordinator)
@@ -213,15 +213,15 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("STANDARD_RESULT: ${{ needs.standard.result }}", required)
         self.assertIn('--standard "$STANDARD_REQUIRED"', required)
         self.assertIn('--standard-result "$STANDARD_RESULT"', required)
-        reusable = self.workflow("standard-build.yaml").split("  workflow_call:\n", 1)[1].split("  schedule:\n", 1)[0]
+        reusable = self.workflow("standard-build-test.yaml").split("  workflow_call:\n", 1)[1].split("  schedule:\n", 1)[0]
         self.assertIn("required: true", reusable)
         self.assertIn("type: boolean", reusable)
 
     def test_canary_tests_only_future_compilers_and_reports_are_guarded(self):
-        canary = self.workflow("canary-build.yaml")
+        canary = self.workflow("canary-build-test.yaml")
         compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", canary).group(1))
         self.assertEqual(set(compilers), {"beta", "nightly"})
-        for name in ("standard-build.yaml", "canary-build.yaml"):
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
             notify = self.workflow(name).split("\n  notify:\n", 1)[1]
             condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)
             with self.subTest(workflow=name):
@@ -234,10 +234,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
         readme = (SCRIPT.parents[2] / "README.md").read_text()
         badge = re.search(r"\[!\[Build\]\(([^)]+)\)\]\(([^)]+)\)", readme)
         self.assertIsNotNone(badge)
-        self.assertIn("/standard-build.yaml?branch=main&event=schedule&label=Build", badge[1])
-        self.assertIn("/actions/workflows/standard-build.yaml?", badge[2])
+        self.assertIn("/standard-build-test.yaml?branch=main&event=schedule&label=Build", badge[1])
+        self.assertIn("/actions/workflows/standard-build-test.yaml?", badge[2])
         self.assertIn("event%3Aschedule", badge[2])
-        self.assertNotIn("canary-build.yaml", badge[0])
+        self.assertNotIn("canary-build-test.yaml", badge[0])
 
     def test_internal_links_are_unconditionally_offline_and_read_only(self):
         internal = self.workflow("internal-links.yaml")
@@ -265,7 +265,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
                     "failure() && github.event_name == 'schedule'",
                 })
         self.assertNotIn("external-links.yaml", self.workflow("pr.yaml"))
-        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary-build.yaml"))
+        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary-build-test.yaml"))
 
 
 class PRResultTests(unittest.TestCase):
@@ -494,7 +494,7 @@ class PRRevisionTests(unittest.TestCase):
         self.assertIn("no build or broker was required", result.stdout)
 
     def test_standard_build_workflow_selects_itself_including_for_forks(self):
-        head = self.commit(".github/workflows/standard-build.yaml", "name: Standard Build\n")
+        head = self.commit(".github/workflows/standard-build-test.yaml", "name: Standard Build\n")
         for trusted_pr in (True, False):
             with self.subTest(trusted_pr=trusted_pr):
                 result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
@@ -512,8 +512,8 @@ class PRRevisionTests(unittest.TestCase):
         self.assert_selected({"source", "standard", "interop", "links"})
 
     def test_deleted_workflow_still_selects_its_self_validation(self):
-        base = self.commit(".github/workflows/canary-build.yaml", "name: Canary Build\n")
-        (self.repository / ".github/workflows/canary-build.yaml").unlink()
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        (self.repository / ".github/workflows/canary-build-test.yaml").unlink()
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -547,8 +547,8 @@ class PRRevisionTests(unittest.TestCase):
                 self.assert_selected({"infrastructure", "links"})
 
     def test_renamed_workflow_requires_a_route_for_its_new_name(self):
-        base = self.commit(".github/workflows/canary-build.yaml", "name: Canary Build\n")
-        self.git("mv", ".github/workflows/canary-build.yaml", ".github/workflows/renamed.yaml")
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        self.git("mv", ".github/workflows/canary-build-test.yaml", ".github/workflows/renamed.yaml")
         head = self.commit("README.md", "Rename a workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertNotEqual(result.returncode, 0)

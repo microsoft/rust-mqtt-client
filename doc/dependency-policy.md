@@ -114,8 +114,8 @@ pass the unused-ignore check described above.
 
 Unhandled findings fail the advisory workflow and open or update tracking issues.
 Scanner failures are reported separately as infrastructure problems.
-[Standard Build](../.github/workflows/standard-build.yaml) owns supported compiler/dependency test
-failures, [Canary Build](../.github/workflows/canary-build.yaml) owns prerelease compiler
+[Standard Build](../.github/workflows/standard-build-test.yaml) owns supported compiler/dependency test
+failures, [Canary Build](../.github/workflows/canary-build-test.yaml) owns prerelease compiler
 compatibility, and External links owns scheduled URL availability. A newly
 published advisory must not obscure those failures or turn unrelated PR checks
 red. Advisory triage is separate from
