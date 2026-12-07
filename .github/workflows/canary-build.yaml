@@ -1,5 +1,5 @@
 # Daily forward-compatibility tests on beta/nightly Rust.
-# Standard Build owns current compatibility; Canary Build reports early warnings separately.
+# Standard Build owns current compatibility; this workflow reports early warnings.
 
 name: 'Canary Build'
 

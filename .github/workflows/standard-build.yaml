@@ -2,6 +2,12 @@
 name: 'Standard Build'
 
 on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Run the standard build matrix without posting failure issues
+        required: true
+        type: boolean
   schedule:
     - cron: '0 11 * * *'
   workflow_dispatch:
@@ -12,7 +18,7 @@ on:
         type: boolean
 
 concurrency:
-  group: standard-${{ github.repository }}-${{ github.ref }}-${{ inputs.dry_run == true }}
+  group: standard-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:

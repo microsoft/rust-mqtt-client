@@ -144,7 +144,8 @@ The inventory comes from Git, including for forks, without executing proposed co
 
 | Target | Relevant inputs |
 | --- | --- |
-| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source/Standard Build/Fuzz workflows |
+| Source validation | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source/Fuzz workflows |
+| Standard Build | The same source/build inputs as Source, plus its own workflow and shared failure-reporting helpers |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
 | Infrastructure | Workflow YAML, automation Python/Bash, Interop fixtures, Azure pipeline YAML, Python/linter pins, Makefile, agentic sources/locks and action-pin cache |
 | Internal links | Every PR, regardless of changed paths |
@@ -170,10 +171,16 @@ alongside the ordinary offline Internal links check. Scheduled failures open
 or update their own `workflow:external-links` tracking issue, independently of
 Standard Build and Canary Build failures.
 
-[Standard Build](../.github/workflows/standard.yaml) runs daily on MSRV and stable Rust,
+[Standard Build](../.github/workflows/standard-build.yaml) runs daily on MSRV and stable Rust,
 crossed with latest-compatible and minimum-direct dependency resolutions.
-Source PR validation covers the same endpoints. Both execute `make test`
-directly with no Python test wrapper. Scheduled repetition detects supported
+The PR coordinator calls this same reusable workflow with `dry_run: true`,
+requiring the complete matrix while disabling issue reporting. There is one
+implementation of the supported matrix, executing `make test` directly without
+a Python test wrapper. Source separately owns the pinned static/package checks
+and fuzz compile guard, so the scheduled build's test coverage is a strict
+subset of the PR gate. Changing Standard Build validates the proposed workflow
+itself rather than running a copy inside Source.
+Scheduled repetition detects supported
 compiler/dependency drift even when no source PR is opened. The README Build
 badge tracks only this scheduled workflow. Failures are regressions in promised
 configurations: the existing
@@ -181,7 +188,7 @@ configurations: the existing
 creates or updates one `workflow:standard`, `priority:high` tracking issue
 containing all failed matrix jobs and steps.
 
-[Canary Build](../.github/workflows/canary.yaml) runs `make test` on beta and nightly
+[Canary Build](../.github/workflows/canary-build.yaml) runs `make test` on beta and nightly
 Rust with latest-compatible dependencies. It reports early warnings separately:
 beta requires investigation before promotion (`priority:medium`), while nightly
 has lower urgency (`priority:low`). Its dedicated
@@ -199,16 +206,17 @@ a test failure alone does not establish its cause. No compiler-channel or
 upstream-blame labels are applied. Neither schedule repeats Source's pinned
 packaging/static checks, fuzz guard, or broker tests.
 
-PR validation executes the supported matrix through Source and, when selected,
+PR validation executes the supported matrix through Standard Build and, when selected,
 the prerelease matrix through Canary Build. Only beta/nightly's Test step is
 informational in PR/dry-run validation, with its real outcome preserved in
 warnings, summaries, and artifacts. Supported tests and all setup/evidence
-steps remain required; the generic required-check aggregator is unchanged.
+steps remain required; Required PR checks enforces Standard Build alongside
+every other selected workflow.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
-select the whole Source package for formatting/Clippy, including the library
-matrix and fuzz compile guard; finer-grained selection is deferred.
+select Source for formatting/Clippy and the fuzz compile guard, plus Standard
+Build for the library matrix; finer-grained selection is deferred.
 Library tests include doctests with default and WebSocket features. The pinned
 Source check also verifies both crate packages, without publishing. Root Git
 ignore and attributes changes select Source validation because they can affect
@@ -327,7 +335,7 @@ offline.
 PR events suppress writes even if a caller passes `false`.
 Dry-run and operational runs have separate concurrency groups so validation
 cannot cancel a live check.
-Main pushes retain coordinated Source/Interop checks and the independent
+Main pushes retain coordinated Source/Standard Build/Interop checks and the independent
 Infrastructure/Internal links push checks. Azure Pipelines crate publication is separate;
 its configured YAML path is unchanged.
 

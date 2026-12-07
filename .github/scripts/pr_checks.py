@@ -18,6 +18,7 @@ ROUTING_INPUTS = {
 AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {
     "source": "Source validation",
+    "standard": "Standard Build",
     "interop": "Interop",
     "infrastructure": "Infrastructure validation",
     "links": "Internal links",
@@ -34,7 +35,6 @@ FAILURE_REPORT_INPUTS = {
 }
 SOURCE_INPUTS = {
     ".github/workflows/source.yaml",
-    ".github/workflows/standard.yaml",
     ".github/workflows/fuzz.yaml",
     ".gitignore",
     ".gitattributes",
@@ -53,6 +53,7 @@ AGENTIC_INPUTS = {
     ".github/aw/actions-lock.json",
 }
 PR_INPUTS = {
+    "standard": {".github/workflows/standard-build.yaml", *FAILURE_REPORT_INPUTS},
     "links": {".github/workflows/internal-links.yaml"},
     "infrastructure": {
         ".github/workflows/infrastructure.yaml", ".github/workflows/interop.yaml",
@@ -60,7 +61,7 @@ PR_INPUTS = {
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
     "canary": {
-        ".github/workflows/canary.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
+        ".github/workflows/canary-build.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
     },
     "advisories": {
@@ -168,15 +169,15 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected = dict.fromkeys(CHECKS, True)
             break
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
-        # Interop-only Rust edits select full Source validation for formatting/Clippy,
-        # which also reruns the library matrix and fuzz compile guard. Revisit this
-        # broad selection if more granular checks become worthwhile.
+        # Preserve the existing source-input coverage, with the library matrix
+        # now owned by Standard Build rather than duplicated inside Source.
         if (
             path in SOURCE_INPUTS
             or build_input
             or path.endswith((".rs", "/Cargo.toml", "/Cargo.lock"))
         ):
             selected["source"] = True
+            selected["standard"] = True
         if (
             build_input
             or path in FAILURE_REPORT_INPUTS
@@ -196,7 +197,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected["advisories"] = True
     if event == "push":
         return {
-            check: enabled and check in {"source", "interop"}
+            check: enabled and check in {"source", "standard", "interop"}
             for check, enabled in selected.items()
         }
     if not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
@@ -229,8 +230,8 @@ def select_revisions(event, base, head, trusted_pr):
             ["git", "cat-file", "-e", f"{head}^{{commit}}"],
             check=True, capture_output=True, text=True,
         )
-        print("Initial branch push; selecting all source and interop checks.")
-        return {check: check in {"source", "interop"} for check in CHECKS}
+        print("Initial branch push; selecting Source, Standard Build, and Interop.")
+        return {check: check in {"source", "standard", "interop"} for check in CHECKS}
     separator = "..." if event == "pull_request" else ".."
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}", "--"],
@@ -339,8 +340,8 @@ def main():
                 authorized = proof["checks"]
             verify_checks(args.selection_result, selected, results, authorized_checks=authorized)
             print("All selected PR validation workflows passed.")
-            if selected["source"] == "false" and selected["interop"] == "false":
-                print("No source or interop inputs changed; no build or broker was required.")
+            if all(selected[check] == "false" for check in ("source", "standard", "interop")):
+                print("No source, build, or interop inputs changed; no build or broker was required.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
         if isinstance(detail, bytes):

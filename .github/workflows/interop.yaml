@@ -1,11 +1,11 @@
 # Interop: scheduled live tests against the full matrix of real MQTT brokers.
 #
-# Guiding principles (kept consistent with `source.yaml`, `canary.yaml`, `fuzz.yaml`):
+# Guiding principles (kept consistent with `source.yaml`, `canary-build.yaml`, `fuzz.yaml`):
 #
 #   1. Gate vs. scheduled. The PR coordinator selects all brokers for relevant source,
 #      test, and interop-input changes. Scheduled and manual runs also exercise the
 #      full matrix. A red scheduled run often means the outside
-#      world moved, so -- like `canary.yaml` -- a `notify` job files the failure
+#      world moved, so -- like `canary-build.yaml` -- a `notify` job files the failure
 #      since no author is watching. PRs changing this workflow or its inputs also
 #      run the matrix to validate those updates.
 #

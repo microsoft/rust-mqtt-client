@@ -29,27 +29,27 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_source_changes_select_all_brokers(self):
         for path, expected in (
-            ("src/client.rs", {"source", "interop", "links"}),
-            ("tests/simple.rs", {"source", "interop", "links"}),
-            ("Makefile", {"source", "interop", "infrastructure", "links", "canary"}),
+            ("src/client.rs", {"source", "standard", "interop", "links"}),
+            ("tests/simple.rs", {"source", "standard", "interop", "links"}),
+            ("Makefile", {"source", "standard", "interop", "infrastructure", "links", "canary"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
 
     def test_interop_inputs_select_all_brokers(self):
         for path, expected in (
-            ("tests/interop/common/mod.rs", {"source", "interop", "links"}),
+            ("tests/interop/common/mod.rs", {"source", "standard", "interop", "links"}),
             ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
             (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
             (".python-version", {
-                "source", "interop", "infrastructure", "links", "canary", "advisories",
+                "source", "standard", "interop", "infrastructure", "links", "canary", "advisories",
                 "advisory_review", "release_preparation", "fork_authorization",
             }),
             ("Cargo.toml", {
-                "source", "interop", "links", "canary", "advisories", "release_preparation",
+                "source", "standard", "interop", "links", "canary", "advisories", "release_preparation",
             }),
-            (".cargo/config.toml", {"source", "interop", "links", "canary", "advisories"}),
-            ("rust-toolchain.toml", {"source", "interop", "links", "canary", "advisories"}),
+            (".cargo/config.toml", {"source", "standard", "interop", "links", "canary", "advisories"}),
+            ("rust-toolchain.toml", {"source", "standard", "interop", "links", "canary", "advisories"}),
             (".github/workflows/pr.yaml", set(CHECKS)),
             (".github/scripts/pr_checks.py", set(CHECKS)),
         ):
@@ -58,16 +58,15 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
-            (".github/workflows/source.yaml", {"source", "infrastructure", "links"}),
-            (".github/workflows/standard.yaml", {"source", "infrastructure", "links"}),
-            (".gitignore", {"source", "links"}),
-            (".gitattributes", {"source", "links"}),
-            ("clippy.toml", {"source", "links"}),
-            ("deny.toml", {"source", "links", "advisories"}),
-            ("examples/scenario_1_simple.rs", {"source", "links"}),
-            ("fuzz/fuzz_targets/packet_decode.rs", {"source", "links"}),
-            ("fuzz/Cargo.toml", {"source", "links"}),
-            (".github/workflows/fuzz.yaml", {"source", "infrastructure", "links"}),
+            (".github/workflows/source.yaml", {"source", "standard", "infrastructure", "links"}),
+            (".gitignore", {"source", "standard", "links"}),
+            (".gitattributes", {"source", "standard", "links"}),
+            ("clippy.toml", {"source", "standard", "links"}),
+            ("deny.toml", {"source", "standard", "links", "advisories"}),
+            ("examples/scenario_1_simple.rs", {"source", "standard", "links"}),
+            ("fuzz/fuzz_targets/packet_decode.rs", {"source", "standard", "links"}),
+            ("fuzz/Cargo.toml", {"source", "standard", "links"}),
+            (".github/workflows/fuzz.yaml", {"source", "standard", "infrastructure", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
@@ -77,7 +76,8 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/infrastructure.yaml", {"infrastructure", "links"}),
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/canary.yaml", {"canary", "infrastructure", "links"}),
+            (".github/workflows/standard-build.yaml", {"standard", "infrastructure", "links"}),
+            (".github/workflows/canary-build.yaml", {"canary", "infrastructure", "links"}),
             (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
             (".azure_pipelines/release.yml", {"infrastructure", "links"}),
@@ -105,10 +105,10 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
             (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
             (".github/scripts/report_workflow_failure.py", {
-                "infrastructure", "links", "interop", "canary",
+                "standard", "infrastructure", "links", "interop", "canary",
             }),
             (".github/scripts/issue_reporting.py", {
-                "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
+                "standard", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
             }),
             (".github/scripts/github_api.py", set(CHECKS) - {"source"}),
             (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
@@ -148,11 +148,11 @@ class PRSelectionTests(unittest.TestCase):
                 trusted_pr=False,
             )
         self.assertIn("Required PR checks will fail", output.getvalue())
-        self.assert_selection(["src/client.rs"], {"source", "interop", "links"}, trusted_pr=False)
+        self.assert_selection(["src/client.rs"], {"source", "standard", "interop", "links"}, trusted_pr=False)
 
-    def test_pushes_keep_existing_source_and_interop_coordination_only(self):
+    def test_pushes_keep_source_standard_and_interop_coordination(self):
         self.assert_selection(
-            [".github/scripts/pr_checks.py"], {"source", "interop"}, event="push",
+            [".github/scripts/pr_checks.py"], {"source", "standard", "interop"}, event="push",
         )
         self.assert_selection(
             [".github/workflows/release-preparation.md"], set(), event="push",
@@ -164,41 +164,64 @@ class PRSelectionTests(unittest.TestCase):
             ["tests/interop/fixtures/proxy.py", "src/client.rs"],
         ):
             with self.subTest(paths=paths):
-                self.assert_selection(paths, {"source", "interop", "infrastructure", "links"})
+                self.assert_selection(paths, {"source", "standard", "interop", "infrastructure", "links"})
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
 
-    def test_standard_and_source_keep_direct_required_tests_without_python(self):
+    def test_standard_owns_the_supported_matrix_and_source_keeps_only_additional_checks(self):
         manifest = tomllib.loads((SCRIPT.parents[2] / "Cargo.toml").read_text())
         expected = {
             (rust, deps)
             for rust in (manifest["package"]["rust-version"], "stable")
             for deps in ("latest", "minimal")
         }
-        for name in ("source.yaml", "standard.yaml"):
-            test = self.workflow(name).split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
-            axes = {
-                axis: json.loads(re.search(rf"(?m)^        {axis}: (.+)$", test).group(1))
-                for axis in ("rust", "deps")
-            }
-            with self.subTest(workflow=name):
-                self.assertEqual({(rust, deps) for rust in axes["rust"] for deps in axes["deps"]}, expected)
-                self.assertIn("run: make -j test", test)
-                self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", test)
-                self.assertIn("if: matrix.deps == 'minimal'", test)
-                self.assertIn("cargo +nightly generate-lockfile -Z direct-minimal-versions", test)
-                self.assertNotIn("python", test.lower())
-                self.assertNotIn("continue-on-error", test)
-                self.assertNotIn("uses: ./.github/", test)
+        test = self.workflow("standard-build.yaml").split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+        axes = {
+            axis: json.loads(re.search(rf"(?m)^        {axis}: (.+)$", test).group(1))
+            for axis in ("rust", "deps")
+        }
+        self.assertEqual({(rust, deps) for rust in axes["rust"] for deps in axes["deps"]}, expected)
+        self.assertIn("run: make -j test", test)
+        self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", test)
+        self.assertIn("if: matrix.deps == 'minimal'", test)
+        self.assertIn("cargo +nightly generate-lockfile -Z direct-minimal-versions", test)
+        self.assertNotIn("python", test.lower())
+        self.assertNotIn("continue-on-error", test)
+        source = self.workflow("source.yaml")
+        self.assertNotIn("make -j test", source)
+        self.assertNotIn("matrix:", source)
+        for check in (
+            "make -j check-source", "cargo package --locked",
+            "cargo package --locked --features websockets", "cargo check --manifest-path fuzz/Cargo.toml",
+        ):
+            self.assertIn(check, source)
+
+    def test_pr_calls_standard_build_in_dry_run_and_requires_its_result(self):
+        coordinator = self.workflow("pr.yaml")
+        call = coordinator.split("\n  standard:\n", 1)[1].split("\n  interop:\n", 1)[0]
+        self.assertIn("uses: ./.github/workflows/standard-build.yaml", call)
+        self.assertIn("if: needs.changes.outputs.standard == 'true'", call)
+        self.assertIn("dry_run: true", call)
+        self.assertIn("      standard: ${{ steps.select.outputs.standard }}", coordinator)
+        required = coordinator.split("\n  required:\n", 1)[1]
+        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
+        self.assertIn("standard", prerequisites)
+        self.assertIn("STANDARD_REQUIRED: ${{ needs.changes.outputs.standard }}", required)
+        self.assertIn("STANDARD_RESULT: ${{ needs.standard.result }}", required)
+        self.assertIn('--standard "$STANDARD_REQUIRED"', required)
+        self.assertIn('--standard-result "$STANDARD_RESULT"', required)
+        reusable = self.workflow("standard-build.yaml").split("  workflow_call:\n", 1)[1].split("  schedule:\n", 1)[0]
+        self.assertIn("required: true", reusable)
+        self.assertIn("type: boolean", reusable)
 
     def test_canary_tests_only_future_compilers_and_reports_are_guarded(self):
-        canary = self.workflow("canary.yaml")
+        canary = self.workflow("canary-build.yaml")
         compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", canary).group(1))
         self.assertEqual(set(compilers), {"beta", "nightly"})
-        for name in ("standard.yaml", "canary.yaml"):
+        for name in ("standard-build.yaml", "canary-build.yaml"):
             notify = self.workflow(name).split("\n  notify:\n", 1)[1]
             condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)
             with self.subTest(workflow=name):
@@ -211,10 +234,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
         readme = (SCRIPT.parents[2] / "README.md").read_text()
         badge = re.search(r"\[!\[Build\]\(([^)]+)\)\]\(([^)]+)\)", readme)
         self.assertIsNotNone(badge)
-        self.assertIn("/standard.yaml?branch=main&event=schedule&label=Build", badge[1])
-        self.assertIn("/actions/workflows/standard.yaml?", badge[2])
+        self.assertIn("/standard-build.yaml?branch=main&event=schedule&label=Build", badge[1])
+        self.assertIn("/actions/workflows/standard-build.yaml?", badge[2])
         self.assertIn("event%3Aschedule", badge[2])
-        self.assertNotIn("canary.yaml", badge[0])
+        self.assertNotIn("canary-build.yaml", badge[0])
 
     def test_internal_links_are_unconditionally_offline_and_read_only(self):
         internal = self.workflow("internal-links.yaml")
@@ -242,7 +265,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
                     "failure() && github.event_name == 'schedule'",
                 })
         self.assertNotIn("external-links.yaml", self.workflow("pr.yaml"))
-        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary.yaml"))
+        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary-build.yaml"))
 
 
 class PRResultTests(unittest.TestCase):
@@ -442,10 +465,10 @@ class PRRevisionTests(unittest.TestCase):
         base = self.commit("Cargo.toml", "Dependency change on main.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop", "links"})
+        self.assert_selected({"source", "standard", "interop", "links"})
         result = self.select("push", self.initial, base)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop"})
+        self.assert_selected({"source", "standard", "interop"})
 
     def test_docs_only_pr_needs_no_source_or_interop_execution(self):
         head = self.commit("README.md", "Updated documentation.\n")
@@ -470,6 +493,14 @@ class PRRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no build or broker was required", result.stdout)
 
+    def test_standard_build_workflow_selects_itself_including_for_forks(self):
+        head = self.commit(".github/workflows/standard-build.yaml", "name: Standard Build\n")
+        for trusted_pr in (True, False):
+            with self.subTest(trusted_pr=trusted_pr):
+                result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"standard", "infrastructure", "links"})
+
     def test_renaming_an_interop_test_still_selects_its_old_inputs(self):
         base = self.commit("tests/interop/suite.rs", "Interop test.\n")
         target = self.repository / "doc/archived.txt"
@@ -478,11 +509,11 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Archive an old test.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop", "links"})
+        self.assert_selected({"source", "standard", "interop", "links"})
 
     def test_deleted_workflow_still_selects_its_self_validation(self):
-        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
-        (self.repository / ".github/workflows/canary.yaml").unlink()
+        base = self.commit(".github/workflows/canary-build.yaml", "name: Canary Build\n")
+        (self.repository / ".github/workflows/canary-build.yaml").unlink()
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -516,8 +547,8 @@ class PRRevisionTests(unittest.TestCase):
                 self.assert_selected({"infrastructure", "links"})
 
     def test_renamed_workflow_requires_a_route_for_its_new_name(self):
-        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
-        self.git("mv", ".github/workflows/canary.yaml", ".github/workflows/renamed.yaml")
+        base = self.commit(".github/workflows/canary-build.yaml", "name: Canary Build\n")
+        self.git("mv", ".github/workflows/canary-build.yaml", ".github/workflows/renamed.yaml")
         head = self.commit("README.md", "Rename a workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertNotEqual(result.returncode, 0)
@@ -612,10 +643,10 @@ class PRRevisionTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
-    def test_initial_push_checks_source_and_interop_and_invalid_revisions_fail(self):
+    def test_initial_push_checks_source_standard_and_interop_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop"})
+        self.assert_selected({"source", "standard", "interop"})
         for event, base, head in (
             ("pull_request", "0" * 40, self.initial),
             ("pull_request", "invalid", self.initial),

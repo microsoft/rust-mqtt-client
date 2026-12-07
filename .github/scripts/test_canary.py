@@ -17,7 +17,7 @@ import canary
 
 class CanaryTests(unittest.TestCase):
     def setUp(self):
-        self.workflow = (Path(__file__).parents[1] / "workflows/canary.yaml").read_text()
+        self.workflow = (Path(__file__).parents[1] / "workflows/canary-build.yaml").read_text()
         self.next_job_id = 10
         environment = patch.dict(os.environ, {
             "GITHUB_EVENT_NAME": "schedule", "DRY_RUN": "false",

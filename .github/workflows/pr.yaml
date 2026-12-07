@@ -83,6 +83,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       source: ${{ steps.select.outputs.source }}
+      standard: ${{ steps.select.outputs.standard }}
       interop: ${{ steps.select.outputs.interop }}
       infrastructure: ${{ steps.select.outputs.infrastructure }}
       lint_paths: ${{ steps.select.outputs.lint_paths }}
@@ -137,6 +138,19 @@ jobs:
     if: needs.changes.outputs.source == 'true'
     uses: ./.github/workflows/source.yaml
 
+  standard:
+    name: Standard Build
+    needs: changes
+    if: needs.changes.outputs.standard == 'true'
+    # Allow the callee's operational notifier; its Rust jobs stay read-only.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/standard-build.yaml
+    with:
+      dry_run: true
+
   interop:
     name: Interop
     needs: changes
@@ -172,7 +186,7 @@ jobs:
       actions: read
       contents: read
       issues: write
-    uses: ./.github/workflows/canary.yaml
+    uses: ./.github/workflows/canary-build.yaml
     with:
       dry_run: true
 
@@ -238,7 +252,7 @@ jobs:
 
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Approved infrastructure validation' || 'Required PR checks' }}
-    needs: [authorization, changes, source, interop, infrastructure, links, canary, advisories, advisory_review, release_preparation, fork_authorization]
+    needs: [authorization, changes, source, standard, interop, infrastructure, links, canary, advisories, advisory_review, release_preparation, fork_authorization]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -280,8 +294,10 @@ jobs:
         AUTHORIZATION_RESULT: ${{ needs.authorization.result }}
         SELECTION_RESULT: ${{ needs.changes.result }}
         SOURCE_REQUIRED: ${{ needs.changes.outputs.source }}
+        STANDARD_REQUIRED: ${{ needs.changes.outputs.standard }}
         INTEROP_REQUIRED: ${{ needs.changes.outputs.interop }}
         SOURCE_RESULT: ${{ needs.source.result }}
+        STANDARD_RESULT: ${{ needs.standard.result }}
         INTEROP_RESULT: ${{ needs.interop.result }}
         INFRASTRUCTURE_REQUIRED: ${{ needs.changes.outputs.infrastructure }}
         INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
@@ -307,8 +323,10 @@ jobs:
         python3 .github/scripts/pr_checks.py verify \
           --selection-result "$SELECTION_RESULT" \
           --source "$SOURCE_REQUIRED" \
+          --standard "$STANDARD_REQUIRED" \
           --interop "$INTEROP_REQUIRED" \
           --source-result "$SOURCE_RESULT" \
+          --standard-result "$STANDARD_RESULT" \
           --interop-result "$INTEROP_RESULT" \
           --infrastructure "$INFRASTRUCTURE_REQUIRED" \
           --infrastructure-result "$INFRASTRUCTURE_RESULT" \
