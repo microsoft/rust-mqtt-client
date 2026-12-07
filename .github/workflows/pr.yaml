@@ -82,7 +82,7 @@ jobs:
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     outputs:
-      source: ${{ steps.select.outputs.source }}
+      static: ${{ steps.select.outputs.static }}
       standard: ${{ steps.select.outputs.standard }}
       interop: ${{ steps.select.outputs.interop }}
       infrastructure: ${{ steps.select.outputs.infrastructure }}
@@ -132,11 +132,11 @@ jobs:
           --lint-output "$GITHUB_OUTPUT" \
           --lint-revision "$GITHUB_SHA"
 
-  source:
-    name: Source validation
+  static:
+    name: Static Checks
     needs: changes
-    if: needs.changes.outputs.source == 'true'
-    uses: ./.github/workflows/source.yaml
+    if: needs.changes.outputs.static == 'true'
+    uses: ./.github/workflows/static-checks.yaml
 
   standard:
     name: Standard Build
@@ -252,7 +252,7 @@ jobs:
 
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Approved infrastructure validation' || 'Required PR checks' }}
-    needs: [authorization, changes, source, standard, interop, infrastructure, links, canary, advisories, advisory_review, release_preparation, fork_authorization]
+    needs: [authorization, changes, static, standard, interop, infrastructure, links, canary, advisories, advisory_review, release_preparation, fork_authorization]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -293,10 +293,10 @@ jobs:
       env:
         AUTHORIZATION_RESULT: ${{ needs.authorization.result }}
         SELECTION_RESULT: ${{ needs.changes.result }}
-        SOURCE_REQUIRED: ${{ needs.changes.outputs.source }}
+        STATIC_REQUIRED: ${{ needs.changes.outputs.static }}
         STANDARD_REQUIRED: ${{ needs.changes.outputs.standard }}
         INTEROP_REQUIRED: ${{ needs.changes.outputs.interop }}
-        SOURCE_RESULT: ${{ needs.source.result }}
+        STATIC_RESULT: ${{ needs.static.result }}
         STANDARD_RESULT: ${{ needs.standard.result }}
         INTEROP_RESULT: ${{ needs.interop.result }}
         INFRASTRUCTURE_REQUIRED: ${{ needs.changes.outputs.infrastructure }}
@@ -322,10 +322,10 @@ jobs:
         fi
         python3 .github/scripts/pr_checks.py verify \
           --selection-result "$SELECTION_RESULT" \
-          --source "$SOURCE_REQUIRED" \
+          --static "$STATIC_REQUIRED" \
           --standard "$STANDARD_REQUIRED" \
           --interop "$INTEROP_REQUIRED" \
-          --source-result "$SOURCE_RESULT" \
+          --static-result "$STATIC_RESULT" \
           --standard-result "$STANDARD_RESULT" \
           --interop-result "$INTEROP_RESULT" \
           --infrastructure "$INFRASTRUCTURE_REQUIRED" \

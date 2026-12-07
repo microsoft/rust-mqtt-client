@@ -17,9 +17,10 @@ CHANNELS = {
     "beta": ("medium", "Investigate before this Rust release becomes stable."),
     "nightly": ("low", "Investigate as an early warning; immediate resolution is not required."),
 }
+CHECK_STEPS = {"Test": "test", "Verify crate packages": "package"}
 
 
-def record_snapshot(workspace, directory, channel, outcome, attempt, informational):
+def record_snapshot(workspace, directory, channel, outcome, package_outcome, attempt, informational):
     if channel not in CHANNELS:
         raise ValueError(f"Unknown Canary channel: {channel}")
     if type(attempt) is not int or attempt < 1:
@@ -40,12 +41,14 @@ def record_snapshot(workspace, directory, channel, outcome, attempt, information
         "compiler": {"status": "recorded", "verbose": compiler} if compiler else {"status": "unavailable"},
         "dependencies": dependencies,
         "test": {"outcome": outcome, "informational": informational},
+        "package": {"outcome": package_outcome, "informational": informational},
     }
     (directory / "metadata.json").write_text(json.dumps(snapshot, sort_keys=True, indent=2) + "\n")
     policy = "informational for this run" if informational else "required"
     summary = (
         f"## Canary Build: {channel}\n\n"
         f"Tests: **{outcome}** ({policy}).\n\n"
+        f"Package verification: **{package_outcome}** ({policy}).\n\n"
         f"Compiler:\n```text\n{compiler or 'Unavailable; see failed setup steps.'}\n```\n\n"
         f"Dependency lock: `{dependencies.get('lock_sha256', 'unavailable')}`.\n"
     )
@@ -54,12 +57,14 @@ def record_snapshot(workspace, directory, channel, outcome, attempt, information
             output.write(summary)
     else:
         print(summary)
-    if outcome == "failure" and informational:
-        print(f"::warning::{channel} tests failed; informational in PR/dry-run validation.")
-    if outcome != "skipped" and (not compiler or not (directory / "test-output.txt").is_file()):
-        raise ValueError("Executed tests lack compiler or test-output evidence")
-    if outcome == "success" and dependencies["status"] != "recorded":
-        raise ValueError("Successful tests lack dependency evidence")
+    for step, field in CHECK_STEPS.items():
+        check_outcome = snapshot[field]["outcome"]
+        if check_outcome == "failure" and informational:
+            print(f"::warning::{channel} {step} failed; informational in PR/dry-run validation.")
+        if check_outcome != "skipped" and (not compiler or not (directory / f"{field}-output.txt").is_file()):
+            raise ValueError(f"Executed {field} checks lack compiler or output evidence")
+        if check_outcome == "success" and dependencies["status"] != "recorded":
+            raise ValueError(f"Successful {field} checks lack dependency evidence")
     return snapshot
 
 
@@ -95,21 +100,22 @@ def read_snapshot(repository, run_id, directory, channel, producer):
         digest = hashlib.sha256((destination / "Cargo.lock").read_bytes()).hexdigest()
         if digest != snapshot["dependencies"]["lock_sha256"]:
             raise ValueError("Recorded dependency hash does not match Cargo.lock")
-    test = snapshot.get("test")
-    if not isinstance(test, dict) or not isinstance(test.get("outcome"), str) or test["outcome"] not in {
-        "success", "failure", "skipped", "cancelled",
-    } or type(test.get("informational")) is not bool:
-        raise ValueError("Invalid Canary test outcome evidence")
-    native_tests = [step for step in producer["steps"] if step["name"] == "Test"]
-    if len(native_tests) > 1:
-        raise ValueError("Native producer has ambiguous Test steps")
-    expected = native_tests[0]["conclusion"] if native_tests else "skipped"
-    if expected == "timed_out":
-        expected = "failure"
-    if test["outcome"] != expected:
-        raise ValueError("Recorded test outcome does not match the native producer")
-    if test["outcome"] != "skipped" and not (destination / "test-output.txt").is_file():
-        raise ValueError("Executed tests lack recorded test-output evidence")
+    for name, field in CHECK_STEPS.items():
+        check = snapshot.get(field)
+        if not isinstance(check, dict) or not isinstance(check.get("outcome"), str) or check["outcome"] not in {
+            "success", "failure", "skipped", "cancelled",
+        } or type(check.get("informational")) is not bool:
+            raise ValueError(f"Invalid Canary {field} outcome evidence")
+        native_checks = [step for step in producer["steps"] if step["name"] == name]
+        if len(native_checks) > 1:
+            raise ValueError(f"Native producer has ambiguous {name} steps")
+        expected = native_checks[0]["conclusion"] if native_checks else "skipped"
+        if expected == "timed_out":
+            expected = "failure"
+        if check["outcome"] != expected:
+            raise ValueError(f"Recorded {field} outcome does not match the native producer")
+        if check["outcome"] != "skipped" and not (destination / f"{field}-output.txt").is_file():
+            raise ValueError(f"Executed {field} checks lack recorded output evidence")
     return snapshot
 
 
@@ -134,8 +140,8 @@ def report_failures(repository, run_id, directory, reporter):
             snapshot = {"status": "unavailable", "error": str(error)}
             diagnostics_error = "unavailable"
             incomplete = True
-        checks = [step for step in failure["steps"] if step["name"] == "Test"]
-        infrastructure = [step for step in failure["steps"] if step["name"] != "Test"]
+        checks = [step for step in failure["steps"] if step["name"] in CHECK_STEPS]
+        infrastructure = [step for step in failure["steps"] if step["name"] not in CHECK_STEPS]
         groups = {}
         if checks:
             groups["checks"] = checks
@@ -168,6 +174,7 @@ def main():
     record.add_argument("--channel", choices=CHANNELS, required=True)
     record.add_argument("--informational", choices=("true", "false"), required=True)
     record.add_argument("--test-outcome", choices=("success", "failure", "skipped", "cancelled"), required=True)
+    record.add_argument("--package-outcome", choices=("success", "failure", "skipped", "cancelled"), required=True)
     record.add_argument("--attempt", type=int, required=True)
     record.add_argument("--directory", type=Path, required=True)
     report = commands.add_parser("report")
@@ -179,7 +186,7 @@ def main():
     try:
         if args.command == "record":
             record_snapshot(
-                Path.cwd(), args.directory, args.channel, args.test_outcome, args.attempt,
+                Path.cwd(), args.directory, args.channel, args.test_outcome, args.package_outcome, args.attempt,
                 args.informational == "true",
             )
         else:

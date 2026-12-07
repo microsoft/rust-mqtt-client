@@ -31,7 +31,7 @@ jobs:
   test:
     name: Test (rust ${{ matrix.rust }}, ${{ matrix.deps }} deps)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -66,9 +66,20 @@ jobs:
       run: cargo +nightly generate-lockfile -Z direct-minimal-versions
 
     - name: Test
+      timeout-minutes: 15
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
       run: make -j test
+
+    - name: Verify crate packages
+      if: matrix.deps == 'latest'
+      timeout-minutes: 5
+      shell: bash
+      env:
+        RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      run: |
+        cargo package --locked
+        cargo package --locked --features websockets
 
   notify:
     name: Report Standard Build failures
@@ -101,4 +112,4 @@ jobs:
           --identity workflow:standard --reporter-job "Report Standard Build failures" \
           --title "Standard Build failed" --issue-type Bug \
           --label ci-failure --label workflow:standard --label priority:high \
-          --check-step Test
+          --check-step Test --check-step "Verify crate packages"

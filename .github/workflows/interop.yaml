@@ -1,6 +1,6 @@
 # Interop: scheduled live tests against the full matrix of real MQTT brokers.
 #
-# Guiding principles (kept consistent with `source.yaml`, `canary-build-test.yaml`, `fuzz.yaml`):
+# Guiding principles (kept consistent with `static-checks.yaml`, `canary-build-test.yaml`, `fuzz.yaml`):
 #
 #   1. Gate vs. scheduled. The PR coordinator selects all brokers for relevant source,
 #      test, and interop-input changes. Scheduled and manual runs also exercise the
@@ -109,7 +109,7 @@ jobs:
         # Swatinem/rust-cache (below) handles caching, including target/.
         cache: false
         # Disable action-level warning-denial; only pinned-toolchain Clippy
-        # (`make check-source`) should deny warnings (see source.yaml).
+        # (`make check-source`) should deny warnings (see static-checks.yaml).
         rustflags: ''
         build-warnings: ''
 

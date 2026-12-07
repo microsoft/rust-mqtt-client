@@ -109,7 +109,7 @@ class WorkflowFailureTests(unittest.TestCase):
 
     def test_job_evidence_is_scoped_to_its_reusable_invocation(self):
         jobs = [
-            {"id": 1, "name": "Source / Test", "status": "completed", "conclusion": "failure",
+            {"id": 1, "name": "Static Checks / Check", "status": "completed", "conclusion": "failure",
              "steps": [{"name": "Unrelated failure", "conclusion": "failure"}]},
             {"id": 2, "name": "Interop / Test (broker)", "status": "completed",
              "conclusion": "failure", "steps": [{"name": "Test", "conclusion": "failure"}]},
@@ -300,7 +300,8 @@ class WorkflowFailureTests(unittest.TestCase):
 
     def test_standard_build_reports_its_failed_matrix_as_one_high_priority_issue(self):
         text = (Path(__file__).parents[1] / "workflows/standard-build-test.yaml").read_text()
-        command = shlex.split(text.split("      run: |\n", 1)[1].replace("\\\n", " "))
+        notify = text.split("\n  notify:\n", 1)[1]
+        command = shlex.split(notify.split("      run: |\n", 1)[1].replace("\\\n", " "))
         arguments = [
             "report_workflow_failure.py",
             *[{"$GITHUB_REPOSITORY": "owner/repository", "$GITHUB_RUN_ID": "123"}.get(word, word)
@@ -309,8 +310,10 @@ class WorkflowFailureTests(unittest.TestCase):
         failures = [
             {"id": number, "name": f"Standard Build / Test (rust {rust}, {deps} deps)",
              "status": "completed", "conclusion": "failure",
-             "steps": [{"name": "Test", "conclusion": "failure"}]}
-            for number, (rust, deps) in enumerate((("1.88", "latest"), ("stable", "minimal")), start=1)
+             "steps": [{"name": step, "conclusion": "failure"}]}
+            for number, (rust, deps, step) in enumerate((
+                ("1.88", "latest", "Test"), ("stable", "latest", "Verify crate packages"),
+            ), start=1)
         ]
         reporter = {
             "id": 3, "name": "Standard Build / Report Standard Build failures",

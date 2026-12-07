@@ -17,7 +17,7 @@ ROUTING_INPUTS = {
 }
 AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {
-    "source": "Source validation",
+    "static": "Static Checks",
     "standard": "Standard Build",
     "interop": "Interop",
     "infrastructure": "Infrastructure validation",
@@ -33,8 +33,8 @@ FAILURE_REPORT_INPUTS = {
     ".github/scripts/issue_reporting.py", ".github/scripts/report_workflow_failure.py",
     ".github/scripts/github_api.py",
 }
-SOURCE_INPUTS = {
-    ".github/workflows/source.yaml",
+STATIC_INPUTS = {
+    ".github/workflows/static-checks.yaml",
     ".github/workflows/fuzz.yaml",
     ".gitignore",
     ".gitattributes",
@@ -141,7 +141,7 @@ def select_lint_paths(event, base, head, revision=None):
 
 
 def verify_workflow_routes(paths):
-    known = ROUTING_INPUTS | SOURCE_INPUTS
+    known = ROUTING_INPUTS | STATIC_INPUTS
     for inputs in PR_INPUTS.values():
         known.update(inputs)
     unknown = sorted(
@@ -161,7 +161,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
     if event not in {"pull_request", "push"}:
         raise ValueError(f"Unsupported event: {event}")
     # The scheduled fuzz workflow is planned for replacement by OneFuzz.
-    # PR fuzz validation stays limited to Source's compile guard; no smoke run.
+    # PR fuzz validation stays limited to the compile guard; no smoke run.
     selected = dict.fromkeys(CHECKS, False)
     selected["links"] = event == "pull_request"
     for path in paths:
@@ -170,13 +170,13 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             break
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
         # Preserve the existing source-input coverage, with the library matrix
-        # now owned by Standard Build rather than duplicated inside Source.
+        # now owned by Standard Build, separate from the pinned static checks.
         if (
-            path in SOURCE_INPUTS
+            path in STATIC_INPUTS
             or build_input
             or path.endswith((".rs", "/Cargo.toml", "/Cargo.lock"))
         ):
-            selected["source"] = True
+            selected["static"] = True
             selected["standard"] = True
         if (
             build_input
@@ -197,7 +197,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected["advisories"] = True
     if event == "push":
         return {
-            check: enabled and check in {"source", "standard", "interop"}
+            check: enabled and check in {"static", "standard", "interop"}
             for check, enabled in selected.items()
         }
     if not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
@@ -230,8 +230,8 @@ def select_revisions(event, base, head, trusted_pr):
             ["git", "cat-file", "-e", f"{head}^{{commit}}"],
             check=True, capture_output=True, text=True,
         )
-        print("Initial branch push; selecting Source, Standard Build, and Interop.")
-        return {check: check in {"source", "standard", "interop"} for check in CHECKS}
+        print("Initial branch push; selecting Static Checks, Standard Build, and Interop.")
+        return {check: check in {"static", "standard", "interop"} for check in CHECKS}
     separator = "..." if event == "pull_request" else ".."
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}", "--"],
@@ -340,8 +340,8 @@ def main():
                 authorized = proof["checks"]
             verify_checks(args.selection_result, selected, results, authorized_checks=authorized)
             print("All selected PR validation workflows passed.")
-            if all(selected[check] == "false" for check in ("source", "standard", "interop")):
-                print("No source, build, or interop inputs changed; no build or broker was required.")
+            if all(selected[check] == "false" for check in ("static", "standard", "interop")):
+                print("No static, build, or interop inputs changed; no build or broker was required.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
         if isinstance(detail, bytes):

@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       dry_run:
-        description: Validate the full matrix without issues; prerelease tests are informational
+        description: Validate the full matrix without issues; prerelease checks are informational
         required: true
         type: boolean
   schedule:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate the full matrix without issues; prerelease tests are informational
+        description: Validate the full matrix without issues; prerelease checks are informational
         default: false
         type: boolean
 
@@ -34,7 +34,7 @@ jobs:
   test:
     name: Test (rust ${{ matrix.rust }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -67,8 +67,8 @@ jobs:
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
       run: |
-        mkdir -p canary-diagnostics
-        rustc -Vv | tee canary-diagnostics/rustc.txt
+        mkdir -p "$RUNNER_TEMP/canary-diagnostics"
+        rustc -Vv | tee "$RUNNER_TEMP/canary-diagnostics/rustc.txt"
 
     - name: Test
       id: test
@@ -77,7 +77,18 @@ jobs:
       shell: bash
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
-      run: make -j test 2>&1 | tee canary-diagnostics/test-output.txt
+      run: make -j test 2>&1 | tee "$RUNNER_TEMP/canary-diagnostics/test-output.txt"
+
+    - name: Verify crate packages
+      id: package
+      timeout-minutes: 5
+      continue-on-error: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+      shell: bash
+      env:
+        RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      run: |
+        cargo package --locked 2>&1 | tee "$RUNNER_TEMP/canary-diagnostics/package-output.txt"
+        cargo package --locked --features websockets 2>&1 | tee -a "$RUNNER_TEMP/canary-diagnostics/package-output.txt"
 
     - name: Record result and dependencies
       if: always()
@@ -85,18 +96,19 @@ jobs:
         CANARY_CHANNEL: ${{ matrix.rust }}
         INFORMATIONAL: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
         TEST_OUTCOME: ${{ steps.test.outcome || 'skipped' }}
+        PACKAGE_OUTCOME: ${{ steps.package.outcome || 'skipped' }}
       run: |
         python3 -B .github/scripts/canary.py record \
           --channel "$CANARY_CHANNEL" --informational "$INFORMATIONAL" \
-          --test-outcome "$TEST_OUTCOME" --attempt "$GITHUB_RUN_ATTEMPT" \
-          --directory canary-diagnostics
+          --test-outcome "$TEST_OUTCOME" --package-outcome "$PACKAGE_OUTCOME" \
+          --attempt "$GITHUB_RUN_ATTEMPT" --directory "$RUNNER_TEMP/canary-diagnostics"
 
     - name: Preserve diagnostics
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: canary-${{ matrix.rust }}-${{ github.run_attempt }}
-        path: canary-diagnostics/
+        path: ${{ runner.temp }}/canary-diagnostics/
         if-no-files-found: error
         retention-days: 14
 
