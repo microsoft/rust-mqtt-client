@@ -1,6 +1,6 @@
 # Microsoft MQTT client
 
-[![Build](https://img.shields.io/github/actions/workflow/status/microsoft/rust-mqtt-client/build.yaml?branch=main&event=schedule&label=Build)](https://github.com/microsoft/rust-mqtt-client/actions/workflows/build.yaml?query=branch%3Amain+event%3Aschedule)
+[![Supported](https://img.shields.io/github/actions/workflow/status/microsoft/rust-mqtt-client/supported.yaml?branch=main&event=schedule&label=Supported)](https://github.com/microsoft/rust-mqtt-client/actions/workflows/supported.yaml?query=branch%3Amain+event%3Aschedule)
 [![Interop](https://img.shields.io/github/actions/workflow/status/microsoft/rust-mqtt-client/interop.yaml?branch=main&event=schedule&label=Interop)](https://github.com/microsoft/rust-mqtt-client/actions/workflows/interop.yaml?query=branch%3Amain+event%3Aschedule)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)](Cargo.toml)

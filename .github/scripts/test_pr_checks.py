@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 from pr_checks import CHECKS, select_checks, verify_checks
@@ -58,7 +59,7 @@ class PRSelectionTests(unittest.TestCase):
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
             (".github/workflows/source.yaml", {"source", "infrastructure", "links"}),
-            (".github/workflows/build.yaml", {"source", "infrastructure", "links"}),
+            (".github/workflows/supported.yaml", {"source", "infrastructure", "links"}),
             (".gitignore", {"source", "links"}),
             (".gitattributes", {"source", "links"}),
             ("clippy.toml", {"source", "links"}),
@@ -77,8 +78,7 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/canary.yaml", {"canary", "infrastructure", "links"}),
-            (".github/workflows/rust-tests.yaml", {"source", "canary", "infrastructure", "links"}),
-            (".github/scripts/rust_tests.py", {"source", "canary", "infrastructure", "links"}),
+            (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
             (".azure_pipelines/release.yml", {"infrastructure", "links"}),
             ("scripts/install-build-deps.sh", {"infrastructure", "links"}),
@@ -105,12 +105,12 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
             (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
             (".github/scripts/report_workflow_failure.py", {
-                "source", "infrastructure", "links", "interop", "canary",
+                "infrastructure", "links", "interop", "canary",
             }),
             (".github/scripts/issue_reporting.py", {
-                "source", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
+                "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
             }),
-            (".github/scripts/github_api.py", set(CHECKS)),
+            (".github/scripts/github_api.py", set(CHECKS) - {"source"}),
             (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
         ):
             with self.subTest(path=path):
@@ -167,9 +167,45 @@ class PRSelectionTests(unittest.TestCase):
                 self.assert_selection(paths, {"source", "interop", "infrastructure", "links"})
 
 
-class LinkWorkflowBoundaryTests(unittest.TestCase):
+class WorkflowBoundaryTests(unittest.TestCase):
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
+
+    def test_supported_and_source_keep_direct_required_tests_without_python(self):
+        manifest = tomllib.loads((SCRIPT.parents[2] / "Cargo.toml").read_text())
+        expected = {
+            (rust, deps)
+            for rust in (manifest["package"]["rust-version"], "stable")
+            for deps in ("latest", "minimal")
+        }
+        for name in ("source.yaml", "supported.yaml"):
+            test = self.workflow(name).split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+            axes = {
+                axis: json.loads(re.search(rf"(?m)^        {axis}: (.+)$", test).group(1))
+                for axis in ("rust", "deps")
+            }
+            with self.subTest(workflow=name):
+                self.assertEqual({(rust, deps) for rust in axes["rust"] for deps in axes["deps"]}, expected)
+                self.assertIn("run: make -j test", test)
+                self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", test)
+                self.assertIn("if: matrix.deps == 'minimal'", test)
+                self.assertIn("cargo +nightly generate-lockfile -Z direct-minimal-versions", test)
+                self.assertNotIn("python", test.lower())
+                self.assertNotIn("continue-on-error", test)
+                self.assertNotIn("uses: ./.github/", test)
+
+    def test_canary_tests_only_future_compilers_and_reports_are_guarded(self):
+        canary = self.workflow("canary.yaml")
+        compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", canary).group(1))
+        self.assertEqual(set(compilers), {"beta", "nightly"})
+        for name in ("supported.yaml", "canary.yaml"):
+            notify = self.workflow(name).split("\n  notify:\n", 1)[1]
+            condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)
+            with self.subTest(workflow=name):
+                self.assertIn("failure()", condition)
+                self.assertIn("github.event_name != 'pull_request'", condition)
+                self.assertIn("inputs.dry_run != true", condition)
+                self.assertIn("issues: write", notify)
 
     def test_internal_links_are_unconditionally_offline_and_read_only(self):
         internal = self.workflow("internal-links.yaml")
@@ -514,7 +550,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit(".github/scripts/github_api.py", "Shared GitHub client change.\n")
         result = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected(set(CHECKS))
+        self.assert_selected(set(CHECKS) - {"source"})
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Required PR checks will fail", summary)
         self.assertIn("normal workflow approval", summary)
