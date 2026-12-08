@@ -9,7 +9,7 @@ on:
 
 # A reusable workflow must not share its caller's concurrency group.
 concurrency:
-  group: static-checks-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: static-checks-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:

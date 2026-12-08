@@ -18,7 +18,7 @@ on:
         type: boolean
 
 concurrency:
-  group: standard-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+  group: standard-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -120,6 +120,7 @@ jobs:
     concurrency:
       group: failure-report-standard-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

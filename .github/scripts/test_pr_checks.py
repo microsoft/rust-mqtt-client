@@ -173,6 +173,86 @@ class WorkflowBoundaryTests(unittest.TestCase):
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
 
+    def execution_group(self, name, caller, event, ref, number=None, dry_run=False):
+        group = re.search(r"(?m)^  group: (.+)$", self.workflow(name)).group(1)
+        validation = event == "pull_request" or dry_run
+        values = {
+            "github.repository": "owner/repository",
+            "github.workflow": caller,
+            "github.event_name": event,
+            "github.event.pull_request.number || github.ref": str(number or ref),
+            "github.event_name == 'pull_request' || inputs.dry_run == true": str(validation).lower(),
+            "(github.event_name == 'pull_request' || inputs.dry_run == true) && format('dry-run-{0}-{1}-', github.workflow, github.event_name) || ''":
+                f"dry-run-{caller}-{event}-" if validation else "",
+        }
+        return re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda match: values[match[1].strip()], group).casefold()
+
+    def test_reusable_execution_groups_isolate_callers_and_pull_requests(self):
+        approved = "refs/heads/ci-approved/pr-42/head/base/comment"
+        groups = []
+        for name in (
+            "static-checks.yaml", "standard-build-test.yaml", "canary-build-test.yaml",
+            "interop.yaml", "infrastructure.yaml", "internal-links.yaml", "advisories.yaml",
+        ):
+            standalone = re.search(r"(?m)^name: (.+)$", self.workflow(name)).group(1).strip("'\"")
+            with self.subTest(workflow=name):
+                called = self.execution_group(name, "PR", "workflow_dispatch", approved, dry_run=True)
+                manual = self.execution_group(name, standalone, "workflow_dispatch", approved, dry_run=True)
+                self.assertNotEqual(called, manual)
+                self.assertNotEqual(
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/42/merge", number=42),
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/43/merge", number=43),
+                )
+                groups.append(called)
+        groups.append(self.execution_group("pr.yaml", "PR", "workflow_dispatch", approved))
+        self.assertEqual(len(set(groups)), len(groups))
+
+    def test_execution_groups_isolate_main_push_manual_modes_and_schedules(self):
+        ref = "refs/heads/main"
+        self.assertNotEqual(
+            self.execution_group("standard-build-test.yaml", "PR", "push", ref, dry_run=True),
+            self.execution_group("standard-build-test.yaml", "Standard Build", "workflow_dispatch", ref, dry_run=True),
+        )
+        self.assertNotEqual(
+            self.execution_group("pr.yaml", "PR", "push", ref),
+            self.execution_group("pr.yaml", "PR", "workflow_dispatch", ref),
+        )
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml"):
+            caller = re.search(r"(?m)^name: (.+)$", self.workflow(name)).group(1).strip("'\"")
+            with self.subTest(workflow=name):
+                groups = {
+                    self.execution_group(name, caller, "schedule", ref),
+                    self.execution_group(name, caller, "workflow_dispatch", ref),
+                    self.execution_group(name, caller, "workflow_dispatch", ref, dry_run=True),
+                    self.execution_group(name, caller, "workflow_dispatch", "refs/heads/other"),
+                }
+                self.assertEqual(len(groups), 4)
+        publishing = self.execution_group("advisories.yaml", "Dependency advisories", "schedule", ref)
+        self.assertEqual(
+            publishing,
+            self.execution_group("advisories.yaml", "Dependency advisories", "workflow_dispatch", ref),
+        )
+        self.assertNotEqual(
+            publishing,
+            self.execution_group("advisories.yaml", "Dependency advisories", "workflow_dispatch", ref, dry_run=True),
+        )
+
+    def test_reporting_and_issue_review_queues_retain_pending_work(self):
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml"):
+            notify = self.workflow(name).split("\n  notify:\n", 1)[1]
+            lock = notify.split("\n    concurrency:\n", 1)[1].split("\n\n", 1)[0]
+            with self.subTest(workflow=name):
+                self.assertIn("cancel-in-progress: false", lock)
+                self.assertIn("queue: max", lock)
+                self.assertNotIn("github.event_name", lock)
+                self.assertNotIn("github.workflow", lock)
+        for name in ("advisory-risk-review.md", "advisory-risk-review.lock.yml"):
+            lock = re.search(r"(?m)^concurrency:\n((?:  .*\n)+)", self.workflow(name)).group(1)
+            with self.subTest(workflow=name):
+                self.assertIn("cancel-in-progress: false", lock)
+                self.assertIn("queue: max", lock)
+                self.assertIn("'production'", lock)
+
     def test_standard_owns_the_supported_matrix_and_static_checks_have_no_runtime_or_package_steps(self):
         manifest = tomllib.loads((SCRIPT.parents[2] / "Cargo.toml").read_text())
         expected = {

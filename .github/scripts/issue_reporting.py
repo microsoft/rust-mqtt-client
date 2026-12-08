@@ -4,6 +4,9 @@
 import hashlib
 import json
 import re
+from urllib.parse import quote
+
+from github_api import GitHubCommandError
 
 
 FAILURE_STATE = re.compile(r"(?m)^<!-- ci-failure-state:(\{[^\n]*\}) -->$")
@@ -25,14 +28,43 @@ def ensure_labels(github, repository, labels):
     existing = {label["name"].casefold() for page in pages for label in page}
     for label in labels:
         if label.casefold() not in existing:
-            github(
-                "label", "create", label, "--repo", repository,
-                "--color", "b60205" if label == "ci-failure" else "1d76db",
-                "--description", (
-                    "A CI check failed and needs investigation" if label == "ci-failure"
-                    else f"Failure reported by {label}"
-                ),
-            )
+            try:
+                github(
+                    "api", "--method", "POST", f"repos/{repository}/labels", "--input", "-",
+                    body=json.dumps({
+                        "name": label,
+                        "color": "b60205" if label == "ci-failure" else "1d76db",
+                        "description": (
+                            "A CI check failed and needs investigation" if label == "ci-failure"
+                            else f"Failure reported by {label}"
+                        ),
+                    }),
+                )
+            except GitHubCommandError as error:
+                try:
+                    response = json.loads(error.stdout)
+                except json.JSONDecodeError:
+                    raise error from None
+                errors = response.get("errors") if isinstance(response, dict) else None
+                if not isinstance(errors, list) or not errors or any(
+                    not isinstance(item, dict)
+                    or item.get("resource") != "Label"
+                    or item.get("field") != "name"
+                    or item.get("code") != "already_exists"
+                    for item in errors
+                ):
+                    raise
+                created = json.loads(github(
+                    "api", "--method", "GET",
+                    f"repos/{repository}/labels/{quote(label, safe='')}",
+                ))
+                if (
+                    not isinstance(created, dict)
+                    or not isinstance(created.get("name"), str)
+                    or created["name"].casefold() != label.casefold()
+                ):
+                    raise ValueError(f"Concurrent creation of label {label!r} could not be verified")
+                print(f"Label {label!r} was created concurrently; reusing it.")
             existing.add(label.casefold())
 
 

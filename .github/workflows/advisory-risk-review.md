@@ -41,6 +41,7 @@ concurrency:
   group: dependency-advisory-risk-review-${{ github.repository }}-${{ github.event.pull_request.number || (inputs.dry_run == true && format('dry-run-{0}', github.ref)) || 'production' }}
   job-discriminator: ${{ github.run_id }}
   cancel-in-progress: false
+  queue: max
 permissions:
   contents: read
   issues: read

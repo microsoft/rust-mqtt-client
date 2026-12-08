@@ -354,8 +354,10 @@ Canary Build does not check links;
 External links has only a scheduled trigger, while Internal links always runs
 offline.
 PR events suppress writes even if a caller passes `false`.
-Dry-run and operational runs have separate concurrency groups so validation
-cannot cancel a live check.
+Cancellable validation runs separate callers, triggers, targets, and applicable
+dry-run modes. Manual and scheduled build/test executions do not cancel one
+another. Failure reporters and per-issue AI reviews retain queued work; shared
+state writers remain serialized across entrypoints.
 Main pushes retain coordinated Static Checks/Build/Interop checks and the independent
 Infrastructure/Internal links push checks. Azure Pipelines crate publication is separate;
 its configured YAML path is unchanged.

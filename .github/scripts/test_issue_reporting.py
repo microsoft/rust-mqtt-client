@@ -2,6 +2,7 @@
 # Licensed under the MIT License.
 
 from contextlib import redirect_stderr, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import io
 import json
@@ -9,11 +10,14 @@ import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
+from threading import Barrier, Lock
 import unittest
 from unittest.mock import Mock, patch
 
-from issue_reporting import annotate_failure, publish_changed_failure, update_issue_metadata
+import github_api
+from issue_reporting import annotate_failure, ensure_labels, publish_changed_failure, update_issue_metadata
 import report_workflow_failure as workflow
 
 
@@ -602,6 +606,97 @@ class IssueMetadataTests(unittest.TestCase):
         update_issue_metadata(github, "owner/repository", issue("Maintainer notes"), [], "Bug")
         self.assertEqual(github.call_args.args[:3], ("api", "--method", "PATCH"))
         self.assertEqual(json.loads(github.call_args.kwargs["body"]), {"type": "Bug"})
+
+
+class LabelCreationTests(unittest.TestCase):
+    duplicate = {
+        "message": "Validation Failed",
+        "errors": [{"resource": "Label", "field": "name", "code": "already_exists"}],
+    }
+
+    def response(self, body, returncode=0, stderr=""):
+        return subprocess.CompletedProcess([], returncode, json.dumps(body), stderr)
+
+    def test_concurrent_creators_confirm_and_reuse_one_label(self):
+        readers = Barrier(2)
+        state_lock = Lock()
+        labels = {}
+        confirmations = []
+
+        def run(arguments, input=None, **options):
+            method = arguments[arguments.index("--method") + 1]
+            endpoint = next(word for word in arguments if word.startswith("repos/"))
+            if method == "GET" and endpoint.endswith("/labels"):
+                with state_lock:
+                    snapshot = list(labels.values())
+                readers.wait(timeout=10)
+                return self.response([snapshot])
+            if method == "POST" and endpoint.endswith("/labels"):
+                label = json.loads(input)
+                with state_lock:
+                    if label["name"] in labels:
+                        return self.response(self.duplicate, 1, "gh: Validation Failed (HTTP 422)")
+                    labels[label["name"]] = label
+                return self.response(label)
+            if method == "GET" and endpoint.endswith("/labels/workflow%3Acanary"):
+                with state_lock:
+                    confirmations.append(endpoint)
+                    return self.response(labels["workflow:canary"])
+            raise AssertionError(arguments)
+
+        with patch.object(github_api.subprocess, "run", side_effect=run), \
+             redirect_stdout(io.StringIO()), ThreadPoolExecutor(max_workers=2) as executor:
+            requests = [
+                executor.submit(ensure_labels, github_api.gh, "owner/repository", ["workflow:canary"])
+                for _ in range(2)
+            ]
+            for request in requests:
+                request.result(timeout=10)
+        self.assertEqual(set(labels), {"workflow:canary"})
+        self.assertEqual(len(confirmations), 1)
+
+    def test_duplicate_creation_does_not_overwrite_concurrent_metadata(self):
+        with patch.object(github_api.subprocess, "run", side_effect=[
+            self.response([[]]),
+            self.response(self.duplicate, 1, "gh: Validation Failed (HTTP 422)"),
+            self.response({"name": "CI-FAILURE", "color": "aabbcc", "description": "Maintainer text"}),
+        ]) as run, redirect_stdout(io.StringIO()):
+            ensure_labels(github_api.gh, "owner/repository", ["ci-failure"])
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_args.args[0], [
+            "gh", "api", "--method", "GET", "repos/owner/repository/labels/ci-failure",
+        ])
+
+    def test_unrelated_label_failures_are_not_hidden(self):
+        failures = [
+            self.response({"message": "Forbidden"}, 1, "gh: Forbidden (HTTP 403)"),
+            self.response({
+                "errors": [{"resource": "Label", "field": "name", "code": "invalid"}],
+            }, 1, "gh: Validation Failed (HTTP 422)"),
+            self.response({
+                "errors": [*self.duplicate["errors"], {"resource": "Label", "field": "color", "code": "invalid"}],
+            }, 1, "gh: Validation Failed (HTTP 422)"),
+            subprocess.CompletedProcess([], 1, "", "Network failure"),
+        ]
+        for failure in failures:
+            with self.subTest(response=failure.stdout), \
+                 patch.object(github_api.subprocess, "run", side_effect=[self.response([[]]), failure]) as run, \
+                 self.assertRaises(github_api.GitHubCommandError):
+                ensure_labels(github_api.gh, "owner/repository", ["ci-failure"])
+            self.assertEqual(run.call_count, 2)
+
+    def test_duplicate_creation_requires_a_successful_matching_lookup(self):
+        for lookup, expected in (
+            (self.response({"name": "another-label"}), ValueError),
+            (self.response({"message": "Not Found"}, 1, "gh: Not Found (HTTP 404)"), github_api.GitHubCommandError),
+        ):
+            with self.subTest(response=lookup.stdout), \
+                 patch.object(github_api.subprocess, "run", side_effect=[
+                     self.response([[]]),
+                     self.response(self.duplicate, 1, "gh: Validation Failed (HTTP 422)"),
+                     lookup,
+                 ]), self.assertRaises(expected):
+                ensure_labels(github_api.gh, "owner/repository", ["ci-failure"])
 
 
 if __name__ == "__main__":
