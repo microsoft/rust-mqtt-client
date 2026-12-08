@@ -164,8 +164,8 @@ checks, not self-validation merely because reporting is disabled.
 files and Markdown heading anchors offline on every PR, including forks, because
 any renamed or deleted file can be a documentation link target, even when no
 Markdown changes. This does not scan URLs inside arbitrary source files or
-check external URL availability. Main-push internal-link checks retain their
-separate path-filtered trigger, and manual checks remain offline too.
+check external URL availability. Main and release-branch internal-link checks
+retain their separate path-filtered trigger, and manual checks remain offline too.
 
 [External links](../.github/workflows/external-links.yaml) checks HTTP(S) URL
 availability only on its daily 11:00 UTC schedule. It has no PR, push, reusable,
@@ -358,8 +358,9 @@ Cancellable validation runs separate callers, triggers, targets, and applicable
 dry-run modes. Manual and scheduled build/test executions do not cancel one
 another. Failure reporters and per-issue AI reviews retain queued work; shared
 state writers remain serialized across entrypoints.
-Main pushes retain coordinated Static Checks/Build/Interop checks and the independent
-Infrastructure/Internal links push checks. Azure Pipelines crate publication is separate;
+Pushes to `main` and `release/**` retain coordinated Static Checks/Build/Interop
+checks and the independent Infrastructure/Internal links push checks.
+Azure Pipelines crate publication is separate;
 its configured YAML path is unchanged.
 
 Reusable workflows use distinct concurrency groups. Agentic artifact downloads

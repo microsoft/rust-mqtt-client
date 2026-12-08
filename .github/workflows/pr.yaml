@@ -22,7 +22,7 @@ on:
         type: string
   # Retain post-merge checking without giving the reusable workflows duplicate triggers.
   push:
-    branches: [main]
+    branches: [main, 'release/**']
 
 concurrency:
   group: pr-checks-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
