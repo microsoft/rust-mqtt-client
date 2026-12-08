@@ -249,6 +249,42 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 else:
                     self.assertNotRegex(package, r"(?m)^      if:")
 
+    def test_build_workflows_retain_diagnostics_outside_sources_for_each_matrix_leg(self):
+        for kind in ("standard", "canary"):
+            test = self.workflow(f"{kind}-build-test.yaml").split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+            sections = re.split(r"(?m)^    - name: (.+)\n", test)
+            steps = dict(zip(sections[1::2], sections[2::2]))
+            directory = f"$RUNNER_TEMP/{kind}-diagnostics"
+            with self.subTest(workflow=kind):
+                compiler = steps["Record compiler"]
+                self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", compiler)
+                self.assertIn(f'rustc -Vv | tee "{directory}/rustc.txt"', compiler)
+                for step, log in (("Test", "test-output.txt"), ("Verify crate packages", "package-output.txt")):
+                    self.assertIn("shell: bash", steps[step])
+                    self.assertIn(f'2>&1 | tee "{directory}/{log}"', steps[step])
+                self.assertIn(
+                    f'--features websockets 2>&1 | tee -a "{directory}/package-output.txt"',
+                    steps["Verify crate packages"],
+                )
+                lock = steps["Preserve resolved dependencies"]
+                self.assertIn("if: always() && hashFiles('Cargo.lock') != ''", lock)
+                self.assertIn(f'cp Cargo.lock "{directory}/Cargo.lock"', lock)
+                upload = steps["Preserve diagnostics"]
+                self.assertIn("if: always()", upload)
+                self.assertIn(f"path: ${{{{ runner.temp }}}}/{kind}-diagnostics/", upload)
+                self.assertIn("if-no-files-found: error", upload)
+                artifact = re.search(r"(?m)^        name: (.+)$", upload).group(1)
+                self.assertIn("${{ github.run_attempt }}", artifact)
+                compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", test).group(1))
+                dependencies = re.search(r"(?m)^        deps: (.+)$", test)
+                dependencies = json.loads(dependencies.group(1)) if dependencies else [None]
+                names = {
+                    artifact.replace("${{ matrix.rust }}", rust).replace("${{ matrix.deps }}", deps or "")
+                    for rust in compilers for deps in dependencies
+                }
+                self.assertEqual(len(names), len(compilers) * len(dependencies))
+                self.assertTrue(all("${{ matrix." not in name for name in names))
+
     def test_canary_tests_only_future_compilers_and_reports_are_guarded(self):
         canary = self.workflow("canary-build-test.yaml")
         compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", canary).group(1))
@@ -259,8 +295,6 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn("github.event_name", test)
         self.assertNotIn("python", test.lower())
         self.assertNotIn("metadata.json", test)
-        self.assertIn('cp Cargo.lock "$RUNNER_TEMP/canary-diagnostics/Cargo.lock"', test)
-        self.assertIn("path: ${{ runner.temp }}/canary-diagnostics/", test)
         for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
             notify = self.workflow(name).split("\n  notify:\n", 1)[1]
             condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)

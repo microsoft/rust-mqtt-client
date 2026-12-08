@@ -31,7 +31,7 @@ jobs:
   test:
     name: Test (rust ${{ matrix.rust }}, ${{ matrix.deps }} deps)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -61,15 +61,24 @@ jobs:
       with:
         shared-key: test-${{ matrix.rust }}-${{ matrix.deps }}
 
+    - name: Record compiler
+      shell: bash
+      env:
+        RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/standard-diagnostics"
+        rustc -Vv | tee "$RUNNER_TEMP/standard-diagnostics/rustc.txt"
+
     - name: Resolve direct dependencies to their minimum versions
       if: matrix.deps == 'minimal'
       run: cargo +nightly generate-lockfile -Z direct-minimal-versions
 
     - name: Test
       timeout-minutes: 15
+      shell: bash
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
-      run: make -j test
+      run: make -j test 2>&1 | tee "$RUNNER_TEMP/standard-diagnostics/test-output.txt"
 
     - name: Verify crate packages
       if: matrix.deps == 'latest'
@@ -78,8 +87,24 @@ jobs:
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
       run: |
-        cargo package --locked
-        cargo package --locked --features websockets
+        cargo package --locked 2>&1 | tee "$RUNNER_TEMP/standard-diagnostics/package-output.txt"
+        cargo package --locked --features websockets 2>&1 | tee -a "$RUNNER_TEMP/standard-diagnostics/package-output.txt"
+
+    - name: Preserve resolved dependencies
+      if: always() && hashFiles('Cargo.lock') != ''
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/standard-diagnostics"
+        cp Cargo.lock "$RUNNER_TEMP/standard-diagnostics/Cargo.lock"
+
+    - name: Preserve diagnostics
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: standard-${{ matrix.rust }}-${{ matrix.deps }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/standard-diagnostics/
+        if-no-files-found: error
+        retention-days: 14
 
   notify:
     name: Report Standard Build failures

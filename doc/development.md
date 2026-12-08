@@ -205,9 +205,11 @@ used by Standard Build. Canary keeps separate `workflow:canary` issues per
 channel and check/infrastructure category. A healthy channel produces no issue
 when another channel fails.
 
-Compiler `rustc -Vv`, the resolved `Cargo.lock` when produced, and test/package
-logs remain ordinary Actions artifacts linked from the run. They are collected
-under the runner's temporary directory, outside the package source tree.
+Both build/test workflows retain compiler `rustc -Vv`, the resolved `Cargo.lock`
+when produced, and test/package logs as ordinary Actions artifacts linked from
+the run. Each compiler/dependency matrix leg has a distinct artifact name,
+including the run attempt. Diagnostics are collected under the runner's
+temporary directory, outside the package source tree.
 Reporting uses native failed-job/step metadata, not a custom diagnostic
 snapshot or artifact-validation protocol.
 
