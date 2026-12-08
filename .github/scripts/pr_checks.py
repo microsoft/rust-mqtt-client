@@ -28,7 +28,8 @@ CHECKS = {
     "release_preparation": "Release preparation",
     "fork_authorization": "Fork authorization self-validation",
 }
-BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
+BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version", "Makefile"}
+PACKAGE_INPUTS = {".gitignore", ".gitattributes"}
 FAILURE_REPORT_INPUTS = {
     ".github/scripts/issue_reporting.py", ".github/scripts/report_workflow_failure.py",
     ".github/scripts/github_api.py",
@@ -36,9 +37,6 @@ FAILURE_REPORT_INPUTS = {
 STATIC_INPUTS = {
     ".github/workflows/static-checks.yaml",
     ".github/workflows/fuzz.yaml",
-    ".gitignore",
-    ".gitattributes",
-    "Makefile",
     "rustfmt.toml",
     ".rustfmt.toml",
     "clippy.toml",
@@ -169,19 +167,19 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected = dict.fromkeys(CHECKS, True)
             break
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
-        # Preserve the existing source-input coverage, with the library matrix
-        # now owned by Standard Build, separate from the pinned static checks.
-        if (
-            path in STATIC_INPUTS
-            or build_input
+        source_input = (
+            build_input
+            or path in PACKAGE_INPUTS
             or path.endswith((".rs", "/Cargo.toml", "/Cargo.lock"))
-        ):
+        )
+        if source_input or path in STATIC_INPUTS:
             selected["static"] = True
+        if source_input:
             selected["build"] = True
         if (
             build_input
             or path in FAILURE_REPORT_INPUTS
-            or path in {"Makefile", ".github/workflows/interop.yaml"}
+            or path == ".github/workflows/interop.yaml"
             or path.startswith(("src/", "tests/"))
         ):
             selected["interop"] = True

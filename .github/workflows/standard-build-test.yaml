@@ -26,6 +26,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  MINIMUM_RESOLVER_TOOLCHAIN: nightly-2026-12-08
 
 jobs:
   test:
@@ -49,9 +50,9 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    - name: Install nightly Rust (for the minimal-versions resolver)
+    - name: Install dependency resolver toolchain
       if: matrix.deps == 'minimal'
-      run: rustup toolchain install nightly --profile minimal
+      run: rustup toolchain install "$MINIMUM_RESOLVER_TOOLCHAIN" --profile minimal
 
     - name: Install Rust ${{ matrix.rust }}
       run: rustup toolchain install ${{ matrix.rust }} --profile minimal
@@ -71,7 +72,7 @@ jobs:
 
     - name: Resolve direct dependencies to their minimum versions
       if: matrix.deps == 'minimal'
-      run: cargo +nightly generate-lockfile -Z direct-minimal-versions
+      run: cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions
 
     - name: Test
       timeout-minutes: 15

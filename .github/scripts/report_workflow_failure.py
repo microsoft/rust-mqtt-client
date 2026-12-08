@@ -97,7 +97,7 @@ def workflow_jobs(repository, run_id):
 
 def publish(
     repository, identity, title, labels, issue_type, evidence, run_url, *,
-    report=None, infrastructure=None,
+    infrastructure=None,
 ):
     ensure_reporting_allowed()
     pages = json.loads(gh(
@@ -131,7 +131,7 @@ def publish(
         comments = issue_comments(repository, issue["number"])
         latest_failure_state(issue, comments, identity)
     ensure_labels(gh, repository, labels)
-    details = json.dumps(evidence if report is None else report, sort_keys=True, indent=2)
+    details = json.dumps(evidence, sort_keys=True, indent=2)
     if len(details) > 48000:
         details = details[:48000] + "\n[Truncated; see the workflow diagnostics.]"
     body = (

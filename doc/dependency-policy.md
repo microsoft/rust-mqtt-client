@@ -20,7 +20,8 @@ the minimum supported Rust version (MSRV) and the current stable compiler:
 
 - **Latest compatible:** the newest versions allowed by our requirements.
 - **Minimum direct:** our direct dependencies at the lowest versions their
-  requirements permit, using Cargo's `-Z direct-minimal-versions` resolver.
+  requirements permit, using a pinned auxiliary nightly Cargo toolchain for
+  `-Z direct-minimal-versions`. Tests still use the selected supported compiler.
   Transitive dependencies resolve normally. This checks our own lower-bound
   promises without requiring every third-party crate to declare accurate minimums
   throughout the entire graph.

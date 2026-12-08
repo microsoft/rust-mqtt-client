@@ -145,7 +145,7 @@ The inventory comes from Git, including for forks, without executing proposed co
 | Target | Relevant inputs |
 | --- | --- |
 | Static Checks | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Static Checks/Fuzz workflows |
-| Build | The same source/build inputs as Static Checks, plus the Standard Build workflow and shared failure-reporting helpers |
+| Build | Rust files and Cargo manifests/lockfiles, shared build/package inputs, Standard Build workflow, shared failure-reporting helpers |
 | Interop | Any library or test file, shared build inputs, Interop workflow |
 | Infrastructure | Workflow YAML, automation Python/Bash, Interop fixtures, Azure pipeline YAML, Python/linter pins, Makefile, agentic sources/locks and action-pin cache |
 | Internal links | Every PR, regardless of changed paths |

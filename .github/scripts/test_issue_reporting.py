@@ -365,7 +365,6 @@ class WorkflowFailureTests(unittest.TestCase):
                 workflow.publish(
                     "owner/repository", IDENTITY, "Workflow failed", [], None, evidence,
                     f"https://example.test/runs/{run}",
-                    report={"failed_checks": evidence, "compiler": f"compiler-{run}"},
                 )
 
         with patch.object(workflow, "gh", side_effect=github), \
@@ -374,7 +373,7 @@ class WorkflowFailureTests(unittest.TestCase):
             publish(["first"], 2)
             self.assertEqual(len(issues), 1)
             self.assertEqual(len(posts), 0)
-            self.assertIn("compiler-1", issues[0]["body"])
+            self.assertIn("https://example.test/runs/1", issues[0]["body"])
             publish(["changed"], 3)
             publish(["changed"], 4)
             self.assertEqual(len(posts), 1)

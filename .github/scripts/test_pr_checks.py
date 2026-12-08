@@ -58,15 +58,18 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
-            (".github/workflows/static-checks.yaml", {"static", "build", "infrastructure", "links"}),
+            (".github/workflows/static-checks.yaml", {"static", "infrastructure", "links"}),
             (".gitignore", {"static", "build", "links"}),
             (".gitattributes", {"static", "build", "links"}),
-            ("clippy.toml", {"static", "build", "links"}),
-            ("deny.toml", {"static", "build", "links", "advisories"}),
+            ("rustfmt.toml", {"static", "links"}),
+            (".rustfmt.toml", {"static", "links"}),
+            ("clippy.toml", {"static", "links"}),
+            (".clippy.toml", {"static", "links"}),
+            ("deny.toml", {"static", "links", "advisories"}),
             ("examples/scenario_1_simple.rs", {"static", "build", "links"}),
             ("fuzz/fuzz_targets/packet_decode.rs", {"static", "build", "links"}),
             ("fuzz/Cargo.toml", {"static", "build", "links"}),
-            (".github/workflows/fuzz.yaml", {"static", "build", "infrastructure", "links"}),
+            (".github/workflows/fuzz.yaml", {"static", "infrastructure", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
@@ -186,7 +189,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("run: make -j test", test)
         self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", test)
         self.assertIn("if: matrix.deps == 'minimal'", test)
-        self.assertIn("cargo +nightly generate-lockfile -Z direct-minimal-versions", test)
+        self.assertIn('cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions', test)
         self.assertNotIn("python", test.lower())
         self.assertNotIn("continue-on-error", test)
         static = self.workflow("static-checks.yaml")
@@ -195,6 +198,24 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn("matrix:", static)
         self.assertIn("make -j check-source", static)
         self.assertIn("cargo check --manifest-path fuzz/Cargo.toml", static)
+
+    def test_minimum_resolution_uses_the_same_pinned_auxiliary_toolchain(self):
+        pins = set()
+        for name in ("standard-build-test.yaml", "advisories.yaml"):
+            workflow = self.workflow(name)
+            with self.subTest(workflow=name):
+                pin = re.search(r"(?m)^  MINIMUM_RESOLVER_TOOLCHAIN: (nightly-\d{4}-\d{2}-\d{2})$", workflow)
+                self.assertIsNotNone(pin)
+                pins.add(pin.group(1))
+                self.assertIn(
+                    'rustup toolchain install "$MINIMUM_RESOLVER_TOOLCHAIN" --profile minimal',
+                    workflow,
+                )
+                self.assertIn(
+                    'cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions',
+                    workflow,
+                )
+        self.assertEqual(len(pins), 1)
 
     def test_pr_calls_static_checks_and_build_as_siblings_and_requires_both(self):
         coordinator = self.workflow("pr.yaml")
