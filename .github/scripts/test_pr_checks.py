@@ -735,13 +735,52 @@ class PRRevisionTests(unittest.TestCase):
 
     def test_invalid_tested_revisions_fail_before_emitting_a_plan(self):
         head = self.commit(".github/scripts/helper.py", "# Helper\n")
-        for revision in ("not-a-commit", self.initial):
-            with self.subTest(revision=revision):
+        for event, revision in (
+            ("pull_request", "not-a-commit"),
+            ("pull_request", self.initial),
+            ("push", self.initial),
+        ):
+            with self.subTest(event=event, revision=revision):
                 result = self.select(
-                    "pull_request", self.initial, head, automation_output=True, tested_revision=revision,
+                    event, self.initial, head, automation_output=True, tested_revision=revision,
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.output.exists())
+
+    def test_workflow_inventory_uses_the_tested_merge_after_a_target_workflow_rename(self):
+        self.commit(".github/workflows/infrastructure.yaml", "name: Infrastructure validation\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit("src/lib.rs", "// Source change\n")
+        self.git("checkout", "--quiet", "main")
+        self.git("mv", ".github/workflows/infrastructure.yaml", ".github/workflows/automation.yaml")
+        self.git("commit", "--quiet", "-m", "Rename workflow on target")
+        base = self.git("rev-parse", "HEAD")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select(
+            "pull_request", base, head, automation_output=True,
+            tested_revision=self.git("rev-parse", "HEAD"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(json.loads(outputs["automation_groups"]), [])
+        self.assertEqual(
+            {key for key, value in outputs.items() if value == "true"},
+            {"static", "build", "interop", "links"},
+        )
+
+    def test_unmapped_workflows_in_the_tested_merge_fail_even_if_absent_from_the_pr_head(self):
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit("src/lib.rs", "// Source change\n")
+        self.git("checkout", "--quiet", "main")
+        base = self.commit(".github/workflows/unregistered.yaml", "name: Unregistered workflow\n")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select(
+            "pull_request", base, head, tested_revision=self.git("rev-parse", "HEAD"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No PR validation route registered", result.stderr)
+        self.assertIn(".github/workflows/unregistered.yaml", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

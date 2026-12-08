@@ -140,10 +140,12 @@ def select_automation_groups(paths):
     return [group for group in AUTOMATION_GROUPS if group in groups]
 
 
-def select_automation_plan(event, base, head, revision=None):
+def resolve_tested_revision(event, base, head, revision=None):
     revision = revision or head
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
         raise ValueError("The tested revision must be a full Git commit SHA")
+    if event == "push" and revision != head:
+        raise ValueError("The tested revision must match the pushed head")
     diff_base = base
     if event == "pull_request" and revision != head:
         parents = subprocess.run(
@@ -153,6 +155,11 @@ def select_automation_plan(event, base, head, revision=None):
         if len(parents) != 3 or parents[2] != head:
             raise ValueError("The tested revision must be the tested PR merge")
         diff_base = parents[1]
+    return revision, diff_base
+
+
+def select_automation_plan(event, base, head, revision=None):
+    revision, diff_base = resolve_tested_revision(event, base, head, revision)
     files = subprocess.run(
         ["git", "ls-tree", "-r", "--name-only", "-z", revision], check=True, capture_output=True,
     )
@@ -241,15 +248,16 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
     return selected
 
 
-def select_revisions(event, base, head, trusted_pr):
+def select_revisions(event, base, head, trusted_pr, tested_revision=None):
     if event not in {"pull_request", "push"}:
         raise ValueError(f"Unsupported event: {event}")
     if not all(re.fullmatch(r"[0-9a-f]{40}", revision) for revision in (base, head)):
         raise ValueError("Both base and head must be full Git commit SHAs")
     if head == "0" * 40:
         raise ValueError("The head commit must not be empty")
+    revision, _ = resolve_tested_revision(event, base, head, tested_revision)
     workflows = subprocess.run(
-        ["git", "ls-tree", "-r", "--name-only", "-z", f"{head}^{{commit}}", "--", ".github/workflows"],
+        ["git", "ls-tree", "-r", "--name-only", "-z", f"{revision}^{{commit}}", "--", ".github/workflows"],
         check=True, capture_output=True,
     )
     verify_workflow_routes(
@@ -326,7 +334,7 @@ def main():
     try:
         if args.operation == "select":
             selected = select_revisions(
-                args.event, args.base, args.head, args.trusted_pr == "true",
+                args.event, args.base, args.head, args.trusted_pr == "true", args.tested_revision,
             )
             if args.automation_output is not None:
                 groups, paths = select_automation_plan(
