@@ -173,6 +173,14 @@ class WorkflowBoundaryTests(unittest.TestCase):
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
 
+    def test_post_merge_validation_covers_main_and_release_branches(self):
+        for name in ("pr.yaml", "infrastructure.yaml", "internal-links.yaml"):
+            with self.subTest(workflow=name):
+                events = self.workflow(name).split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+                push = re.search(r"(?m)^  push:\n((?:    .*\n)+)", events).group(1)
+                branches = re.search(r"(?m)^    branches: \[(.+)\]$", push).group(1)
+                self.assertCountEqual(shlex.split(branches.replace(",", " ")), ["main", "release/**"])
+
     def execution_group(self, name, caller, event, ref, number=None, dry_run=False):
         group = re.search(r"(?m)^  group: (.+)$", self.workflow(name)).group(1)
         validation = event == "pull_request" or dry_run
