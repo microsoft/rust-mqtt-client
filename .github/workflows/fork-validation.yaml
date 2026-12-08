@@ -1,4 +1,4 @@
-name: Fork infrastructure authorization
+name: Fork automation authorization
 
 on:
   workflow_call:

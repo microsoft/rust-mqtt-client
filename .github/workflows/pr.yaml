@@ -23,7 +23,8 @@ jobs:
       static: ${{ steps.select.outputs.static }}
       build: ${{ steps.select.outputs.build }}
       interop: ${{ steps.select.outputs.interop }}
-      infrastructure: ${{ steps.select.outputs.infrastructure }}
+      automation: ${{ steps.select.outputs.automation }}
+      automation_groups: ${{ steps.select.outputs.automation_groups }}
       lint_paths: ${{ steps.select.outputs.lint_paths }}
       links: ${{ steps.select.outputs.links }}
       canary: ${{ steps.select.outputs.canary }}
@@ -67,8 +68,8 @@ jobs:
           --head "$HEAD_SHA" \
           --trusted-pr "$TRUSTED_PR" \
           --output "$GITHUB_OUTPUT" \
-          --lint-output "$GITHUB_OUTPUT" \
-          --lint-revision "$GITHUB_SHA"
+          --automation-output "$GITHUB_OUTPUT" \
+          --tested-revision "$GITHUB_SHA"
 
   static:
     name: Static Checks
@@ -102,12 +103,13 @@ jobs:
     with:
       dry_run: ${{ github.event_name != 'push' }}
 
-  infrastructure:
-    name: Infrastructure validation
+  automation:
+    name: Automation validation
     needs: changes
-    if: needs.changes.outputs.infrastructure == 'true'
-    uses: ./.github/workflows/infrastructure.yaml
+    if: needs.changes.outputs.automation == 'true'
+    uses: ./.github/workflows/automation.yaml
     with:
+      groups: ${{ needs.changes.outputs.automation_groups }}
       lint_paths: ${{ needs.changes.outputs.lint_paths }}
 
   links:
@@ -190,7 +192,7 @@ jobs:
 
   required:
     name: Required PR checks
-    needs: [changes, static, build, interop, infrastructure, links, canary_self, advisories, advisory_review_self, release_preparation_self, fork_authorization_self]
+    needs: [changes, static, build, interop, automation, links, canary_self, advisories, advisory_review_self, release_preparation_self, fork_authorization_self]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -236,8 +238,8 @@ jobs:
         STATIC_RESULT: ${{ needs.static.result }}
         BUILD_RESULT: ${{ needs.build.result }}
         INTEROP_RESULT: ${{ needs.interop.result }}
-        INFRASTRUCTURE_REQUIRED: ${{ needs.changes.outputs.infrastructure }}
-        INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
+        AUTOMATION_REQUIRED: ${{ needs.changes.outputs.automation }}
+        AUTOMATION_RESULT: ${{ needs.automation.result }}
         LINKS_REQUIRED: ${{ needs.changes.outputs.links }}
         LINKS_RESULT: ${{ needs.links.result }}
         CANARY_REQUIRED: ${{ needs.changes.outputs.canary }}
@@ -264,8 +266,8 @@ jobs:
           --static-result "$STATIC_RESULT" \
           --build-result "$BUILD_RESULT" \
           --interop-result "$INTEROP_RESULT" \
-          --infrastructure "$INFRASTRUCTURE_REQUIRED" \
-          --infrastructure-result "$INFRASTRUCTURE_RESULT" \
+          --automation "$AUTOMATION_REQUIRED" \
+          --automation-result "$AUTOMATION_RESULT" \
           --links "$LINKS_REQUIRED" \
           --links-result "$LINKS_RESULT" \
           --canary "$CANARY_REQUIRED" \

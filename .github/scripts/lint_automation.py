@@ -96,7 +96,7 @@ def lint(root, paths):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Validate routed workflow, pipeline, and Bash files.")
+    parser = argparse.ArgumentParser(description="Lint routed workflow, pipeline, and Bash files.")
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--all", action="store_true")
     inputs.add_argument("--paths-json")

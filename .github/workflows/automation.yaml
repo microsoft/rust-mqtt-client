@@ -1,42 +1,54 @@
-name: 'Infrastructure validation'
+name: 'Automation validation'
 
 on:
   workflow_call:
     inputs:
+      groups:
+        description: JSON array of lint, scripts, fixtures, and agentic groups
+        type: string
+        default: '["lint","scripts","fixtures","agentic"]'
       lint_paths:
         description: JSON array of existing automation files to validate; empty selects all
         type: string
         default: ''
   workflow_dispatch:
-  push:
-    branches: [main, 'release/**']
-    paths:
-      - '.github/workflows/*.yaml'
-      - '.github/workflows/*.yml'
-      - '.github/requirements-lint.txt'
-      - '.azure_pipelines/release.yml'
-      - 'scripts/**/*.sh'
-      - '.github/scripts/**'
-      - 'tests/interop/fixtures/**'
-      - '.github/workflows/*.md'
-      - '.github/aw/actions-lock.json'
-      - '.python-version'
-      - 'Makefile'
+    inputs:
+      groups:
+        description: JSON array of lint, scripts, fixtures, and agentic groups
+        type: string
+        default: '["lint","scripts","fixtures","agentic"]'
 
 concurrency:
-  group: infrastructure-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: automation-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: Infrastructure checks and tests
+  validate:
+    name: >-
+      ${{ matrix.group == 'lint' && 'File checks' ||
+          matrix.group == 'scripts' && 'Helper tests' ||
+          matrix.group == 'fixtures' && 'Fixture regressions' ||
+          matrix.group == 'agentic' && 'Generated workflows' || matrix.group }}
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(inputs.groups) }}
 
     steps:
+    - name: Validate the selected group
+      env:
+        GROUP: ${{ matrix.group }}
+      run: |
+        case "$GROUP" in
+          lint|scripts|fixtures|agentic) ;;
+          *) echo "::error::Unknown automation group: $GROUP"; exit 1 ;;
+        esac
+
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
         persist-credentials: false
@@ -46,10 +58,16 @@ jobs:
       with:
         python-version-file: .python-version
 
-    - name: Test infrastructure scripts
-      run: make test-infra
+    - name: Test automation helpers
+      if: matrix.group == 'scripts'
+      run: make test-automation
+
+    - name: Test broker-fixture tooling
+      if: matrix.group == 'fixtures'
+      run: make test-fixtures
 
     - name: Install actionlint
+      if: matrix.group == 'lint'
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -63,6 +81,7 @@ jobs:
         tar -xzf "$tools/actionlint_1.7.12_linux_amd64.tar.gz" -C "$tools"
         echo "$tools" >> "$GITHUB_PATH"
     - name: Install ShellCheck
+      if: matrix.group == 'lint'
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -76,13 +95,16 @@ jobs:
         tar -xf "$tools/shellcheck-v0.12.0.linux.x86_64.tar.xz" -C "$tools"
         echo "$tools/shellcheck-v0.12.0" >> "$GITHUB_PATH"
     - name: Install the Azure YAML validator
+      if: matrix.group == 'lint'
       run: python3 -m pip install --disable-pip-version-check -r .github/requirements-lint.txt
-    - name: Check infrastructure
+    - name: Check automation files
+      if: matrix.group == 'lint'
       env:
         LINT_PATHS: ${{ inputs.lint_paths }}
-      run: make check-infra
+      run: make check-automation
 
-    - name: Verify generated agentic workflows
+    - name: Verify generated workflows
+      if: matrix.group == 'agentic'
       env:
         GH_TOKEN: ${{ github.token }}
       shell: bash
@@ -95,11 +117,4 @@ jobs:
         gh release verify-asset "$compiler_version" "$compiler/linux-amd64" \
           --repo github/gh-aw
         chmod u+x "$compiler/linux-amd64"
-        for artifact in .github/workflows/advisory-risk-review.lock.yml \
-          .github/workflows/release-preparation.lock.yml .github/aw/actions-lock.json; do
-          git cat-file -e "HEAD:$artifact"
-        done
-        "$compiler/linux-amd64" compile advisory-risk-review release-preparation \
-          --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14 \
-          --no-check-update
-        git diff --exit-code HEAD -- .github/workflows/*.lock.yml .github/aw/actions-lock.json
+        make check-generated-workflows GH_AW="$compiler/linux-amd64"
