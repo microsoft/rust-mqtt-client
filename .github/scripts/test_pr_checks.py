@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 from pr_checks import CHECKS, select_checks, verify_checks
@@ -28,27 +29,27 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_source_changes_select_all_brokers(self):
         for path, expected in (
-            ("src/client.rs", {"source", "interop", "links"}),
-            ("tests/simple.rs", {"source", "interop", "links"}),
-            ("Makefile", {"source", "interop", "infrastructure", "links", "canary"}),
+            ("src/client.rs", {"static", "build", "interop", "links"}),
+            ("tests/simple.rs", {"static", "build", "interop", "links"}),
+            ("Makefile", {"static", "build", "interop", "infrastructure", "links", "canary"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
 
     def test_interop_inputs_select_all_brokers(self):
         for path, expected in (
-            ("tests/interop/common/mod.rs", {"source", "interop", "links"}),
+            ("tests/interop/common/mod.rs", {"static", "build", "interop", "links"}),
             ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
             (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
             (".python-version", {
-                "source", "interop", "infrastructure", "links", "canary", "advisories",
+                "static", "build", "interop", "infrastructure", "links", "canary", "advisories",
                 "advisory_review", "release_preparation", "fork_authorization",
             }),
             ("Cargo.toml", {
-                "source", "interop", "links", "canary", "advisories", "release_preparation",
+                "static", "build", "interop", "links", "canary", "advisories", "release_preparation",
             }),
-            (".cargo/config.toml", {"source", "interop", "links", "canary", "advisories"}),
-            ("rust-toolchain.toml", {"source", "interop", "links", "canary", "advisories"}),
+            (".cargo/config.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
+            ("rust-toolchain.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
             (".github/workflows/pr.yaml", set(CHECKS)),
             (".github/scripts/pr_checks.py", set(CHECKS)),
         ):
@@ -57,15 +58,18 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
-            (".github/workflows/source.yaml", {"source", "infrastructure", "links"}),
-            (".gitignore", {"source", "links"}),
-            (".gitattributes", {"source", "links"}),
-            ("clippy.toml", {"source", "links"}),
-            ("deny.toml", {"source", "links", "advisories"}),
-            ("examples/scenario_1_simple.rs", {"source", "links"}),
-            ("fuzz/fuzz_targets/packet_decode.rs", {"source", "links"}),
-            ("fuzz/Cargo.toml", {"source", "links"}),
-            (".github/workflows/fuzz.yaml", {"source", "infrastructure", "links"}),
+            (".github/workflows/static-checks.yaml", {"static", "infrastructure", "links"}),
+            (".gitignore", {"static", "build", "links"}),
+            (".gitattributes", {"static", "build", "links"}),
+            ("rustfmt.toml", {"static", "links"}),
+            (".rustfmt.toml", {"static", "links"}),
+            ("clippy.toml", {"static", "links"}),
+            (".clippy.toml", {"static", "links"}),
+            ("deny.toml", {"static", "links", "advisories"}),
+            ("examples/scenario_1_simple.rs", {"static", "build", "links"}),
+            ("fuzz/fuzz_targets/packet_decode.rs", {"static", "build", "links"}),
+            ("fuzz/Cargo.toml", {"static", "build", "links"}),
+            (".github/workflows/fuzz.yaml", {"static", "infrastructure", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
@@ -75,8 +79,8 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/infrastructure.yaml", {"infrastructure", "links"}),
             (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/canary.yaml", {"canary", "infrastructure", "links"}),
-            (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
+            (".github/workflows/standard-build-test.yaml", {"build", "infrastructure", "links"}),
+            (".github/workflows/canary-build-test.yaml", {"canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
             (".azure_pipelines/release.yml", {"infrastructure", "links"}),
             ("scripts/install-build-deps.sh", {"infrastructure", "links"}),
@@ -103,12 +107,12 @@ class PRSelectionTests(unittest.TestCase):
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
             (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
             (".github/scripts/report_workflow_failure.py", {
-                "infrastructure", "links", "interop", "canary",
+                "build", "infrastructure", "links", "interop", "canary",
             }),
             (".github/scripts/issue_reporting.py", {
-                "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
+                "build", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
             }),
-            (".github/scripts/github_api.py", set(CHECKS) - {"source"}),
+            (".github/scripts/github_api.py", set(CHECKS) - {"static"}),
             (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
         ):
             with self.subTest(path=path):
@@ -146,11 +150,11 @@ class PRSelectionTests(unittest.TestCase):
                 trusted_pr=False,
             )
         self.assertIn("Required PR checks will fail", output.getvalue())
-        self.assert_selection(["src/client.rs"], {"source", "interop", "links"}, trusted_pr=False)
+        self.assert_selection(["src/client.rs"], {"static", "build", "interop", "links"}, trusted_pr=False)
 
-    def test_pushes_keep_existing_source_and_interop_coordination_only(self):
+    def test_pushes_keep_static_build_and_interop_coordination(self):
         self.assert_selection(
-            [".github/scripts/pr_checks.py"], {"source", "interop"}, event="push",
+            [".github/scripts/pr_checks.py"], {"static", "build", "interop"}, event="push",
         )
         self.assert_selection(
             [".github/workflows/release-preparation.md"], set(), event="push",
@@ -162,12 +166,253 @@ class PRSelectionTests(unittest.TestCase):
             ["tests/interop/fixtures/proxy.py", "src/client.rs"],
         ):
             with self.subTest(paths=paths):
-                self.assert_selection(paths, {"source", "interop", "infrastructure", "links"})
+                self.assert_selection(paths, {"static", "build", "interop", "infrastructure", "links"})
 
 
-class LinkWorkflowBoundaryTests(unittest.TestCase):
+class WorkflowBoundaryTests(unittest.TestCase):
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
+
+    def execution_group(self, name, caller, event, ref, number=None, dry_run=False):
+        group = re.search(r"(?m)^  group: (.+)$", self.workflow(name)).group(1)
+        validation = event == "pull_request" or dry_run
+        values = {
+            "github.repository": "owner/repository",
+            "github.workflow": caller,
+            "github.event_name": event,
+            "github.event.pull_request.number || github.ref": str(number or ref),
+            "github.event_name == 'pull_request' || inputs.dry_run == true": str(validation).lower(),
+            "(github.event_name == 'pull_request' || inputs.dry_run == true) && format('dry-run-{0}-{1}-', github.workflow, github.event_name) || ''":
+                f"dry-run-{caller}-{event}-" if validation else "",
+        }
+        return re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda match: values[match[1].strip()], group).casefold()
+
+    def test_reusable_execution_groups_isolate_callers_and_pull_requests(self):
+        approved = "refs/heads/ci-approved/pr-42/head/base/comment"
+        groups = []
+        for name in (
+            "static-checks.yaml", "standard-build-test.yaml", "canary-build-test.yaml",
+            "interop.yaml", "infrastructure.yaml", "internal-links.yaml", "advisories.yaml",
+        ):
+            standalone = re.search(r"(?m)^name: (.+)$", self.workflow(name)).group(1).strip("'\"")
+            with self.subTest(workflow=name):
+                called = self.execution_group(name, "PR", "workflow_dispatch", approved, dry_run=True)
+                manual = self.execution_group(name, standalone, "workflow_dispatch", approved, dry_run=True)
+                self.assertNotEqual(called, manual)
+                self.assertNotEqual(
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/42/merge", number=42),
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/43/merge", number=43),
+                )
+                groups.append(called)
+        groups.append(self.execution_group("pr.yaml", "PR", "workflow_dispatch", approved))
+        self.assertEqual(len(set(groups)), len(groups))
+
+    def test_execution_groups_isolate_main_push_manual_modes_and_schedules(self):
+        ref = "refs/heads/main"
+        self.assertNotEqual(
+            self.execution_group("standard-build-test.yaml", "PR", "push", ref, dry_run=True),
+            self.execution_group("standard-build-test.yaml", "Standard Build", "workflow_dispatch", ref, dry_run=True),
+        )
+        self.assertNotEqual(
+            self.execution_group("pr.yaml", "PR", "push", ref),
+            self.execution_group("pr.yaml", "PR", "workflow_dispatch", ref),
+        )
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml"):
+            caller = re.search(r"(?m)^name: (.+)$", self.workflow(name)).group(1).strip("'\"")
+            with self.subTest(workflow=name):
+                groups = {
+                    self.execution_group(name, caller, "schedule", ref),
+                    self.execution_group(name, caller, "workflow_dispatch", ref),
+                    self.execution_group(name, caller, "workflow_dispatch", ref, dry_run=True),
+                    self.execution_group(name, caller, "workflow_dispatch", "refs/heads/other"),
+                }
+                self.assertEqual(len(groups), 4)
+        publishing = self.execution_group("advisories.yaml", "Dependency advisories", "schedule", ref)
+        self.assertEqual(
+            publishing,
+            self.execution_group("advisories.yaml", "Dependency advisories", "workflow_dispatch", ref),
+        )
+        self.assertNotEqual(
+            publishing,
+            self.execution_group("advisories.yaml", "Dependency advisories", "workflow_dispatch", ref, dry_run=True),
+        )
+
+    def test_reporting_and_issue_review_queues_retain_pending_work(self):
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml"):
+            notify = self.workflow(name).split("\n  notify:\n", 1)[1]
+            lock = notify.split("\n    concurrency:\n", 1)[1].split("\n\n", 1)[0]
+            with self.subTest(workflow=name):
+                self.assertIn("cancel-in-progress: false", lock)
+                self.assertIn("queue: max", lock)
+                self.assertNotIn("github.event_name", lock)
+                self.assertNotIn("github.workflow", lock)
+        for name in ("advisory-risk-review.md", "advisory-risk-review.lock.yml"):
+            lock = re.search(r"(?m)^concurrency:\n((?:  .*\n)+)", self.workflow(name)).group(1)
+            with self.subTest(workflow=name):
+                self.assertIn("cancel-in-progress: false", lock)
+                self.assertIn("queue: max", lock)
+                self.assertIn("'production'", lock)
+
+    def test_standard_owns_the_supported_matrix_and_static_checks_have_no_runtime_or_package_steps(self):
+        manifest = tomllib.loads((SCRIPT.parents[2] / "Cargo.toml").read_text())
+        expected = {
+            (rust, deps)
+            for rust in (manifest["package"]["rust-version"], "stable")
+            for deps in ("latest", "minimal")
+        }
+        test = self.workflow("standard-build-test.yaml").split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+        axes = {
+            axis: json.loads(re.search(rf"(?m)^        {axis}: (.+)$", test).group(1))
+            for axis in ("rust", "deps")
+        }
+        self.assertEqual({(rust, deps) for rust in axes["rust"] for deps in axes["deps"]}, expected)
+        self.assertIn("run: make -j test", test)
+        self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", test)
+        self.assertIn("if: matrix.deps == 'minimal'", test)
+        self.assertIn('cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions', test)
+        self.assertNotIn("python", test.lower())
+        self.assertNotIn("continue-on-error", test)
+        static = self.workflow("static-checks.yaml")
+        self.assertNotIn("make -j test", static)
+        self.assertNotIn("cargo package", static)
+        self.assertNotIn("matrix:", static)
+        self.assertIn("make -j check-source", static)
+        self.assertIn("cargo check --manifest-path fuzz/Cargo.toml", static)
+
+    def test_minimum_resolution_uses_the_same_pinned_auxiliary_toolchain(self):
+        pins = set()
+        for name in ("standard-build-test.yaml", "advisories.yaml"):
+            workflow = self.workflow(name)
+            with self.subTest(workflow=name):
+                pin = re.search(r"(?m)^  MINIMUM_RESOLVER_TOOLCHAIN: (nightly-\d{4}-\d{2}-\d{2})$", workflow)
+                self.assertIsNotNone(pin)
+                pins.add(pin.group(1))
+                self.assertIn(
+                    'rustup toolchain install "$MINIMUM_RESOLVER_TOOLCHAIN" --profile minimal',
+                    workflow,
+                )
+                self.assertIn(
+                    'cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions',
+                    workflow,
+                )
+        self.assertEqual(len(pins), 1)
+
+    def test_pr_calls_static_checks_and_build_as_siblings_and_requires_both(self):
+        coordinator = self.workflow("pr.yaml")
+        static = coordinator.split("\n  static:\n", 1)[1].split("\n  build:\n", 1)[0]
+        self.assertIn("uses: ./.github/workflows/static-checks.yaml", static)
+        self.assertIn("if: needs.changes.outputs.static == 'true'", static)
+        call = coordinator.split("\n  build:\n", 1)[1].split("\n  interop:\n", 1)[0]
+        self.assertIn("name: Build\n", call)
+        self.assertIn("uses: ./.github/workflows/standard-build-test.yaml", call)
+        self.assertIn("if: needs.changes.outputs.build == 'true'", call)
+        self.assertIn("dry_run: true", call)
+        self.assertIn("      build: ${{ steps.select.outputs.build }}", coordinator)
+        required = coordinator.split("\n  required:\n", 1)[1]
+        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
+        for check in ("static", "build"):
+            self.assertIn(check, prerequisites)
+            self.assertIn(f"{check.upper()}_REQUIRED: ${{{{ needs.changes.outputs.{check} }}}}", required)
+            self.assertIn(f"{check.upper()}_RESULT: ${{{{ needs.{check}.result }}}}", required)
+            self.assertIn(f'--{check} "${check.upper()}_REQUIRED"', required)
+            self.assertIn(f'--{check}-result "${check.upper()}_RESULT"', required)
+        reusable = self.workflow("standard-build-test.yaml").split("  workflow_call:\n", 1)[1].split("  schedule:\n", 1)[0]
+        self.assertIn("required: true", reusable)
+        self.assertIn("type: boolean", reusable)
+
+    def test_self_job_suffix_marks_automation_checks_without_renaming_canonical_validator_ids(self):
+        coordinator = self.workflow("pr.yaml")
+        validators = {"canary", "advisory_review", "release_preparation", "fork_authorization"}
+        self.assertEqual(
+            set(re.findall(r"(?m)^  (\w+_self):", coordinator)),
+            {f"{check}_self" for check in validators},
+        )
+        required = coordinator.split("\n  required:\n", 1)[1]
+        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
+        for check in validators:
+            with self.subTest(check=check):
+                self.assertIn(check, CHECKS)
+                self.assertNotIn(f"{check}_self", CHECKS)
+                self.assertIn(f"{check}_self", prerequisites)
+                self.assertIn(f"{check.upper()}_RESULT: ${{{{ needs.{check}_self.result }}}}", required)
+
+    def test_package_verification_uses_every_compiler_with_latest_dependencies(self):
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
+            package = self.workflow(name).split("    - name: Verify crate packages\n", 1)[1]
+            package = package.split("\n    - name:", 1)[0].split("\n  notify:", 1)[0]
+            with self.subTest(workflow=name):
+                self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", package)
+                self.assertIn("cargo package --locked", package)
+                self.assertIn("cargo package --locked --features websockets", package)
+                self.assertNotIn("--allow-dirty", package)
+                if name == "standard-build-test.yaml":
+                    self.assertIn("if: matrix.deps == 'latest'", package)
+                else:
+                    self.assertNotRegex(package, r"(?m)^      if:")
+
+    def test_build_workflows_retain_diagnostics_outside_sources_for_each_matrix_leg(self):
+        for kind in ("standard", "canary"):
+            test = self.workflow(f"{kind}-build-test.yaml").split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+            sections = re.split(r"(?m)^    - name: (.+)\n", test)
+            steps = dict(zip(sections[1::2], sections[2::2]))
+            directory = f"$RUNNER_TEMP/{kind}-diagnostics"
+            with self.subTest(workflow=kind):
+                compiler = steps["Record compiler"]
+                self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", compiler)
+                self.assertIn(f'rustc -Vv | tee "{directory}/rustc.txt"', compiler)
+                for step, log in (("Test", "test-output.txt"), ("Verify crate packages", "package-output.txt")):
+                    self.assertIn("shell: bash", steps[step])
+                    self.assertIn(f'2>&1 | tee "{directory}/{log}"', steps[step])
+                self.assertIn(
+                    f'--features websockets 2>&1 | tee -a "{directory}/package-output.txt"',
+                    steps["Verify crate packages"],
+                )
+                lock = steps["Preserve resolved dependencies"]
+                self.assertIn("if: always() && hashFiles('Cargo.lock') != ''", lock)
+                self.assertIn(f'cp Cargo.lock "{directory}/Cargo.lock"', lock)
+                upload = steps["Preserve diagnostics"]
+                self.assertIn("if: always()", upload)
+                self.assertIn(f"path: ${{{{ runner.temp }}}}/{kind}-diagnostics/", upload)
+                self.assertIn("if-no-files-found: error", upload)
+                artifact = re.search(r"(?m)^        name: (.+)$", upload).group(1)
+                self.assertIn("${{ github.run_attempt }}", artifact)
+                compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", test).group(1))
+                dependencies = re.search(r"(?m)^        deps: (.+)$", test)
+                dependencies = json.loads(dependencies.group(1)) if dependencies else [None]
+                names = {
+                    artifact.replace("${{ matrix.rust }}", rust).replace("${{ matrix.deps }}", deps or "")
+                    for rust in compilers for deps in dependencies
+                }
+                self.assertEqual(len(names), len(compilers) * len(dependencies))
+                self.assertTrue(all("${{ matrix." not in name for name in names))
+
+    def test_canary_tests_only_future_compilers_and_reports_are_guarded(self):
+        canary = self.workflow("canary-build-test.yaml")
+        compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", canary).group(1))
+        self.assertEqual(set(compilers), {"beta", "nightly"})
+        test = canary.split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+        self.assertNotIn("continue-on-error", canary)
+        self.assertNotIn("inputs.dry_run", test)
+        self.assertNotIn("github.event_name", test)
+        self.assertNotIn("python", test.lower())
+        self.assertNotIn("metadata.json", test)
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
+            notify = self.workflow(name).split("\n  notify:\n", 1)[1]
+            condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)
+            with self.subTest(workflow=name):
+                self.assertIn("failure()", condition)
+                self.assertIn("github.event_name != 'pull_request'", condition)
+                self.assertIn("inputs.dry_run != true", condition)
+                self.assertIn("issues: write", notify)
+
+    def test_readme_build_badge_tracks_only_the_standard_schedule(self):
+        readme = (SCRIPT.parents[2] / "README.md").read_text()
+        badge = re.search(r"\[!\[Build\]\(([^)]+)\)\]\(([^)]+)\)", readme)
+        self.assertIsNotNone(badge)
+        self.assertIn("/standard-build-test.yaml?branch=main&event=schedule&label=Build", badge[1])
+        self.assertIn("/actions/workflows/standard-build-test.yaml?", badge[2])
+        self.assertIn("event%3Aschedule", badge[2])
+        self.assertNotIn("canary-build-test.yaml", badge[0])
 
     def test_internal_links_are_unconditionally_offline_and_read_only(self):
         internal = self.workflow("internal-links.yaml")
@@ -195,7 +440,7 @@ class LinkWorkflowBoundaryTests(unittest.TestCase):
                     "failure() && github.event_name == 'schedule'",
                 })
         self.assertNotIn("external-links.yaml", self.workflow("pr.yaml"))
-        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary.yaml"))
+        self.assertNotIn("lycheeverse/lychee-action@", self.workflow("canary-build-test.yaml"))
 
 
 class PRResultTests(unittest.TestCase):
@@ -261,7 +506,7 @@ class PRResultTests(unittest.TestCase):
         authorized = ["advisory_review", "release_preparation"]
         verify_checks("success", selected, results, authorized_checks=authorized)
         with self.assertRaises(ValueError):
-            verify_checks("success", selected, results, authorized_checks=["source"])
+            verify_checks("success", selected, results, authorized_checks=["static"])
         with self.assertRaises(ValueError):
             verify_checks("success", selected, results, authorized_checks=authorized[:1])
         for result in ("failure", "cancelled", "success"):
@@ -395,12 +640,12 @@ class PRRevisionTests(unittest.TestCase):
         base = self.commit("Cargo.toml", "Dependency change on main.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop", "links"})
+        self.assert_selected({"static", "build", "interop", "links"})
         result = self.select("push", self.initial, base)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop"})
+        self.assert_selected({"static", "build", "interop"})
 
-    def test_docs_only_pr_needs_no_source_or_interop_execution(self):
+    def test_docs_only_pr_needs_no_static_build_or_interop_execution(self):
         head = self.commit("README.md", "Updated documentation.\n")
         result = self.select("pull_request", self.initial, head)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -423,6 +668,14 @@ class PRRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no build or broker was required", result.stdout)
 
+    def test_standard_build_workflow_selects_itself_including_for_forks(self):
+        head = self.commit(".github/workflows/standard-build-test.yaml", "name: Standard Build\n")
+        for trusted_pr in (True, False):
+            with self.subTest(trusted_pr=trusted_pr):
+                result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"build", "infrastructure", "links"})
+
     def test_renaming_an_interop_test_still_selects_its_old_inputs(self):
         base = self.commit("tests/interop/suite.rs", "Interop test.\n")
         target = self.repository / "doc/archived.txt"
@@ -431,11 +684,11 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Archive an old test.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop", "links"})
+        self.assert_selected({"static", "build", "interop", "links"})
 
     def test_deleted_workflow_still_selects_its_self_validation(self):
-        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
-        (self.repository / ".github/workflows/canary.yaml").unlink()
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        (self.repository / ".github/workflows/canary-build-test.yaml").unlink()
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -469,8 +722,8 @@ class PRRevisionTests(unittest.TestCase):
                 self.assert_selected({"infrastructure", "links"})
 
     def test_renamed_workflow_requires_a_route_for_its_new_name(self):
-        base = self.commit(".github/workflows/canary.yaml", "name: Canary\n")
-        self.git("mv", ".github/workflows/canary.yaml", ".github/workflows/renamed.yaml")
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        self.git("mv", ".github/workflows/canary-build-test.yaml", ".github/workflows/renamed.yaml")
         head = self.commit("README.md", "Rename a workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertNotEqual(result.returncode, 0)
@@ -512,7 +765,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit(".github/scripts/github_api.py", "Shared GitHub client change.\n")
         result = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected(set(CHECKS) - {"source"})
+        self.assert_selected(set(CHECKS) - {"static"})
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Required PR checks will fail", summary)
         self.assertIn("normal workflow approval", summary)
@@ -554,7 +807,7 @@ class PRRevisionTests(unittest.TestCase):
         for document, expected in (
             ({"run_id": 101, "checks": ["advisory_review", "release_preparation"]}, 0),
             ({"run_id": True, "checks": ["advisory_review", "release_preparation"]}, 1),
-            ({"run_id": 101, "checks": ["source"]}, 1),
+            ({"run_id": 101, "checks": ["static"]}, 1),
             ({"run_id": 101, "checks": ["advisory_review", "advisory_review"]}, 1),
         ):
             with self.subTest(document=document):
@@ -565,10 +818,10 @@ class PRRevisionTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
-    def test_initial_push_checks_source_and_interop_and_invalid_revisions_fail(self):
+    def test_initial_push_checks_static_build_and_interop_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"source", "interop"})
+        self.assert_selected({"static", "build", "interop"})
         for event, base, head in (
             ("pull_request", "0" * 40, self.initial),
             ("pull_request", "invalid", self.initial),

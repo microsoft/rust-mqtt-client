@@ -19,7 +19,7 @@ on:
       - 'LICENSE'
 
 concurrency:
-  group: internal-links-${{ github.repository }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: internal-links-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:

@@ -2,15 +2,22 @@
 # Licensed under the MIT License.
 
 from contextlib import redirect_stderr, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import io
 import json
 import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
 import sys
+from threading import Barrier, Lock
 import unittest
 from unittest.mock import Mock, patch
 
-from issue_reporting import annotate_failure, publish_changed_failure, update_issue_metadata
+import github_api
+from issue_reporting import annotate_failure, ensure_labels, publish_changed_failure, update_issue_metadata
 import report_workflow_failure as workflow
 
 
@@ -107,7 +114,7 @@ class WorkflowFailureTests(unittest.TestCase):
 
     def test_job_evidence_is_scoped_to_its_reusable_invocation(self):
         jobs = [
-            {"id": 1, "name": "Source / Test", "status": "completed", "conclusion": "failure",
+            {"id": 1, "name": "Static Checks / Check", "status": "completed", "conclusion": "failure",
              "steps": [{"name": "Unrelated failure", "conclusion": "failure"}]},
             {"id": 2, "name": "Interop / Test (broker)", "status": "completed",
              "conclusion": "failure", "steps": [{"name": "Test", "conclusion": "failure"}]},
@@ -127,6 +134,136 @@ class WorkflowFailureTests(unittest.TestCase):
         self.assertEqual(workflow.failed_jobs(changed_metadata, "Report Interop failure"), expected)
         jobs[1]["steps"][0]["name"] = "Start fixtures"
         self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+
+    def test_job_filter_accepts_healthy_jobs_but_rejects_missing_ambiguous_or_incomplete_jobs(self):
+        producer = {
+            "id": 1, "name": "Caller / Test target", "status": "completed",
+            "conclusion": "success", "steps": [],
+        }
+        reporter = {
+            "id": 2, "name": "Caller / Report failure", "status": "in_progress",
+            "conclusion": None, "steps": [],
+        }
+        foreign = {**producer, "id": 3, "name": "Other / Test target", "conclusion": "failure"}
+        for conclusion in ("success", "skipped", "neutral"):
+            with self.subTest(conclusion=conclusion):
+                jobs = [{**producer, "conclusion": conclusion}, reporter, foreign]
+                self.assertEqual(workflow.failed_jobs(jobs, "Report failure", "Test target"), [])
+        for jobs, target in (
+            ([reporter, foreign], "Test target"),
+            ([producer, {**producer, "id": 4}, reporter], "Test target"),
+            ([{**producer, "status": "in_progress"}, reporter], "Test target"),
+            ([{**producer, "conclusion": None}, reporter], "Test target"),
+            ([{**producer, "conclusion": ""}, reporter], "Test target"),
+            ([producer, reporter], " "),
+        ):
+            with self.subTest(jobs=jobs, target=target), self.assertRaises(ValueError):
+                workflow.failed_jobs(jobs, "Report failure", target)
+        with self.assertRaisesRegex(ValueError, "No completed failures"):
+            workflow.failed_jobs([producer, reporter], "Report failure")
+
+    def test_canary_yaml_uses_generic_reports_for_channel_priority_scope_and_failure_kind(self):
+        text = (Path(__file__).parents[1] / "workflows/canary-build-test.yaml").read_text()
+        tests, notify = text.split("\n  notify:\n", 1)
+        policy = dict(re.findall(r"- \{ rust: (\w+), priority: (\w+) \}", notify))
+        compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", tests).group(1))
+        self.assertEqual(policy, {"beta": "medium", "nightly": "low"})
+        self.assertEqual(set(compilers), set(policy))
+        producer_name = re.search(r"(?m)^    name: (.+)$", tests.split("\n  test:\n", 1)[1]).group(1)
+        reporter_name = re.search(r"(?m)^    name: (.+)$", notify).group(1)
+        command = shlex.split(notify.split("      run: |\n", 1)[1].replace("\\\n", " "))
+        self.assertEqual(command[:3], ["python3", "-B", ".github/scripts/report_workflow_failure.py"])
+        for channel, conclusion in (("beta", "failure"), ("nightly", "failure"), ("nightly", "success")):
+            with self.subTest(channel=channel, conclusion=conclusion):
+                environment = {
+                    "GITHUB_REPOSITORY": "owner/repository", "GITHUB_RUN_ID": "123",
+                    "CANARY_CHANNEL": channel, "PRIORITY": policy[channel],
+                }
+                with patch.dict(os.environ, environment):
+                    arguments = ["report_workflow_failure.py", *map(os.path.expandvars, command[3:])]
+                jobs = [
+                    {
+                        "id": 1, "name": "Caller / " + producer_name.replace("${{ matrix.rust }}", "beta"),
+                        "status": "completed", "conclusion": "failure",
+                        "steps": [
+                            {"name": "Verify crate packages", "conclusion": "failure"},
+                            {"name": "Preserve diagnostics", "conclusion": "failure"},
+                        ],
+                    },
+                    {
+                        "id": 2, "name": "Caller / " + producer_name.replace("${{ matrix.rust }}", "nightly"),
+                        "status": "completed", "conclusion": conclusion,
+                        "steps": [{"name": "Test", "conclusion": conclusion}],
+                    },
+                    {
+                        "id": 3, "name": "Caller / " + reporter_name.replace("${{ matrix.rust }}", channel),
+                        "status": "in_progress", "conclusion": None, "steps": [],
+                    },
+                    {
+                        "id": 4, "name": "Other / " + producer_name.replace("${{ matrix.rust }}", channel),
+                        "status": "completed", "conclusion": "failure",
+                        "steps": [{"name": "Unrelated failure", "conclusion": "failure"}],
+                    },
+                ]
+                with patch.object(sys, "argv", arguments), \
+                     patch.object(workflow, "workflow_jobs", return_value=jobs), \
+                     patch.object(workflow, "publish") as publisher, redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(workflow.main(), 0)
+                expected = [] if conclusion == "success" else (
+                    ["checks", "infrastructure"] if channel == "beta" else ["checks"]
+                )
+                self.assertEqual(len(publisher.call_args_list), len(expected))
+                for report, kind in zip(publisher.call_args_list, expected):
+                    self.assertEqual(report.args[1], f"workflow:canary:{channel}:{kind}")
+                    self.assertEqual(report.args[2], f"Canary Build: {channel} {kind} failed")
+                    self.assertEqual(set(report.args[3]), {
+                        "ci-failure", "workflow:canary", f"priority:{policy[channel]}",
+                        *({"infrastructure"} if kind == "infrastructure" else set()),
+                    })
+                    self.assertEqual(report.args[4], "Bug")
+                    self.assertEqual(report.kwargs["infrastructure"], kind == "infrastructure")
+                    self.assertEqual(
+                        [failure["job"] for failure in report.args[5]["failed_checks"]],
+                        [producer_name.replace("${{ matrix.rust }}", channel)],
+                    )
+                    self.assertEqual(
+                        [step["name"] for step in report.args[5]["failed_checks"][0]["steps"]],
+                        ["Preserve diagnostics"] if kind == "infrastructure" else (
+                            ["Verify crate packages"] if channel == "beta" else ["Test"]
+                        ),
+                    )
+                if conclusion == "success":
+                    self.assertIn("no failures; no issue reported", output.getvalue())
+
+    def test_separate_infrastructure_reports_job_level_failures_without_step_data(self):
+        jobs = [
+            {"id": 1, "name": "Test job", "status": "completed", "conclusion": "failure", "steps": []},
+            {"id": 2, "name": "Report failure", "status": "in_progress", "conclusion": None, "steps": []},
+        ]
+        arguments = [
+            "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
+            "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Pipeline",
+            "--job", "Test job", "--check-step", "Test", "--separate-infrastructure",
+        ]
+        with patch.object(sys, "argv", arguments), \
+             patch.object(workflow, "workflow_jobs", return_value=jobs), \
+             patch.object(workflow, "publish") as publisher:
+            self.assertEqual(workflow.main(), 0)
+        publisher.assert_called_once()
+        self.assertEqual(publisher.call_args.args[1], f"{IDENTITY}:infrastructure")
+        self.assertEqual(publisher.call_args.args[5]["failed_checks"][0]["steps"], [])
+        self.assertTrue(publisher.call_args.kwargs["infrastructure"])
+
+    def test_separate_infrastructure_requires_check_names_before_github_calls(self):
+        arguments = [
+            "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
+            "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Pipeline",
+            "--separate-infrastructure",
+        ]
+        with patch.object(sys, "argv", arguments), patch.object(workflow, "gh") as github, \
+             redirect_stderr(io.StringIO()):
+            self.assertEqual(workflow.main(), 1)
+        github.assert_not_called()
 
     def test_foreign_corrupt_state_does_not_block_discovery_or_creation(self):
         foreign_marker = '{"identity":"workflow:other","fingerprint":"bad"}'
@@ -232,7 +369,6 @@ class WorkflowFailureTests(unittest.TestCase):
                 workflow.publish(
                     "owner/repository", IDENTITY, "Workflow failed", [], None, evidence,
                     f"https://example.test/runs/{run}",
-                    report={"failed_checks": evidence, "compiler": f"compiler-{run}"},
                 )
 
         with patch.object(workflow, "gh", side_effect=github), \
@@ -241,7 +377,7 @@ class WorkflowFailureTests(unittest.TestCase):
             publish(["first"], 2)
             self.assertEqual(len(issues), 1)
             self.assertEqual(len(posts), 0)
-            self.assertIn("compiler-1", issues[0]["body"])
+            self.assertIn("https://example.test/runs/1", issues[0]["body"])
             publish(["changed"], 3)
             publish(["changed"], 4)
             self.assertEqual(len(posts), 1)
@@ -270,13 +406,14 @@ class WorkflowFailureTests(unittest.TestCase):
             "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
             "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Failure",
         ]
-        with patch.object(sys, "argv", arguments), \
-             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), \
-             patch.object(workflow, "gh") as github:
-            self.assertEqual(workflow.main(), 1)
-            with self.assertRaisesRegex(ValueError, "cannot publish"):
-                workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
-        github.assert_not_called()
+        for environment in ({"GITHUB_EVENT_NAME": "pull_request"}, {"DRY_RUN": "true"}):
+            with self.subTest(environment=environment), patch.object(sys, "argv", [
+                *arguments, "--job", "Test job", "--check-step", "Test", "--separate-infrastructure",
+            ]), patch.dict(os.environ, environment), patch.object(workflow, "gh") as github:
+                self.assertEqual(workflow.main(), 1)
+                with self.assertRaisesRegex(ValueError, "cannot publish"):
+                    workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
+            github.assert_not_called()
 
     def test_infrastructure_label_requires_a_failed_step_outside_the_check(self):
         for step, infrastructure in (("Test", False), ("Install tools", True)):
@@ -295,6 +432,50 @@ class WorkflowFailureTests(unittest.TestCase):
                  patch.object(workflow, "publish") as publisher:
                 self.assertEqual(workflow.main(), 0)
                 self.assertEqual("infrastructure" in publisher.call_args.args[3], infrastructure)
+
+    def test_standard_build_reports_its_failed_matrix_as_one_high_priority_issue(self):
+        text = (Path(__file__).parents[1] / "workflows/standard-build-test.yaml").read_text()
+        notify = text.split("\n  notify:\n", 1)[1]
+        command = shlex.split(notify.split("      run: |\n", 1)[1].replace("\\\n", " "))
+        arguments = [
+            "report_workflow_failure.py",
+            *[{"$GITHUB_REPOSITORY": "owner/repository", "$GITHUB_RUN_ID": "123"}.get(word, word)
+              for word in command[3:]],
+        ]
+        failures = [
+            {"id": number, "name": f"Standard Build / Test (rust {rust}, {deps} deps)",
+             "status": "completed", "conclusion": "failure",
+             "steps": [{"name": step, "conclusion": "failure"}]}
+            for number, (rust, deps, step) in enumerate((
+                ("1.88", "latest", "Test"), ("stable", "latest", "Verify crate packages"),
+            ), start=1)
+        ]
+        reporter = {
+            "id": 3, "name": "Standard Build / Report Standard Build failures",
+            "status": "in_progress", "conclusion": None, "steps": [],
+        }
+        unrelated = {**failures[0], "id": 4, "name": "Canary Build / Test (rust beta)"}
+        with patch.object(sys, "argv", arguments), \
+             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule", "DRY_RUN": "false"}), \
+             patch.object(workflow, "workflow_jobs", return_value=[*failures, reporter, unrelated]), \
+             patch.object(workflow, "publish") as publisher:
+            self.assertEqual(workflow.main(), 0)
+        publisher.assert_called_once()
+        report = publisher.call_args
+        self.assertEqual(report.args[1], "workflow:standard")
+        self.assertEqual(report.args[2], "Standard Build failed")
+        self.assertEqual(set(report.args[3]), {"ci-failure", "workflow:standard", "priority:high"})
+        self.assertEqual(report.args[4], "Bug")
+        self.assertEqual(
+            {failure["job"] for failure in report.args[5]["failed_checks"]},
+            {job["name"].removeprefix("Standard Build / ") for job in failures},
+        )
+        for environment in ({"GITHUB_EVENT_NAME": "pull_request"}, {"DRY_RUN": "true"}):
+            with self.subTest(environment=environment), patch.object(sys, "argv", arguments), \
+                 patch.dict(os.environ, environment), patch.object(workflow, "gh") as github, \
+                 redirect_stderr(io.StringIO()):
+                self.assertEqual(workflow.main(), 1)
+                github.assert_not_called()
 
     def test_failed_reopen_does_not_post_a_duplicate_before_retrying(self):
         current = issue(annotate_failure("Previous", IDENTITY, ["same"]), state="closed")
@@ -425,6 +606,97 @@ class IssueMetadataTests(unittest.TestCase):
         update_issue_metadata(github, "owner/repository", issue("Maintainer notes"), [], "Bug")
         self.assertEqual(github.call_args.args[:3], ("api", "--method", "PATCH"))
         self.assertEqual(json.loads(github.call_args.kwargs["body"]), {"type": "Bug"})
+
+
+class LabelCreationTests(unittest.TestCase):
+    duplicate = {
+        "message": "Validation Failed",
+        "errors": [{"resource": "Label", "field": "name", "code": "already_exists"}],
+    }
+
+    def response(self, body, returncode=0, stderr=""):
+        return subprocess.CompletedProcess([], returncode, json.dumps(body), stderr)
+
+    def test_concurrent_creators_confirm_and_reuse_one_label(self):
+        readers = Barrier(2)
+        state_lock = Lock()
+        labels = {}
+        confirmations = []
+
+        def run(arguments, input=None, **options):
+            method = arguments[arguments.index("--method") + 1]
+            endpoint = next(word for word in arguments if word.startswith("repos/"))
+            if method == "GET" and endpoint.endswith("/labels"):
+                with state_lock:
+                    snapshot = list(labels.values())
+                readers.wait(timeout=10)
+                return self.response([snapshot])
+            if method == "POST" and endpoint.endswith("/labels"):
+                label = json.loads(input)
+                with state_lock:
+                    if label["name"] in labels:
+                        return self.response(self.duplicate, 1, "gh: Validation Failed (HTTP 422)")
+                    labels[label["name"]] = label
+                return self.response(label)
+            if method == "GET" and endpoint.endswith("/labels/workflow%3Acanary"):
+                with state_lock:
+                    confirmations.append(endpoint)
+                    return self.response(labels["workflow:canary"])
+            raise AssertionError(arguments)
+
+        with patch.object(github_api.subprocess, "run", side_effect=run), \
+             redirect_stdout(io.StringIO()), ThreadPoolExecutor(max_workers=2) as executor:
+            requests = [
+                executor.submit(ensure_labels, github_api.gh, "owner/repository", ["workflow:canary"])
+                for _ in range(2)
+            ]
+            for request in requests:
+                request.result(timeout=10)
+        self.assertEqual(set(labels), {"workflow:canary"})
+        self.assertEqual(len(confirmations), 1)
+
+    def test_duplicate_creation_does_not_overwrite_concurrent_metadata(self):
+        with patch.object(github_api.subprocess, "run", side_effect=[
+            self.response([[]]),
+            self.response(self.duplicate, 1, "gh: Validation Failed (HTTP 422)"),
+            self.response({"name": "CI-FAILURE", "color": "aabbcc", "description": "Maintainer text"}),
+        ]) as run, redirect_stdout(io.StringIO()):
+            ensure_labels(github_api.gh, "owner/repository", ["ci-failure"])
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_args.args[0], [
+            "gh", "api", "--method", "GET", "repos/owner/repository/labels/ci-failure",
+        ])
+
+    def test_unrelated_label_failures_are_not_hidden(self):
+        failures = [
+            self.response({"message": "Forbidden"}, 1, "gh: Forbidden (HTTP 403)"),
+            self.response({
+                "errors": [{"resource": "Label", "field": "name", "code": "invalid"}],
+            }, 1, "gh: Validation Failed (HTTP 422)"),
+            self.response({
+                "errors": [*self.duplicate["errors"], {"resource": "Label", "field": "color", "code": "invalid"}],
+            }, 1, "gh: Validation Failed (HTTP 422)"),
+            subprocess.CompletedProcess([], 1, "", "Network failure"),
+        ]
+        for failure in failures:
+            with self.subTest(response=failure.stdout), \
+                 patch.object(github_api.subprocess, "run", side_effect=[self.response([[]]), failure]) as run, \
+                 self.assertRaises(github_api.GitHubCommandError):
+                ensure_labels(github_api.gh, "owner/repository", ["ci-failure"])
+            self.assertEqual(run.call_count, 2)
+
+    def test_duplicate_creation_requires_a_successful_matching_lookup(self):
+        for lookup, expected in (
+            (self.response({"name": "another-label"}), ValueError),
+            (self.response({"message": "Not Found"}, 1, "gh: Not Found (HTTP 404)"), github_api.GitHubCommandError),
+        ):
+            with self.subTest(response=lookup.stdout), \
+                 patch.object(github_api.subprocess, "run", side_effect=[
+                     self.response([[]]),
+                     self.response(self.duplicate, 1, "gh: Validation Failed (HTTP 422)"),
+                     lookup,
+                 ]), self.assertRaises(expected):
+                ensure_labels(github_api.gh, "owner/repository", ["ci-failure"])
 
 
 if __name__ == "__main__":

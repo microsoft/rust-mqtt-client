@@ -362,7 +362,7 @@ class ForkValidationTests(unittest.TestCase):
         self.assertEqual(self.mutations, [])
 
     def test_completion_retries_only_the_failed_original_gate_after_proven_success(self):
-        self.source_jobs.append({"id": 304, "name": "Source validation", "conclusion": "failure"})
+        self.source_jobs.append({"id": 304, "name": "Static Checks", "conclusion": "failure"})
         approval.complete(REPOSITORY, 101)
         self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
             f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",

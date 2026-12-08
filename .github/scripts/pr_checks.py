@@ -17,27 +17,26 @@ ROUTING_INPUTS = {
 }
 AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {
-    "source": "Source validation",
+    "static": "Static Checks",
+    "build": "Build",
     "interop": "Interop",
     "infrastructure": "Infrastructure validation",
     "links": "Internal links",
-    "canary": "Canary self-validation",
+    "canary": "Canary Build self-validation",
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
     "release_preparation": "Release preparation",
     "fork_authorization": "Fork authorization self-validation",
 }
-BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version"}
+BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version", "Makefile"}
+PACKAGE_INPUTS = {".gitignore", ".gitattributes"}
 FAILURE_REPORT_INPUTS = {
     ".github/scripts/issue_reporting.py", ".github/scripts/report_workflow_failure.py",
     ".github/scripts/github_api.py",
 }
-SOURCE_INPUTS = {
-    ".github/workflows/source.yaml",
+STATIC_INPUTS = {
+    ".github/workflows/static-checks.yaml",
     ".github/workflows/fuzz.yaml",
-    ".gitignore",
-    ".gitattributes",
-    "Makefile",
     "rustfmt.toml",
     ".rustfmt.toml",
     "clippy.toml",
@@ -52,6 +51,7 @@ AGENTIC_INPUTS = {
     ".github/aw/actions-lock.json",
 }
 PR_INPUTS = {
+    "build": {".github/workflows/standard-build-test.yaml", *FAILURE_REPORT_INPUTS},
     "links": {".github/workflows/internal-links.yaml"},
     "infrastructure": {
         ".github/workflows/infrastructure.yaml", ".github/workflows/interop.yaml",
@@ -59,7 +59,7 @@ PR_INPUTS = {
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
     "canary": {
-        ".github/workflows/canary.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
+        ".github/workflows/canary-build-test.yaml", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
     },
     "advisories": {
@@ -139,7 +139,7 @@ def select_lint_paths(event, base, head, revision=None):
 
 
 def verify_workflow_routes(paths):
-    known = ROUTING_INPUTS | SOURCE_INPUTS
+    known = ROUTING_INPUTS | STATIC_INPUTS
     for inputs in PR_INPUTS.values():
         known.update(inputs)
     unknown = sorted(
@@ -159,7 +159,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
     if event not in {"pull_request", "push"}:
         raise ValueError(f"Unsupported event: {event}")
     # The scheduled fuzz workflow is planned for replacement by OneFuzz.
-    # PR fuzz validation stays limited to Source's compile guard; no smoke run.
+    # PR fuzz validation stays limited to the compile guard; no smoke run.
     selected = dict.fromkeys(CHECKS, False)
     selected["links"] = event == "pull_request"
     for path in paths:
@@ -167,19 +167,19 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected = dict.fromkeys(CHECKS, True)
             break
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
-        # Interop-only Rust edits select full Source validation for formatting/Clippy,
-        # which also reruns the library matrix and fuzz compile guard. Revisit this
-        # broad selection if more granular checks become worthwhile.
-        if (
-            path in SOURCE_INPUTS
-            or build_input
+        source_input = (
+            build_input
+            or path in PACKAGE_INPUTS
             or path.endswith((".rs", "/Cargo.toml", "/Cargo.lock"))
-        ):
-            selected["source"] = True
+        )
+        if source_input or path in STATIC_INPUTS:
+            selected["static"] = True
+        if source_input:
+            selected["build"] = True
         if (
             build_input
             or path in FAILURE_REPORT_INPUTS
-            or path in {"Makefile", ".github/workflows/interop.yaml"}
+            or path == ".github/workflows/interop.yaml"
             or path.startswith(("src/", "tests/"))
         ):
             selected["interop"] = True
@@ -195,7 +195,7 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected["advisories"] = True
     if event == "push":
         return {
-            check: enabled and check in {"source", "interop"}
+            check: enabled and check in {"static", "build", "interop"}
             for check, enabled in selected.items()
         }
     if not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
@@ -228,8 +228,8 @@ def select_revisions(event, base, head, trusted_pr):
             ["git", "cat-file", "-e", f"{head}^{{commit}}"],
             check=True, capture_output=True, text=True,
         )
-        print("Initial branch push; selecting all source and interop checks.")
-        return {check: check in {"source", "interop"} for check in CHECKS}
+        print("Initial branch push; selecting Static Checks, Build, and Interop.")
+        return {check: check in {"static", "build", "interop"} for check in CHECKS}
     separator = "..." if event == "pull_request" else ".."
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}", "--"],
@@ -338,8 +338,8 @@ def main():
                 authorized = proof["checks"]
             verify_checks(args.selection_result, selected, results, authorized_checks=authorized)
             print("All selected PR validation workflows passed.")
-            if selected["source"] == "false" and selected["interop"] == "false":
-                print("No source or interop inputs changed; no build or broker was required.")
+            if all(selected[check] == "false" for check in ("static", "build", "interop")):
+                print("No static, build, or interop inputs changed; no build or broker was required.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
         if isinstance(detail, bytes):

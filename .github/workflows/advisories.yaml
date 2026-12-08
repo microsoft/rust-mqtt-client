@@ -20,8 +20,8 @@ on:
         type: boolean
 
 concurrency:
-  # Preserve the native publishing identity; concurrency is already repository-scoped.
-  group: Dependency advisories-${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && 'dry-run-' || '' }}${{ github.event.pull_request.number || github.ref }}
+  # Keep publishing runs serialized while isolating independent validation callers.
+  group: Dependency advisories-${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && format('dry-run-{0}-{1}-', github.workflow, github.event_name) || '' }}${{ github.event.pull_request.number || github.ref }}
   # Superseded PRs can stop; issue-reporting runs must finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -30,6 +30,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
+  MINIMUM_RESOLVER_TOOLCHAIN: nightly-2026-12-08
   # PRs never publish. Manual runs use the option; scheduled runs publish.
   DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
 
@@ -91,9 +92,9 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    - name: Install nightly Rust (for the minimal-versions resolver)
+    - name: Install dependency resolver toolchain
       if: matrix.deps == 'minimal'
-      run: rustup toolchain install nightly --profile minimal
+      run: rustup toolchain install "$MINIMUM_RESOLVER_TOOLCHAIN" --profile minimal
 
     - name: Install cargo-deny
       uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
@@ -107,7 +108,7 @@ jobs:
 
     - name: Resolve minimum direct dependencies
       if: matrix.deps == 'minimal'
-      run: cargo +nightly generate-lockfile -Z direct-minimal-versions 2>&1 | tee "$REPORT_DIR/resolution.log"
+      run: cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions 2>&1 | tee "$REPORT_DIR/resolution.log"
 
     - name: Check advisories
       run: |
