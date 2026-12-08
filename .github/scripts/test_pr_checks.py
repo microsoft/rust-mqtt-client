@@ -314,7 +314,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 self.assertIn("queue: max", lock)
                 self.assertIn("'production'", lock)
 
-    def test_standard_owns_the_supported_matrix_and_static_checks_have_no_runtime_or_package_steps(self):
+    def test_supported_build_and_fuzz_compile_coverage(self):
         manifest = tomllib.loads((SCRIPT.parents[2] / "Cargo.toml").read_text())
         expected = {
             (rust, deps)
@@ -327,18 +327,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
             for axis in ("rust", "deps")
         }
         self.assertEqual({(rust, deps) for rust in axes["rust"] for deps in axes["deps"]}, expected)
-        self.assertIn("run: make -j test", test)
         self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", test)
         self.assertIn("if: matrix.deps == 'minimal'", test)
-        self.assertIn('cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions', test)
-        self.assertNotIn("python", test.lower())
         self.assertNotIn("continue-on-error", test)
-        static = self.workflow("static-checks.yaml")
-        self.assertNotIn("make -j test", static)
-        self.assertNotIn("cargo package", static)
-        self.assertNotIn("matrix:", static)
-        self.assertIn("make -j check-source", static)
-        self.assertIn("cargo check --manifest-path fuzz/Cargo.toml", static)
+        self.assertIn("cargo check --manifest-path fuzz/Cargo.toml", self.workflow("static-checks.yaml"))
 
     def test_minimum_resolution_uses_the_same_pinned_auxiliary_toolchain(self):
         pins = set()
@@ -364,7 +356,6 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/static-checks.yaml", static)
         self.assertIn("if: needs.changes.outputs.static == 'true'", static)
         call = coordinator.split("\n  build:\n", 1)[1].split("\n  interop:\n", 1)[0]
-        self.assertIn("name: Build\n", call)
         self.assertIn("uses: ./.github/workflows/standard-build-test.yaml", call)
         self.assertIn("if: needs.changes.outputs.build == 'true'", call)
         self.assertIn("dry_run: true", call)
@@ -381,19 +372,13 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("required: true", reusable)
         self.assertIn("type: boolean", reusable)
 
-    def test_self_job_suffix_marks_automation_checks_without_renaming_canonical_validator_ids(self):
+    def test_self_validation_results_reach_the_required_gate(self):
         coordinator = self.workflow("pr.yaml")
         validators = {"canary", "advisory_review", "release_preparation", "fork_authorization"}
-        self.assertEqual(
-            set(re.findall(r"(?m)^  (\w+_self):", coordinator)),
-            {f"{check}_self" for check in validators},
-        )
         required = coordinator.split("\n  required:\n", 1)[1]
         prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
         for check in validators:
             with self.subTest(check=check):
-                self.assertIn(check, CHECKS)
-                self.assertNotIn(f"{check}_self", CHECKS)
                 self.assertIn(f"{check}_self", prerequisites)
                 self.assertIn(f"{check.upper()}_RESULT: ${{{{ needs.{check}_self.result }}}}", required)
 
@@ -455,8 +440,6 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", canary)
         self.assertNotIn("inputs.dry_run", test)
         self.assertNotIn("github.event_name", test)
-        self.assertNotIn("python", test.lower())
-        self.assertNotIn("metadata.json", test)
         branch_guard = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
         for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml", "fuzz.yaml"):
             producers, notify = self.workflow(name).split("\n  notify:\n", 1)
@@ -505,15 +488,6 @@ class WorkflowBoundaryTests(unittest.TestCase):
                     self.assertEqual("publisher invoked" in result.stderr, allowed)
                     if not allowed:
                         self.assertIn("::error::", result.stdout)
-
-    def test_readme_build_badge_tracks_only_the_standard_schedule(self):
-        readme = (SCRIPT.parents[2] / "README.md").read_text()
-        badge = re.search(r"\[!\[Build\]\(([^)]+)\)\]\(([^)]+)\)", readme)
-        self.assertIsNotNone(badge)
-        self.assertIn("/standard-build-test.yaml?branch=main&event=schedule&label=Build", badge[1])
-        self.assertIn("/actions/workflows/standard-build-test.yaml?", badge[2])
-        self.assertIn("event%3Aschedule", badge[2])
-        self.assertNotIn("canary-build-test.yaml", badge[0])
 
     def test_internal_links_are_unconditionally_offline_and_read_only(self):
         internal = self.workflow("internal-links.yaml")

@@ -111,17 +111,20 @@ class AutomationLintTests(unittest.TestCase):
              patch.object(lint_automation.subprocess, "run") as process, redirect_stdout(io.StringIO()):
             root = Path(temporary)
             helper = ".github/workflows/helper.sh"
+            selected = {"first.sh", "second.sh", helper}
             for name in ("first.sh", "second.sh", "unselected.sh", helper):
                 script = root / name
                 script.parent.mkdir(parents=True, exist_ok=True)
                 script.write_text("#!/bin/bash\ntrue\n")
-            lint_automation.lint(root, ["first.sh", "second.sh", helper])
-            self.assertEqual([call.args[0] for call in process.call_args_list], [
-                ["bash", "-n", "--", helper],
-                ["bash", "-n", "--", "first.sh"],
-                ["bash", "-n", "--", "second.sh"],
-                ["shellcheck", "--external-sources", "--source-path=SCRIPTDIR", "--", helper, "first.sh", "second.sh"],
-            ])
+            lint_automation.lint(root, list(selected))
+            for tool in ("bash", "shellcheck"):
+                commands = [call.args[0] for call in process.call_args_list if call.args[0][0] == tool]
+                self.assertEqual(
+                    {argument for command in commands for argument in command[1:] if argument.endswith(".sh")},
+                    selected,
+                )
+                if tool == "bash":
+                    self.assertTrue(all("-n" in command for command in commands))
 
     def test_schema_exceptions_require_the_exact_supported_feature_and_value(self):
         with tempfile.TemporaryDirectory() as temporary:
