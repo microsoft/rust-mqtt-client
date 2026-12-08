@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       dry_run:
-        description: Validate the full matrix without issues; prerelease checks are informational
+        description: Run the full matrix without posting failure issues
         required: true
         type: boolean
   schedule:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate the full matrix without issues; prerelease checks are informational
+        description: Run the full matrix without posting failure issues
         default: false
         type: boolean
 
@@ -43,10 +43,6 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version-file: .python-version
-
     - name: Setup Rust (pinned via rust-toolchain.toml)
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
@@ -71,18 +67,14 @@ jobs:
         rustc -Vv | tee "$RUNNER_TEMP/canary-diagnostics/rustc.txt"
 
     - name: Test
-      id: test
       timeout-minutes: 15
-      continue-on-error: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
       shell: bash
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
       run: make -j test 2>&1 | tee "$RUNNER_TEMP/canary-diagnostics/test-output.txt"
 
     - name: Verify crate packages
-      id: package
       timeout-minutes: 5
-      continue-on-error: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
       shell: bash
       env:
         RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
@@ -90,18 +82,12 @@ jobs:
         cargo package --locked 2>&1 | tee "$RUNNER_TEMP/canary-diagnostics/package-output.txt"
         cargo package --locked --features websockets 2>&1 | tee -a "$RUNNER_TEMP/canary-diagnostics/package-output.txt"
 
-    - name: Record result and dependencies
-      if: always()
-      env:
-        CANARY_CHANNEL: ${{ matrix.rust }}
-        INFORMATIONAL: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
-        TEST_OUTCOME: ${{ steps.test.outcome || 'skipped' }}
-        PACKAGE_OUTCOME: ${{ steps.package.outcome || 'skipped' }}
+    - name: Preserve resolved dependencies
+      if: always() && hashFiles('Cargo.lock') != ''
+      shell: bash
       run: |
-        python3 -B .github/scripts/canary.py record \
-          --channel "$CANARY_CHANNEL" --informational "$INFORMATIONAL" \
-          --test-outcome "$TEST_OUTCOME" --package-outcome "$PACKAGE_OUTCOME" \
-          --attempt "$GITHUB_RUN_ATTEMPT" --directory "$RUNNER_TEMP/canary-diagnostics"
+        mkdir -p "$RUNNER_TEMP/canary-diagnostics"
+        cp Cargo.lock "$RUNNER_TEMP/canary-diagnostics/Cargo.lock"
 
     - name: Preserve diagnostics
       if: always()
@@ -113,16 +99,23 @@ jobs:
         retention-days: 14
 
   notify:
-    name: Report Canary Build failures
+    name: Report Canary Build failures (rust ${{ matrix.rust }})
     needs: test
     if: failure() && !cancelled() && github.event_name != 'pull_request' && inputs.dry_run != true
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rust: beta, priority: medium }
+          - { rust: nightly, priority: low }
     permissions:
       actions: read
       contents: read
       issues: write
     concurrency:
+      # Channel reports can create shared labels.
       group: failure-report-canary-${{ github.repository }}
       cancel-in-progress: false
 
@@ -137,8 +130,15 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         DRY_RUN: ${{ inputs.dry_run == true }}
+        CANARY_CHANNEL: ${{ matrix.rust }}
+        PRIORITY: ${{ matrix.priority }}
       run: |
-        python3 -B .github/scripts/canary.py report \
+        python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-          --reporter-job "Report Canary Build failures" \
-          --directory "$RUNNER_TEMP/canary-evidence"
+          --identity "workflow:canary:$CANARY_CHANNEL" \
+          --title "Canary Build: $CANARY_CHANNEL" --issue-type Bug \
+          --reporter-job "Report Canary Build failures (rust $CANARY_CHANNEL)" \
+          --job "Test (rust $CANARY_CHANNEL)" \
+          --label ci-failure --label workflow:canary --label "priority:$PRIORITY" \
+          --check-step Test --check-step "Verify crate packages" \
+          --separate-infrastructure

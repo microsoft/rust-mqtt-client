@@ -30,9 +30,22 @@ def scoped_jobs(jobs, reporter):
     ]
 
 
-def failed_jobs(jobs, reporter):
+def failed_jobs(jobs, reporter, job_name=None):
+    candidates = scoped_jobs(jobs, reporter)
+    if job_name is not None:
+        if not isinstance(job_name, str) or not job_name.strip():
+            raise ValueError("The selected job name must not be empty")
+        candidates = [job for job in candidates if job["name"] == job_name]
+        if len(candidates) != 1:
+            raise ValueError(f"Expected one native job named {job_name!r}; found {len(candidates)}")
+        if (
+            candidates[0]["status"] != "completed"
+            or not isinstance(candidates[0]["conclusion"], str)
+            or not candidates[0]["conclusion"]
+        ):
+            raise ValueError(f"The selected job {job_name!r} has no completed conclusion")
     failures = []
-    for job in scoped_jobs(jobs, reporter):
+    for job in candidates:
         if job["status"] != "completed" or job["conclusion"] in {"success", "skipped", "neutral"}:
             continue
         failures.append({
@@ -44,9 +57,25 @@ def failed_jobs(jobs, reporter):
                 if step["conclusion"] not in {"success", "skipped", None}
             ],
         })
-    if not failures:
+    if not failures and job_name is None:
         raise ValueError("No completed failures belong to the reporting workflow")
     return sorted(failures, key=lambda item: item["job"])
+
+
+def split_failures(failures, check_steps):
+    groups = {}
+    for kind in ("checks", "infrastructure"):
+        selected = []
+        for failure in failures:
+            steps = [
+                step for step in failure["steps"]
+                if (step["name"] in check_steps) == (kind == "checks")
+            ]
+            if steps or (kind == "infrastructure" and not failure["steps"]):
+                selected.append({**failure, "steps": steps})
+        if selected:
+            groups[kind] = selected
+    return groups
 
 
 def ensure_reporting_allowed():
@@ -143,26 +172,44 @@ def main():
     parser.add_argument("--label", action="append", default=[])
     parser.add_argument("--issue-type")
     parser.add_argument("--check-step", action="append", default=[])
+    parser.add_argument("--job", help="Exact native job name relative to the reporting workflow")
+    parser.add_argument(
+        "--separate-infrastructure", action="store_true",
+        help="Split check/infrastructure issues, appending their kind to the identity and title; requires --check-step",
+    )
     parser.add_argument("--evidence-file", type=Path)
     args = parser.parse_args()
     try:
-        evidence = {"failed_checks": failed_jobs(
-            workflow_jobs(args.repository, args.run_id), args.reporter_job,
-        )}
-        if args.evidence_file is not None:
-            evidence["details"] = json.loads(args.evidence_file.read_text())
-        labels = list(args.label)
-        infrastructure = any(
-            not job["steps"] or any(step["name"] not in args.check_step for step in job["steps"])
-            for job in evidence["failed_checks"]
-        ) if args.check_step else None
-        if infrastructure and "infrastructure" not in labels:
-            labels.append("infrastructure")
-        publish(
-            args.repository, args.identity, args.title, labels, args.issue_type, evidence,
-            f"https://github.com/{args.repository}/actions/runs/{args.run_id}",
-            infrastructure=infrastructure,
+        if args.separate_infrastructure and not args.check_step:
+            raise ValueError("--separate-infrastructure requires at least one --check-step")
+        failures = failed_jobs(
+            workflow_jobs(args.repository, args.run_id), args.reporter_job, args.job,
         )
+        if not failures:
+            print(f"Selected job {args.job!r} has no failures; no issue reported.")
+            return 0
+        details = json.loads(args.evidence_file.read_text()) if args.evidence_file is not None else None
+        groups = split_failures(failures, set(args.check_step)) if args.separate_infrastructure else {None: failures}
+        for kind, selected in groups.items():
+            evidence = {"failed_checks": selected}
+            if args.evidence_file is not None:
+                evidence["details"] = details
+            labels = list(args.label)
+            infrastructure = kind == "infrastructure" if kind is not None else (
+                any(
+                    not job["steps"] or any(step["name"] not in args.check_step for step in job["steps"])
+                    for job in selected
+                ) if args.check_step else None
+            )
+            if infrastructure and "infrastructure" not in labels:
+                labels.append("infrastructure")
+            identity = f"{args.identity}:{kind}" if kind is not None else args.identity
+            title = f"{args.title} {kind} failed" if kind is not None else args.title
+            publish(
+                args.repository, identity, title, labels, args.issue_type, evidence,
+                f"https://github.com/{args.repository}/actions/runs/{args.run_id}",
+                infrastructure=infrastructure,
+            )
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Workflow failure reporting failed: {error}", file=sys.stderr)
         return 1

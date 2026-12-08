@@ -61,7 +61,7 @@ PR_INPUTS = {
         ".python-version", "Makefile", *AGENTIC_INPUTS,
     },
     "canary": {
-        ".github/workflows/canary-build-test.yaml", ".github/scripts/canary.py", "Cargo.toml", "Cargo.lock",
+        ".github/workflows/canary-build-test.yaml", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
     },
     "advisories": {

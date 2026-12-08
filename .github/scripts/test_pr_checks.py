@@ -78,7 +78,6 @@ class PRSelectionTests(unittest.TestCase):
             (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
             (".github/workflows/standard-build-test.yaml", {"build", "infrastructure", "links"}),
             (".github/workflows/canary-build-test.yaml", {"canary", "infrastructure", "links"}),
-            (".github/scripts/canary.py", {"canary", "infrastructure", "links"}),
             (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
             (".azure_pipelines/release.yml", {"infrastructure", "links"}),
             ("scripts/install-build-deps.sh", {"infrastructure", "links"}),
@@ -254,6 +253,14 @@ class WorkflowBoundaryTests(unittest.TestCase):
         canary = self.workflow("canary-build-test.yaml")
         compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", canary).group(1))
         self.assertEqual(set(compilers), {"beta", "nightly"})
+        test = canary.split("\n  test:\n", 1)[1].split("\n  notify:\n", 1)[0]
+        self.assertNotIn("continue-on-error", canary)
+        self.assertNotIn("inputs.dry_run", test)
+        self.assertNotIn("github.event_name", test)
+        self.assertNotIn("python", test.lower())
+        self.assertNotIn("metadata.json", test)
+        self.assertIn('cp Cargo.lock "$RUNNER_TEMP/canary-diagnostics/Cargo.lock"', test)
+        self.assertIn("path: ${{ runner.temp }}/canary-diagnostics/", test)
         for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
             notify = self.workflow(name).split("\n  notify:\n", 1)[1]
             condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)

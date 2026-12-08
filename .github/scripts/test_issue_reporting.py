@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import unittest
@@ -129,6 +130,136 @@ class WorkflowFailureTests(unittest.TestCase):
         self.assertEqual(workflow.failed_jobs(changed_metadata, "Report Interop failure"), expected)
         jobs[1]["steps"][0]["name"] = "Start fixtures"
         self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+
+    def test_job_filter_accepts_healthy_jobs_but_rejects_missing_ambiguous_or_incomplete_jobs(self):
+        producer = {
+            "id": 1, "name": "Caller / Test target", "status": "completed",
+            "conclusion": "success", "steps": [],
+        }
+        reporter = {
+            "id": 2, "name": "Caller / Report failure", "status": "in_progress",
+            "conclusion": None, "steps": [],
+        }
+        foreign = {**producer, "id": 3, "name": "Other / Test target", "conclusion": "failure"}
+        for conclusion in ("success", "skipped", "neutral"):
+            with self.subTest(conclusion=conclusion):
+                jobs = [{**producer, "conclusion": conclusion}, reporter, foreign]
+                self.assertEqual(workflow.failed_jobs(jobs, "Report failure", "Test target"), [])
+        for jobs, target in (
+            ([reporter, foreign], "Test target"),
+            ([producer, {**producer, "id": 4}, reporter], "Test target"),
+            ([{**producer, "status": "in_progress"}, reporter], "Test target"),
+            ([{**producer, "conclusion": None}, reporter], "Test target"),
+            ([{**producer, "conclusion": ""}, reporter], "Test target"),
+            ([producer, reporter], " "),
+        ):
+            with self.subTest(jobs=jobs, target=target), self.assertRaises(ValueError):
+                workflow.failed_jobs(jobs, "Report failure", target)
+        with self.assertRaisesRegex(ValueError, "No completed failures"):
+            workflow.failed_jobs([producer, reporter], "Report failure")
+
+    def test_canary_yaml_uses_generic_reports_for_channel_priority_scope_and_failure_kind(self):
+        text = (Path(__file__).parents[1] / "workflows/canary-build-test.yaml").read_text()
+        tests, notify = text.split("\n  notify:\n", 1)
+        policy = dict(re.findall(r"- \{ rust: (\w+), priority: (\w+) \}", notify))
+        compilers = json.loads(re.search(r"(?m)^        rust: (.+)$", tests).group(1))
+        self.assertEqual(policy, {"beta": "medium", "nightly": "low"})
+        self.assertEqual(set(compilers), set(policy))
+        producer_name = re.search(r"(?m)^    name: (.+)$", tests.split("\n  test:\n", 1)[1]).group(1)
+        reporter_name = re.search(r"(?m)^    name: (.+)$", notify).group(1)
+        command = shlex.split(notify.split("      run: |\n", 1)[1].replace("\\\n", " "))
+        self.assertEqual(command[:3], ["python3", "-B", ".github/scripts/report_workflow_failure.py"])
+        for channel, conclusion in (("beta", "failure"), ("nightly", "failure"), ("nightly", "success")):
+            with self.subTest(channel=channel, conclusion=conclusion):
+                environment = {
+                    "GITHUB_REPOSITORY": "owner/repository", "GITHUB_RUN_ID": "123",
+                    "CANARY_CHANNEL": channel, "PRIORITY": policy[channel],
+                }
+                with patch.dict(os.environ, environment):
+                    arguments = ["report_workflow_failure.py", *map(os.path.expandvars, command[3:])]
+                jobs = [
+                    {
+                        "id": 1, "name": "Caller / " + producer_name.replace("${{ matrix.rust }}", "beta"),
+                        "status": "completed", "conclusion": "failure",
+                        "steps": [
+                            {"name": "Verify crate packages", "conclusion": "failure"},
+                            {"name": "Preserve diagnostics", "conclusion": "failure"},
+                        ],
+                    },
+                    {
+                        "id": 2, "name": "Caller / " + producer_name.replace("${{ matrix.rust }}", "nightly"),
+                        "status": "completed", "conclusion": conclusion,
+                        "steps": [{"name": "Test", "conclusion": conclusion}],
+                    },
+                    {
+                        "id": 3, "name": "Caller / " + reporter_name.replace("${{ matrix.rust }}", channel),
+                        "status": "in_progress", "conclusion": None, "steps": [],
+                    },
+                    {
+                        "id": 4, "name": "Other / " + producer_name.replace("${{ matrix.rust }}", channel),
+                        "status": "completed", "conclusion": "failure",
+                        "steps": [{"name": "Unrelated failure", "conclusion": "failure"}],
+                    },
+                ]
+                with patch.object(sys, "argv", arguments), \
+                     patch.object(workflow, "workflow_jobs", return_value=jobs), \
+                     patch.object(workflow, "publish") as publisher, redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(workflow.main(), 0)
+                expected = [] if conclusion == "success" else (
+                    ["checks", "infrastructure"] if channel == "beta" else ["checks"]
+                )
+                self.assertEqual(len(publisher.call_args_list), len(expected))
+                for report, kind in zip(publisher.call_args_list, expected):
+                    self.assertEqual(report.args[1], f"workflow:canary:{channel}:{kind}")
+                    self.assertEqual(report.args[2], f"Canary Build: {channel} {kind} failed")
+                    self.assertEqual(set(report.args[3]), {
+                        "ci-failure", "workflow:canary", f"priority:{policy[channel]}",
+                        *({"infrastructure"} if kind == "infrastructure" else set()),
+                    })
+                    self.assertEqual(report.args[4], "Bug")
+                    self.assertEqual(report.kwargs["infrastructure"], kind == "infrastructure")
+                    self.assertEqual(
+                        [failure["job"] for failure in report.args[5]["failed_checks"]],
+                        [producer_name.replace("${{ matrix.rust }}", channel)],
+                    )
+                    self.assertEqual(
+                        [step["name"] for step in report.args[5]["failed_checks"][0]["steps"]],
+                        ["Preserve diagnostics"] if kind == "infrastructure" else (
+                            ["Verify crate packages"] if channel == "beta" else ["Test"]
+                        ),
+                    )
+                if conclusion == "success":
+                    self.assertIn("no failures; no issue reported", output.getvalue())
+
+    def test_separate_infrastructure_reports_job_level_failures_without_step_data(self):
+        jobs = [
+            {"id": 1, "name": "Test job", "status": "completed", "conclusion": "failure", "steps": []},
+            {"id": 2, "name": "Report failure", "status": "in_progress", "conclusion": None, "steps": []},
+        ]
+        arguments = [
+            "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
+            "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Pipeline",
+            "--job", "Test job", "--check-step", "Test", "--separate-infrastructure",
+        ]
+        with patch.object(sys, "argv", arguments), \
+             patch.object(workflow, "workflow_jobs", return_value=jobs), \
+             patch.object(workflow, "publish") as publisher:
+            self.assertEqual(workflow.main(), 0)
+        publisher.assert_called_once()
+        self.assertEqual(publisher.call_args.args[1], f"{IDENTITY}:infrastructure")
+        self.assertEqual(publisher.call_args.args[5]["failed_checks"][0]["steps"], [])
+        self.assertTrue(publisher.call_args.kwargs["infrastructure"])
+
+    def test_separate_infrastructure_requires_check_names_before_github_calls(self):
+        arguments = [
+            "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
+            "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Pipeline",
+            "--separate-infrastructure",
+        ]
+        with patch.object(sys, "argv", arguments), patch.object(workflow, "gh") as github, \
+             redirect_stderr(io.StringIO()):
+            self.assertEqual(workflow.main(), 1)
+        github.assert_not_called()
 
     def test_foreign_corrupt_state_does_not_block_discovery_or_creation(self):
         foreign_marker = '{"identity":"workflow:other","fingerprint":"bad"}'
@@ -272,13 +403,14 @@ class WorkflowFailureTests(unittest.TestCase):
             "report_workflow_failure.py", "--repository", "owner/repository", "--run-id", "1",
             "--identity", IDENTITY, "--reporter-job", "Report failure", "--title", "Failure",
         ]
-        with patch.object(sys, "argv", arguments), \
-             patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}), \
-             patch.object(workflow, "gh") as github:
-            self.assertEqual(workflow.main(), 1)
-            with self.assertRaisesRegex(ValueError, "cannot publish"):
-                workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
-        github.assert_not_called()
+        for environment in ({"GITHUB_EVENT_NAME": "pull_request"}, {"DRY_RUN": "true"}):
+            with self.subTest(environment=environment), patch.object(sys, "argv", [
+                *arguments, "--job", "Test job", "--check-step", "Test", "--separate-infrastructure",
+            ]), patch.dict(os.environ, environment), patch.object(workflow, "gh") as github:
+                self.assertEqual(workflow.main(), 1)
+                with self.assertRaisesRegex(ValueError, "cannot publish"):
+                    workflow.publish("owner/repository", IDENTITY, "Failure", [], "Bug", [], "run")
+            github.assert_not_called()
 
     def test_infrastructure_label_requires_a_failed_step_outside_the_check(self):
         for step, infrastructure in (("Test", False), ("Install tools", True)):
