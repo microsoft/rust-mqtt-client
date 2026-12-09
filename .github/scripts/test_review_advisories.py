@@ -278,11 +278,41 @@ class ReviewAdvisoriesTests(unittest.TestCase):
             self.prepare(dry_run=True)
         self.assertEqual(self.dispatches, [])
 
+    def test_only_automatic_dry_runs_skip_rejected_review_metadata(self):
+        for metadata in (
+            "",
+            "<!-- dependency-advisory-review:{} -->",
+            '<!-- dependency-advisory-review:{"fingerprint":null} -->',
+        ):
+            with self.subTest(metadata=metadata):
+                self.add_finding(1)
+                self.add_finding(2)
+                self.issues[1]["body"] = (
+                    "<!-- dependency-advisory:RUSTSEC-2026-0001 -->\n"
+                    f"{REPORT_START}\n{metadata}\n{REPORT_END}"
+                )
+                for issue_number, dry_run in (("", False), ("1", True)):
+                    with self.assertRaises((ValueError, KeyError, TypeError)):
+                        self.prepare(issue_number, dry_run=dry_run)
+                with redirect_stderr(io.StringIO()) as errors:
+                    _, queue = self.prepare(dry_run=True)
+                self.assertEqual([entry["issue_number"] for entry in queue], [2])
+                self.assertIn("Skipping issue #1 as a dry-run sample", errors.getvalue())
+                self.assertTrue(all(
+                    {"name": REVIEW_LABEL} in issue["labels"] for issue in self.issues.values()
+                ))
+        self.assertEqual(self.dispatches, [])
+
     def test_automatic_dry_run_does_not_skip_github_failures(self):
         self.add_finding(1)
-        with patch.object(review, "issue_comments", side_effect=RuntimeError("GitHub request failed")):
-            with self.assertRaisesRegex(RuntimeError, "GitHub request failed"):
-                self.prepare(dry_run=True)
+        for error in (
+            RuntimeError("GitHub request failed"),
+            json.JSONDecodeError("Invalid GitHub response", "", 0),
+        ):
+            with self.subTest(error_type=type(error).__name__), \
+                 patch.object(review, "issue_comments", side_effect=error):
+                with self.assertRaisesRegex(type(error), "GitHub"):
+                    self.prepare(dry_run=True)
 
     def test_owned_report_requires_the_current_envelope(self):
         self.add_finding(1)

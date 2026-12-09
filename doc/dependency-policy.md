@@ -134,7 +134,7 @@ Manual runs can select the same option and use `issue_number` to choose a report
 Test reviews generate and verify a new AI assessment from one complete saved scan
 report, including a closed or already reviewed finding. They consume AI credits
 and save results with the Actions run, but do not update comments or labels or
-start another batch. Automatic sample selection logs and skips unusable saved
+start another batch. Automatic sample selection logs and skips malformed saved
 reports; explicit selections and publishing runs still reject them. Publishing
 reviews must use the default branch.
 
