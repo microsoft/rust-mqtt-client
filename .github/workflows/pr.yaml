@@ -81,6 +81,7 @@ jobs:
       !cancelled() && needs.authorization.result == 'success'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
+    cache-mode: none
     outputs:
       static: ${{ steps.select.outputs.static }}
       build: ${{ steps.select.outputs.build }}

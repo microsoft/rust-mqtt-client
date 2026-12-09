@@ -34,6 +34,10 @@ def supported_github_field(diagnostic, root):
         diagnostic["kind"] == "syntax-check"
         and diagnostic["message"].startswith('unexpected key "queue" for "concurrency" section.')
         and source == "queue: max"
+    ) or (
+        diagnostic["kind"] == "syntax-check"
+        and diagnostic["message"].startswith('unexpected key "cache-mode" for "job" section.')
+        and source == "cache-mode: none"
     )
 
 
