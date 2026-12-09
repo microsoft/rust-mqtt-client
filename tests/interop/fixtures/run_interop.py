@@ -26,13 +26,23 @@ class InteropSession:
         self.fixtures_started = False
         self.output_error = None
         self.phases = []
-        self.owner = os.pidfd_open(os.getppid())
+        self.owner = None
+        if os.getppid() == arguments.parent_pid:
+            try:
+                self.owner = os.pidfd_open(arguments.parent_pid)
+            except ProcessLookupError:
+                self.interrupted = 143
+        if self.owner is None:
+            self.interrupted = 143
+            print("error: Interop caller exited before startup", file=sys.stderr)
         self.deadline = (
             time.monotonic() + arguments.timeout if arguments.mode == "coverage" else None
         )
 
     def cancellation(self):
-        if not self.interrupted and select.select([self.owner], [], [], 0)[0]:
+        if not self.interrupted and (
+            os.getppid() != self.args.parent_pid or select.select([self.owner], [], [], 0)[0]
+        ):
             self.interrupted = 143
         return self.interrupted
 
@@ -154,7 +164,8 @@ class InteropSession:
         return status
 
     def close(self):
-        os.close(self.owner)
+        if self.owner is not None:
+            os.close(self.owner)
 
 
 def main():
@@ -165,7 +176,10 @@ def main():
     parser.add_argument("--log-dir", required=True, type=Path)
     parser.add_argument("--startup-timeout", type=seconds, required=True)
     parser.add_argument("--timeout", type=seconds, required=True)
+    parser.add_argument("--parent-pid", type=int, required=True)
     args = parser.parse_args()
+    if args.parent_pid <= 0:
+        parser.error("A positive caller PID is required")
     session = None
     status = 1
     try:

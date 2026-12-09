@@ -374,6 +374,7 @@ class FixtureDiagnosticsTests(unittest.TestCase):
             sys.executable, "-B", str(self.fixtures / "run_interop.py"),
             "--mode", mode, "--broker", broker, "--features", features,
             "--startup-timeout", startup_timeout, "--timeout", timeout,
+            "--parent-pid", str(os.getpid()),
             "--log-dir", str(runner_temp / "fixture-logs"),
         ]
         options = {
@@ -1046,7 +1047,9 @@ fi
         options["env"]["ACTIVE_PID"] = str(active)
         parent = (
             "import os,subprocess,sys,time\nfrom pathlib import Path\n"
-            "subprocess.Popen(sys.argv[1:])\n"
+            "command = sys.argv[1:]\n"
+            "command[command.index('--parent-pid') + 1] = str(os.getpid())\n"
+            "subprocess.Popen(command)\n"
             "deadline = time.monotonic() + 3\n"
             "while not Path(os.environ['ACTIVE_PID']).exists():\n"
             "    assert time.monotonic() < deadline, 'Worker never started'\n"
@@ -1062,6 +1065,46 @@ fi
             os.kill(int(active.read_text()), 0)
         evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
         self.assertEqual(evidence["exit_code"], 143)
+
+    def test_session_does_not_start_after_its_original_caller_exits(self):
+        self.prepare_session()
+        command, options = self.session_command()
+        ready = self.directory / "ready"
+        release = self.directory / "release"
+        gate = (
+            "import os,sys,time\nfrom pathlib import Path\n"
+            "Path(os.environ['READY']).touch()\n"
+            "while not Path(os.environ['RELEASE']).exists(): time.sleep(0.01)\n"
+            "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
+        )
+        options["env"].update(READY=str(ready), RELEASE=str(release), GATE=gate)
+        launcher = (
+            "import os,subprocess,sys,time\nfrom pathlib import Path\n"
+            "command = sys.argv[1:]\n"
+            "command[command.index('--parent-pid') + 1] = str(os.getpid())\n"
+            "subprocess.Popen([sys.executable, '-B', '-c', os.environ['GATE'], *command[1:]])\n"
+            "deadline = time.monotonic() + 3\n"
+            "while not Path(os.environ['READY']).exists():\n"
+            "    assert time.monotonic() < deadline, 'Session gate never started'\n"
+            "    time.sleep(0.01)\n"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-c", launcher, *command], **options,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            self.assertEqual(process.wait(timeout=5), 0)
+            release.touch()
+            output, errors = process.communicate(timeout=8)
+            self.assertIn("caller exited before startup", errors, output + errors)
+            self.assertEqual(self.calls.read_text(), "")
+            evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+            self.assertEqual(evidence["exit_code"], 143)
+        finally:
+            release.touch()
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=8)
 
     def test_session_rejects_unknown_brokers_before_starting_anything(self):
         self.prepare_session()
