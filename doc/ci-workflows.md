@@ -127,7 +127,7 @@ flowchart LR
 
     PUSH("Push to main<br/>or release branch") --> COORD[["PR coordinator<br/>main / release push mode<br/>Static / Build / Interop if selected"]]
     PUSH -->|path-filtered| INFRA[["Infrastructure validation"]]
-    PUSH -->|path-filtered| INTERNAL[["Internal links"]]
+    PUSH --> INTERNAL[["Internal links"]]
 
     PUSH --> PREP[["Release preparation"]]
     PREP -->|if version increases| METADATA["Version tag + draft release"]

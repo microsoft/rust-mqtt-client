@@ -79,6 +79,10 @@ class InfrastructureLintTests(unittest.TestCase):
                 ("queue: invalid", "syntax-check", 'unexpected key "queue" for "concurrency" section.', False),
                 ("copilot-requests: write", "permissions", 'unknown permission scope "copilot-requests".', True),
                 ("copilot-requests: invalid", "permissions", 'unknown permission scope "copilot-requests".', False),
+                ("cache-mode: none", "syntax-check", 'unexpected key "cache-mode" for "job" section.', True),
+                ("cache-mode: write", "syntax-check", 'unexpected key "cache-mode" for "job" section.', False),
+                ("cache-mode: invalid", "syntax-check", 'unexpected key "cache-mode" for "job" section.', False),
+                ("cache-mode: none", "syntax-check", 'unexpected key "cache-mode" for "workflow" section.', False),
             ):
                 with self.subTest(source=source):
                     file.write_text(source)
