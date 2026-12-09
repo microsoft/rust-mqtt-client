@@ -103,14 +103,18 @@ start these workflows. The PR coordinator's push mode selects post-merge
 Static Checks, Standard Build, and Interop validation.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 flowchart LR
     %% Longer trigger links keep entrypoints in the same column.
     SCHEDULE("Independent daily schedules") --> STANDARD[["Standard Build<br/>MSRV / stable; latest / minimum"]]
     SCHEDULE --> CANARY[["Canary Build<br/>beta / nightly; latest"]]
     SCHEDULE --> INTEROP[["Interop"]]
-    SCHEDULE --> ADVISORIES[["Dependency advisories<br/>scan + save findings<br/>mark review pending"]]
     SCHEDULE --> EXTERNAL[["External links"]]
     SCHEDULE --> FUZZ[["Fuzz"]]
+    SCHEDULE --> ADVISORIES[["Dependency advisories<br/>scan + save findings<br/>mark review pending"]]
 
     QUEUE("Maintainer adds / re-adds<br/>copilot-risk-review<br/>to an existing advisory issue") --->|label event; no new scan| RISK
     ADVISORIES -->|automatic dispatch| RISK[["Dependency advisory<br/>risk review<br/>reads saved scan report"]]
