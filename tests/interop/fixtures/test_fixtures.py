@@ -1029,56 +1029,64 @@ fi
                     process.communicate(timeout=10)
 
     def test_emergency_cleanup_waits_for_phase_reaping_after_coordinator_death(self):
-        self.prepare_session()
         first = self.directory / "first-teardown"
         active = self.directory / "teardown.pid"
-        self.write_script(self.commands / "cargo", "exit 23\n")
-        self.write_script(
-            self.fixtures / "down.sh",
-            'if [[ -f "$FIRST_TEARDOWN" ]]; then\n'
-            '    if kill -0 "$(<"$ACTIVE_PID")" 2>/dev/null; then echo overlap; exit 97; fi\n'
-            '    echo recovered >>"$CALLS"\n'
-            '    exit 0\n'
-            'fi\n'
-            ': >"$FIRST_TEARDOWN"\ntrap "" TERM\necho $$ >"$ACTIVE_PID"\nexec sleep 30\n',
-        )
-        command, options = self.session_command()
-        options["env"].update(FIRST_TEARDOWN=str(first), ACTIVE_PID=str(active))
-        coordinator = subprocess.Popen(
-            command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        recovery = None
-        try:
-            deadline = time.monotonic() + 3
-            while not active.exists() or not active.read_text().strip():
-                self.assertLess(time.monotonic(), deadline, "Teardown worker never started")
-                time.sleep(0.01)
-            worker = int(active.read_text())
-            coordinator.kill()
-            coordinator.wait(timeout=3)
-            command, recovery_options = self.session_command("cleanup", timeout="10s")
-            recovery_options["env"].update(FIRST_TEARDOWN=str(first), ACTIVE_PID=str(active))
-            recovery = subprocess.Popen(
-                command, **recovery_options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            self.assertTrue(select.select([recovery.stdout], [], [], 3)[0], "Recovery did not wait for reaping")
-            self.assertIn("waiting for active session", recovery.stdout.readline())
-            output, errors = recovery.communicate(timeout=12)
-            self.assertEqual(recovery.returncode, 0, output + errors)
-            self.assertNotIn("overlap", output)
-            coordinator.communicate(timeout=8)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(worker, 0)
-            self.assertEqual(self.calls.read_text().splitlines().count("recovered"), 1)
-            evidence = json.loads((self.directory / "runner/fixture-logs/emergency-cleanup.json").read_text())
-            self.assertEqual(evidence["exit_code"], 0)
-            self.assertFalse((self.directory / "runner/fixture-logs/session.json").exists())
-        finally:
-            for process in (recovery, coordinator):
-                if process is not None:
-                    if process.poll() is None:
-                        process.kill()
-                    process.communicate(timeout=10)
+        for interruption in (None, signal.SIGINT):
+            with self.subTest(signal=interruption):
+                self.prepare_session()
+                first.unlink(missing_ok=True)
+                active.unlink(missing_ok=True)
+                self.calls.write_text("")
+                self.write_script(self.commands / "cargo", "exit 23\n")
+                self.write_script(
+                    self.fixtures / "down.sh",
+                    'if [[ -f "$FIRST_TEARDOWN" ]]; then\n'
+                    '    if kill -0 "$(<"$ACTIVE_PID")" 2>/dev/null; then echo overlap; exit 97; fi\n'
+                    '    echo recovered >>"$CALLS"\n'
+                    '    exit 0\n'
+                    'fi\n'
+                    ': >"$FIRST_TEARDOWN"\ntrap "" TERM\necho $$ >"$ACTIVE_PID"\nexec sleep 30\n',
+                )
+                command, options = self.session_command()
+                options["env"].update(FIRST_TEARDOWN=str(first), ACTIVE_PID=str(active))
+                coordinator = subprocess.Popen(
+                    command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                recovery = None
+                try:
+                    deadline = time.monotonic() + 3
+                    while not active.exists() or not active.read_text().strip():
+                        self.assertLess(time.monotonic(), deadline, "Teardown worker never started")
+                        time.sleep(0.01)
+                    worker = int(active.read_text())
+                    coordinator.kill()
+                    coordinator.wait(timeout=3)
+                    command, recovery_options = self.session_command("cleanup", timeout="10s")
+                    recovery_options["env"].update(FIRST_TEARDOWN=str(first), ACTIVE_PID=str(active))
+                    recovery = subprocess.Popen(
+                        command, **recovery_options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    self.assertTrue(select.select([recovery.stdout], [], [], 3)[0], "Recovery did not wait for reaping")
+                    self.assertIn("waiting for active session", recovery.stdout.readline())
+                    if interruption is not None:
+                        os.kill(recovery.pid, interruption)
+                    output, errors = recovery.communicate(timeout=12)
+                    expected = 0 if interruption is None else 128 + interruption
+                    self.assertEqual(recovery.returncode, expected, output + errors)
+                    self.assertNotIn("overlap", output)
+                    coordinator.communicate(timeout=8)
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(worker, 0)
+                    self.assertEqual(self.calls.read_text().splitlines().count("recovered"), 1)
+                    evidence = json.loads((self.directory / "runner/fixture-logs/emergency-cleanup.json").read_text())
+                    self.assertEqual(evidence["exit_code"], expected)
+                    self.assertFalse((self.directory / "runner/fixture-logs/session.json").exists())
+                finally:
+                    for process in (recovery, coordinator):
+                        if process is not None:
+                            if process.poll() is None:
+                                process.kill()
+                            process.communicate(timeout=10)
 
     def test_entry_supervisor_death_cancels_make_owned_work(self):
         self.prepare_session()

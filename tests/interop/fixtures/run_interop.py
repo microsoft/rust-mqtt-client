@@ -54,7 +54,7 @@ class InteropSession:
         signal.signal(signal.SIGTERM, self.interrupt)
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
-    def acquire_lock(self, wait):
+    def acquire_lock(self, wait, *, interruptible=True):
         import fcntl
 
         # Keep this inode: replacing it would let cleanup owners acquire different locks.
@@ -68,7 +68,7 @@ class InteropSession:
                     self.lock_file = lock_file
                     return
                 except BlockingIOError:
-                    if self.cancellation():
+                    if interruptible and self.cancellation():
                         raise InterruptedError("Interop session cancelled while waiting for cleanup ownership")
                     if not wait:
                         raise BlockingIOError("Another Interop session owns this log directory")
@@ -303,10 +303,11 @@ def main():
         args.log_dir.mkdir(parents=True, exist_ok=True)
         session = InteropSession(args)
         session.start_supervision()
-        session.acquire_lock(min(150, args.timeout) if args.mode == "cleanup" else 0)
+        session.acquire_lock(
+            min(150, args.timeout) if args.mode == "cleanup" else 0,
+            interruptible=args.mode != "cleanup",
+        )
         if args.mode == "cleanup":
-            if session.cancellation():
-                raise InterruptedError("Emergency Interop cleanup was cancelled before starting")
             status, publish_result = session.recover()
         else:
             for name in (

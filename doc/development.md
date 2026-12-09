@@ -138,7 +138,7 @@ normal completion or recovery to confirm that the session is quiescent.
 Abnormally terminated phase supervisors have their adopted work stopped and
 reaped before diagnostics or teardown; already-running fixture processes are
 retained until teardown. Emergency cleanup completes teardown before reporting
-any cancellation received during that cleanup.
+any cancellation received while waiting for ownership or during that cleanup.
 Runner loss and `SIGKILL` cannot guarantee teardown.
 To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.
