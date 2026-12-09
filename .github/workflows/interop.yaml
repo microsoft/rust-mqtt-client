@@ -127,7 +127,10 @@ jobs:
         FEATURES: ${{ matrix.features }}
         INTEROP_START_TIMEOUT: ${{ matrix.kubernetes && '720s' || '300s' }}
         INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
-      run: exec make interop-test
+      # The runner signals the step PID; Make does not relay PID-directed SIGINT.
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
+          make interop-test
 
     - name: Fixture lifecycle failure
       if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
@@ -208,7 +211,9 @@ jobs:
         BROKER: mosquitto
         INTEROP_START_TIMEOUT: 300s
         INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
-      run: exec make interop-coverage
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
+          make interop-coverage
 
     - name: Fixture lifecycle failure
       if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'

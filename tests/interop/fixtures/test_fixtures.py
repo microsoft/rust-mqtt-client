@@ -972,6 +972,49 @@ fi
                         process.kill()
                     process.communicate(timeout=8)
 
+    def test_supervised_make_relays_pid_directed_cancellation_promptly(self):
+        self.prepare_session()
+        active = self.directory / "active.pid"
+        self.write_script(self.commands / "cargo", 'echo $$ >"$ACTIVE_PID"\nexec sleep 30\n')
+        _, options = self.session_command()
+        options["env"]["ACTIVE_PID"] = str(active)
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        for target in ("interop-test", "interop-coverage"):
+            with self.subTest(target=target):
+                active.unlink(missing_ok=True)
+                self.calls.write_text("")
+                if target == "interop-coverage":
+                    self.write_script(
+                        self.commands / "cargo",
+                        'if [[ "$*" != *"--no-report"* ]]; then exit 0; fi\n'
+                        'echo $$ >"$ACTIVE_PID"\nexec sleep 30\n',
+                    )
+                process = subprocess.Popen(
+                    [sys.executable, "-B", str(self.fixtures / "run_command.py"),
+                     "--parent-pid", str(os.getpid()), "--kill-after", "150s", "--",
+                     "make", target, "BROKER=slow",
+                     f"INTEROP_LOG_DIR={self.directory / 'runner/fixture-logs'}"],
+                    **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    start_new_session=True,
+                )
+                try:
+                    deadline = time.monotonic() + 3
+                    while not active.exists():
+                        self.assertLess(time.monotonic(), deadline, "Worker never started")
+                        time.sleep(0.01)
+                    interrupted = time.monotonic()
+                    os.kill(process.pid, signal.SIGINT)
+                    output, errors = process.communicate(timeout=8)
+                    self.assertEqual(process.returncode, 130, output + errors)
+                    self.assertLess(time.monotonic() - interrupted, 4)
+                    self.assertIn("teardown:slow", self.calls.read_text())
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(active.read_text()), 0)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=8)
+
     def test_session_deadlines_stop_work_before_diagnostics_and_cleanup(self):
         for mode, phase in (("test", "test"), ("test", "startup"), ("coverage", "prepare")):
             with self.subTest(mode=mode, phase=phase):
