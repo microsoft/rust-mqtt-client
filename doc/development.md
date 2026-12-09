@@ -203,9 +203,9 @@ checks, not self-validation merely because reporting is disabled.
 [Internal links](../.github/workflows/internal-links.yaml) checks repository
 files and Markdown heading anchors offline on every PR, including forks, because
 any renamed or deleted file can be a documentation link target, even when no
-Markdown changes. This does not scan URLs inside arbitrary source files or
-check external URL availability. Main and release-branch internal-link checks
-retain their separate path-filtered trigger, and manual checks remain offline too.
+Markdown changes. The same offline check runs on every main/release-branch push
+and manual run. It does not scan URLs inside arbitrary source files or check
+external URL availability.
 
 [External links](../.github/workflows/external-links.yaml) checks HTTP(S) URL
 availability only on its daily 11:00 UTC schedule. It has no PR, push, reusable,

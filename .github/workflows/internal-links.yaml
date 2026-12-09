@@ -7,21 +7,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'release/**']
-    paths:
-      - '.github/workflows/**'
-      - '.github/scripts/**'
-      - '**/*.md'
-      - 'doc/**'
-      # Include local link targets so renames and deletions are checked.
-      - 'src/**'
-      - 'examples/**'
-      - 'tests/interop/fixtures/**'
-      - '.azure_pipelines/release.yml'
-      - '.python-version'
-      - 'Makefile'
-      - 'Cargo.toml'
-      - 'deny.toml'
-      - 'LICENSE'
 
 concurrency:
   group: internal-links-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
