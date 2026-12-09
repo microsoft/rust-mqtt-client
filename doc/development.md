@@ -3,6 +3,9 @@
 The client library is Rust. Python is used only for repository automation and
 interop-test fixture tooling; library consumers do not need it.
 
+See [CI workflows](ci-workflows.md) for diagrams of PR validation and non-PR
+workflow triggers.
+
 ## Python
 
 [`.python-version`](../.python-version) pins the tooling to Python 3.12. We pin
