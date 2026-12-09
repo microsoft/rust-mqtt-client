@@ -83,6 +83,11 @@ flowchart LR
   `_self` caller IDs distinguish automation self-validation without changing
   canonical selection/proof identities.
 
+**Infrastructure validation** is currently a catch-all bucket, combining local
+broker-fixture tests, CI workflow tests and YAML/Bash linting, automation-helper
+tests, and generated-workflow consistency checks. These validations share a
+workflow today but are not necessarily related to one another.
+
 Sources: [PR coordinator](../.github/workflows/pr.yaml),
 [routing and gate policy](../.github/scripts/pr_checks.py),
 [Static Checks](../.github/workflows/static-checks.yaml),
