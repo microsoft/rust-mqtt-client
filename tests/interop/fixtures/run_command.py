@@ -15,6 +15,15 @@ import sys
 import time
 
 
+def report_error(message):
+    try:
+        print(message, file=sys.stderr)
+    except OSError:
+        # A failed diagnostic stream must not replace the command's selected status.
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), sys.stderr.fileno())
+
+
 def seconds(value):
     try:
         duration = float(value.removesuffix("s"))
@@ -53,12 +62,15 @@ def reap_children(process):
             process.returncode = os.waitstatus_to_exitcode(status)
 
 
-def terminate_children(process, grace):
+def terminate_children(process, grace, *, retained=None):
     deadline = time.monotonic() + grace
     signalled = set()
     while True:
         reap_children(process)
-        remaining = children()
+        remaining = [
+            pid for pid in children()
+            if retained is None or pid not in retained or select.select([retained[pid]], [], [], 0)[0]
+        ]
         if not remaining:
             return
         for pid in remaining:
@@ -86,12 +98,12 @@ def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
     enable_subreaper()
     children()  # Check procfs before starting a command we must be able to clean up.
     if os.getppid() != parent_pid:
-        print("error: command interrupted before startup", file=sys.stderr)
+        report_error("error: command interrupted before startup")
         return 143
     try:
         parent_fd = os.pidfd_open(owner_pid)
     except ProcessLookupError:
-        print("error: command interrupted before startup", file=sys.stderr)
+        report_error("error: command interrupted before startup")
         return 143
 
     def caller_exited():
@@ -106,10 +118,10 @@ def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
             try:
                 process = subprocess.Popen(command, start_new_session=True)
             except FileNotFoundError as error:
-                print(f"error: cannot execute command: {error}", file=sys.stderr)
+                report_error(f"error: cannot execute command: {error}")
                 return 127
             except PermissionError as error:
-                print(f"error: cannot execute command: {error}", file=sys.stderr)
+                report_error(f"error: cannot execute command: {error}")
                 return 126
             while True:
                 if interrupted or caller_exited():
@@ -157,11 +169,11 @@ def run(command, duration, grace, parent_pid, owner_pid, handoff_on_success):
     if status == 0 and deadline_expired:
         status = 124
     if status in (130, 143):
-        print(f"error: command interrupted (exit {status}): {shlex.join(command)}", file=sys.stderr)
+        report_error(f"error: command interrupted (exit {status}): {shlex.join(command)}")
     elif status == 124 and duration is not None:
-        print(f"error: command timed out (limit {duration:g}s): {shlex.join(command)}", file=sys.stderr)
+        report_error(f"error: command timed out (limit {duration:g}s): {shlex.join(command)}")
     elif status:
-        print(f"error: command failed (exit {status}): {shlex.join(command)}", file=sys.stderr)
+        report_error(f"error: command failed (exit {status}): {shlex.join(command)}")
     return status
 
 
@@ -184,7 +196,7 @@ def main():
             args.handoff_on_success,
         )
     except OSError as error:
-        print(f"error: fixture command supervision failed: {error}", file=sys.stderr)
+        report_error(f"error: fixture command supervision failed: {error}")
         return 1
 
 
