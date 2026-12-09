@@ -49,10 +49,20 @@ def prepare(repository, output, issue_number="", dry_run=False):
             print(f"Skipping issue #{issue['number']}: not an eligible workflow-created finding.")
             continue
         comments = issue_comments(repository, issue["number"])
-        published = current_scan(issue, comments)
-        state = review_state(published["body"] or "", tracking_key(issue["body"] or ""))
-        if state is None:
-            raise ValueError(f"Issue #{issue['number']} lacks dependency review metadata")
+        try:
+            published = current_scan(issue, comments)
+            state = review_state(published["body"] or "", tracking_key(issue["body"] or ""))
+            if state is None:
+                raise ValueError(f"Issue #{issue['number']} lacks dependency review metadata")
+        except (ValueError, KeyError, TypeError) as error:
+            if not dry_run or issue_number:
+                raise
+            print(
+                f"Skipping issue #{issue['number']} as a dry-run sample: unusable saved report "
+                f"({error}). Its labels are unchanged.",
+                file=sys.stderr,
+            )
+            continue
         if not state["report_complete"]:
             print(
                 f"Skipping issue #{issue['number']}: its scan evidence exceeds the report "

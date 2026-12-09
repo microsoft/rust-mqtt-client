@@ -56,9 +56,10 @@ jobs:
         tools="$RUNNER_TEMP/actionlint-v1.7.12"
         mkdir -p "$tools"
         gh release download v1.7.12 --repo rhysd/actionlint \
-          --pattern actionlint_1.7.12_linux_amd64.tar.gz \
-          --pattern actionlint_1.7.12_checksums.txt --dir "$tools"
-        (cd "$tools" && sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt)
+          --pattern actionlint_1.7.12_linux_amd64.tar.gz --dir "$tools"
+        (cd "$tools" && printf '%s\n' \
+          '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz' |
+          sha256sum --check)
         tar -xzf "$tools/actionlint_1.7.12_linux_amd64.tar.gz" -C "$tools"
         echo "$tools" >> "$GITHUB_PATH"
     - name: Install ShellCheck
