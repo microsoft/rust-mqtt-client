@@ -396,7 +396,8 @@ class FixtureDiagnosticsTests(unittest.TestCase):
         for hook in ("up.sh", "down.sh", "diagnostics.sh"):
             self.write_script(broker / hook, "exit 0\n")
         for script, phase in (("up.sh", "startup"), ("down.sh", "teardown"), ("diagnostics.sh", "diagnostics")):
-            self.write_script(self.fixtures / script, f'echo "{phase}:$1" >>"$CALLS"\n')
+            prefix = 'if [[ "${1:-}" == "--no-rollback" ]]; then shift; fi\n' if script == "up.sh" else ""
+            self.write_script(self.fixtures / script, prefix + f'echo "{phase}:$1" >>"$CALLS"\n')
         self.write_script(self.commands / "cargo", 'echo "cargo:$MQTT_SERVER:$*" >>"$CALLS"\n')
 
     def scale_runner(self, *, factor=1, duration=None, grace=None, only=()):
@@ -922,17 +923,162 @@ fi
         self.assertIn("infrastructure_failed=true", (self.directory / "outputs").read_text())
 
     def test_closed_console_output_does_not_skip_teardown(self):
+        for test_status in (0, 23):
+            with self.subTest(test_status=test_status):
+                self.prepare_session()
+                self.calls.write_text("")
+                self.write_script(self.commands / "cargo", f"exit {test_status}\n")
+                command, options = self.session_command()
+                process = subprocess.Popen(command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                process.stdout.close()
+                process.stdout = None
+                _, errors = process.communicate(timeout=8)
+                self.assertEqual(process.returncode, test_status or 1)
+                self.assertIn("Interop console output failed", errors)
+                self.assertIn("teardown:slow", self.calls.read_text())
+                evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+                self.assertEqual(evidence["exit_code"], process.returncode)
+
+    def test_session_owns_startup_failure_rollback_outside_the_startup_deadline(self):
+        broker = self.fixtures / "brokers/slow"
+        broker.mkdir()
+        for hook, body in (
+            ("up.sh", 'echo startup >>"$CALLS"\nexit 23\n'),
+            ("diagnostics.sh", 'echo diagnostics >>"$CALLS"\nsleep 0.7\n'),
+            ("down.sh", 'echo teardown >>"$CALLS"\n'),
+        ):
+            self.write_script(broker / hook, body)
+        command, options = self.session_command(startup_timeout="0.5s")
+        result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["startup", "diagnostics", "teardown"])
+
+    def test_coverage_cleanup_does_not_consume_the_workload_deadline(self):
         self.prepare_session()
-        command, options = self.session_command()
-        process = subprocess.Popen(command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        process.stdout.close()
-        process.stdout = None
-        _, errors = process.communicate(timeout=8)
-        self.assertNotEqual(process.returncode, 0)
-        self.assertIn("Interop console output failed", errors)
-        self.assertIn("teardown:slow", self.calls.read_text())
+        self.write_script(self.fixtures / "down.sh", 'sleep 2.2\necho teardown >>"$CALLS"\n')
+        command, options = self.session_command("coverage", timeout="2s")
+        started = time.monotonic()
+        result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertGreater(time.monotonic() - started, 2.2)
         evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
-        self.assertNotEqual(evidence["exit_code"], 0)
+        self.assertEqual(evidence["phases"][-2:], [
+            {"phase": "coverage-report", "exit_code": 0},
+            {"phase": "coverage-summary", "exit_code": 0},
+        ])
+
+    def test_emergency_cleanup_waits_and_rechecks_the_completed_session(self):
+        self.prepare_session()
+        ready = self.directory / "teardown-ready"
+        release = self.directory / "release-teardown"
+        self.write_script(self.commands / "cargo", "exit 23\n")
+        self.write_script(
+            self.fixtures / "down.sh",
+            'echo teardown-start >>"$CALLS"\n: >"$TEARDOWN_READY"\n'
+            'while [[ ! -f "$RELEASE_TEARDOWN" ]]; do sleep 0.01; done\n'
+            'echo teardown-end >>"$CALLS"\n',
+        )
+        _, options = self.session_command()
+        options["env"].update(TEARDOWN_READY=str(ready), RELEASE_TEARDOWN=str(release))
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        entry = subprocess.Popen(
+            [sys.executable, "-B", str(self.fixtures / "run_command.py"),
+             "--parent-pid", str(os.getpid()), "--kill-after", "150s", "--",
+             "make", "interop-test", "BROKER=slow",
+             f"INTEROP_LOG_DIR={self.directory / 'runner/fixture-logs'}"],
+            **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
+        recovery = None
+        try:
+            deadline = time.monotonic() + 3
+            while not ready.exists():
+                self.assertLess(time.monotonic(), deadline, "Teardown never started")
+                time.sleep(0.01)
+            entry.kill()
+            entry.wait(timeout=3)
+            command, recovery_options = self.session_command("cleanup", timeout="0.2s")
+            timed_out = subprocess.run(command, **recovery_options, capture_output=True, text=True, timeout=5)
+            self.assertEqual(timed_out.returncode, 124, timed_out.stdout + timed_out.stderr)
+            self.assertEqual(self.calls.read_text().splitlines().count("teardown-start"), 1)
+            self.assertFalse((self.directory / "runner/fixture-logs/session.json").exists())
+            self.assertFalse((self.directory / "outputs").exists())
+
+            command, recovery_options = self.session_command("cleanup", timeout="8s")
+            recovery = subprocess.Popen(
+                command, **recovery_options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertTrue(select.select([recovery.stdout], [], [], 3)[0], "Recovery did not wait for ownership")
+            self.assertIn("waiting for active session", recovery.stdout.readline())
+            release.touch()
+            output, errors = recovery.communicate(timeout=10)
+            self.assertEqual(recovery.returncode, 0, output + errors)
+            entry.communicate(timeout=8)
+            self.assertEqual(self.calls.read_text().splitlines().count("teardown-start"), 1)
+            self.assertEqual(self.calls.read_text().splitlines().count("teardown-end"), 1)
+            evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+            self.assertEqual(evidence["exit_code"], 23)
+            self.assertIn("logs_ready=true", (self.directory / "outputs").read_text())
+            self.assertFalse((self.directory / "runner/fixture-logs/emergency-teardown.log").exists())
+        finally:
+            release.touch()
+            for process in (recovery, entry):
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=10)
+
+    def test_emergency_cleanup_waits_for_phase_reaping_after_coordinator_death(self):
+        self.prepare_session()
+        first = self.directory / "first-teardown"
+        active = self.directory / "teardown.pid"
+        self.write_script(self.commands / "cargo", "exit 23\n")
+        self.write_script(
+            self.fixtures / "down.sh",
+            'if [[ -f "$FIRST_TEARDOWN" ]]; then\n'
+            '    if kill -0 "$(<"$ACTIVE_PID")" 2>/dev/null; then echo overlap; exit 97; fi\n'
+            '    echo recovered >>"$CALLS"\n'
+            '    exit 0\n'
+            'fi\n'
+            ': >"$FIRST_TEARDOWN"\ntrap "" TERM\necho $$ >"$ACTIVE_PID"\nexec sleep 30\n',
+        )
+        command, options = self.session_command()
+        options["env"].update(FIRST_TEARDOWN=str(first), ACTIVE_PID=str(active))
+        coordinator = subprocess.Popen(
+            command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        recovery = None
+        try:
+            deadline = time.monotonic() + 3
+            while not active.exists() or not active.read_text().strip():
+                self.assertLess(time.monotonic(), deadline, "Teardown worker never started")
+                time.sleep(0.01)
+            worker = int(active.read_text())
+            coordinator.kill()
+            coordinator.wait(timeout=3)
+            command, recovery_options = self.session_command("cleanup", timeout="10s")
+            recovery_options["env"].update(FIRST_TEARDOWN=str(first), ACTIVE_PID=str(active))
+            recovery = subprocess.Popen(
+                command, **recovery_options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertTrue(select.select([recovery.stdout], [], [], 3)[0], "Recovery did not wait for reaping")
+            self.assertIn("waiting for active session", recovery.stdout.readline())
+            output, errors = recovery.communicate(timeout=12)
+            self.assertEqual(recovery.returncode, 0, output + errors)
+            self.assertNotIn("overlap", output)
+            coordinator.communicate(timeout=8)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker, 0)
+            self.assertEqual(self.calls.read_text().splitlines().count("recovered"), 1)
+            evidence = json.loads((self.directory / "runner/fixture-logs/emergency-cleanup.json").read_text())
+            self.assertEqual(evidence["exit_code"], 0)
+            self.assertFalse((self.directory / "runner/fixture-logs/session.json").exists())
+        finally:
+            for process in (recovery, coordinator):
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=10)
 
     def test_make_cancellation_finishes_session_cleanup(self):
         self.prepare_session()

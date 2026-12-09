@@ -78,8 +78,9 @@ INTEROP_TIMEOUT=900s uv run --no-project make interop-test BROKER=emqx
 ```
 
 The test budget bounds Cargo execution; the coverage budget spans preparation,
-startup, tests, and reports. Diagnostics and teardown have separate bounded
-cleanup budgets. CI retains outer deadlines with cleanup and upload headroom.
+startup, tests, and reports, excluding cleanup time. Diagnostics and teardown
+have separate bounded cleanup budgets. CI retains outer deadlines with cleanup
+and upload headroom.
 Its step entrypoint uses the command supervisor to relay PID-directed
 cancellation through Make immediately, leaving the session time to clean up.
 Cancellation stops and reaps active work, including optional diagnostics already
@@ -119,15 +120,20 @@ the shared command collector and gather status and recent logs, not credentials.
 Backend-specific commands belong beside their fixture implementation.
 Teardown hooks use `exec` for their terminal command.
 
-Startup and test failures collect diagnostics before cleanup. Diagnostic or
-cleanup errors are reported without replacing the original failure.
+Startup and test failures collect diagnostics before cleanup. The session owns
+startup rollback; standalone [up.sh](../tests/interop/fixtures/up.sh) callers retain
+their own rollback. Diagnostic or cleanup errors are reported without replacing
+the original failure.
 The `fixture-logs-<broker>-<attempt>` and `fixture-logs-coverage-<attempt>`
 artifacts retain phase logs and `session.json` outcomes. CI annotates fixture
 failures separately from test failures for the existing failure reporter;
 the annotation does not repeat lifecycle work. If the session is forcibly
-stopped before it emits a result, CI makes one bounded emergency teardown
-attempt using the same fixture hook. Runner loss and `SIGKILL` cannot guarantee
-teardown.
+stopped before it emits a result, CI's cleanup mode waits boundedly for the
+session lock and rechecks the atomically published outcome before deciding
+whether emergency teardown is needed. Phase supervisors retain the same lock
+while reaping children after coordinator death. Log upload waits for either
+normal completion or recovery to confirm that the session is quiescent.
+Runner loss and `SIGKILL` cannot guarantee teardown.
 To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.
 

@@ -58,7 +58,7 @@ jobs:
     runs-on: 'ubuntu-24.04'
     # Setup is capped at 13 minutes for Kubernetes, 9 for Compose. Session
     # deadlines leave time for log upload and runner post actions.
-    timeout-minutes: ${{ matrix.kubernetes && 42 || 32 }}
+    timeout-minutes: ${{ matrix.kubernetes && 45 || 35 }}
 
     strategy:
       fail-fast: false
@@ -139,23 +139,23 @@ jobs:
         exit 1
 
     - name: Emergency fixture teardown
+      id: emergency
       if: >-
         always() &&
         (steps.session.outcome == 'failure' || steps.session.outcome == 'cancelled') &&
         steps.session.outputs.infrastructure_failed == ''
-      timeout-minutes: 2
+      timeout-minutes: 5
       env:
         BROKER: ${{ matrix.broker }}
         INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
       run: |
-        mkdir -p "$INTEROP_LOG_DIR"
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --timeout 110s -- \
-          bash -e -o pipefail -c '
-            tests/interop/fixtures/down.sh "$1" 2>&1 | tee "$2/emergency-teardown.log"
-          ' _ "$BROKER" "$INTEROP_LOG_DIR"
+        exec python3 tests/interop/fixtures/run_interop.py --mode cleanup \
+          --broker "$BROKER" --log-dir "$INTEROP_LOG_DIR" --parent-pid "$PPID"
 
     - name: Upload fixture logs
-      if: always()
+      if: >-
+        always() &&
+        (steps.session.outputs.infrastructure_failed != '' || steps.emergency.outputs.logs_ready == 'true')
       timeout-minutes: 1
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -169,7 +169,7 @@ jobs:
     name: Coverage (pinned toolchain)
     runs-on: 'ubuntu-24.04'
     # The session enforces the coverage workload deadline and reserves cleanup time.
-    timeout-minutes: 40
+    timeout-minutes: 43
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -222,22 +222,22 @@ jobs:
         exit 1
 
     - name: Emergency fixture teardown
+      id: emergency
       if: >-
         always() &&
         (steps.session.outcome == 'failure' || steps.session.outcome == 'cancelled') &&
         steps.session.outputs.infrastructure_failed == ''
-      timeout-minutes: 2
+      timeout-minutes: 5
       env:
         INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
       run: |
-        mkdir -p "$INTEROP_LOG_DIR"
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --timeout 110s -- \
-          bash -e -o pipefail -c '
-            tests/interop/fixtures/down.sh mosquitto 2>&1 | tee "$1/emergency-teardown.log"
-          ' _ "$INTEROP_LOG_DIR"
+        exec python3 tests/interop/fixtures/run_interop.py --mode cleanup \
+          --broker mosquitto --log-dir "$INTEROP_LOG_DIR" --parent-pid "$PPID"
 
     - name: Upload coverage fixture logs
-      if: always()
+      if: >-
+        always() &&
+        (steps.session.outputs.infrastructure_failed != '' || steps.emergency.outputs.logs_ready == 'true')
       timeout-minutes: 1
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

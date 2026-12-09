@@ -6,6 +6,11 @@ cd "$(dirname "$0")"
 # shellcheck source=proxy.sh
 source proxy.sh
 
+ROLLBACK_ON_ERROR=1
+if [[ "${1:-}" == "--no-rollback" ]]; then
+    ROLLBACK_ON_ERROR=0
+    shift
+fi
 SERVER="${1:-${BROKER:-mosquitto}}"
 SERVER_DIR="brokers/$SERVER"
 
@@ -30,10 +35,12 @@ cleanup_on_error() {
     trap ':' INT TERM
     if [[ $status -ne 0 ]]; then
         cancel_fixture_commands
-        echo "error: fixture startup failed (exit $status); collecting diagnostics before teardown" >&2
-        bash ./diagnostics.sh "$SERVER" ||
-            echo "error: fixture diagnostics were incomplete" >&2
-        ./down.sh "$SERVER" || echo "error: fixture cleanup failed" >&2
+        if [[ $ROLLBACK_ON_ERROR -eq 1 ]]; then
+            echo "error: fixture startup failed (exit $status); collecting diagnostics before teardown" >&2
+            bash ./diagnostics.sh "$SERVER" ||
+                echo "error: fixture diagnostics were incomplete" >&2
+            ./down.sh "$SERVER" || echo "error: fixture cleanup failed" >&2
+        fi
     fi
     exit "$status"
 }
