@@ -82,8 +82,8 @@ startup, tests, and reports. Diagnostics and teardown have separate bounded
 cleanup budgets. CI retains outer deadlines with cleanup and upload headroom.
 Its step entrypoint uses the command supervisor to relay PID-directed
 cancellation through Make immediately, leaving the session time to clean up.
-Cancellation stops and reaps active work before teardown and skips optional
-diagnostics. Later cancellation does not interrupt bounded cleanup. Failed
+Cancellation stops and reaps active work, including optional diagnostics already
+in progress, before teardown. Later signals do not interrupt bounded teardown. Failed
 tests remain failed; cleanup failure also fails an otherwise successful run.
 There are no automatic reruns to turn intermittent failures green.
 

@@ -62,10 +62,10 @@ class InteropSession:
             except OSError as error:
                 self.output_error = str(error)
 
-    def phase(self, name, duration, command, *, handoff=False, cleanup=False):
+    def phase(self, name, duration, command, *, handoff=False, cleanup=False, interruptible=True):
         if not cleanup:
             duration = self.remaining(duration)
-        status = self.cancellation() if not cleanup else 0
+        status = self.cancellation() if interruptible else 0
         self.announce(f"\n[interop:{name}] starting")
         if not status and duration <= 0:
             print(f"error: Interop workload deadline expired before {name}", file=sys.stderr)
@@ -96,11 +96,11 @@ class InteropSession:
                     if result is not None:
                         status = result if result >= 0 else 128 - result
                         break
-                    if not cleanup and self.cancellation() and not signalled:
+                    if interruptible and self.cancellation() and not signalled:
                         process.terminate()
                         signalled = True
                     time.sleep(0.01)
-            if not cleanup:
+            if interruptible:
                 status = self.cancellation() or status
         self.phases.append({"phase": name, "exit_code": status})
         self.announce(f"[interop:{name}] finished (exit {status})")
@@ -149,7 +149,8 @@ class InteropSession:
                                 print("error: fixture diagnostics were incomplete", file=sys.stderr)
                     finally:
                         cleanup_status = self.phase(
-                            "teardown", 120, [str(FIXTURES / "down.sh"), self.args.broker], cleanup=True,
+                            "teardown", 120, [str(FIXTURES / "down.sh"), self.args.broker],
+                            cleanup=True, interruptible=False,
                         )
                         if cleanup_status:
                             print("error: fixture teardown failed", file=sys.stderr)

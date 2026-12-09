@@ -1015,6 +1015,48 @@ fi
                         process.kill()
                     process.communicate(timeout=8)
 
+    def test_cancellation_stops_optional_diagnostics_before_protected_teardown(self):
+        self.prepare_session()
+        active = self.directory / "diagnostic.pid"
+        self.write_script(self.commands / "cargo", "exit 23\n")
+        self.write_script(self.fixtures / "diagnostics.sh", 'echo $$ >"$ACTIVE_PID"\nexec sleep 30\n')
+        self.write_script(
+            self.fixtures / "down.sh",
+            'if kill -0 "$(<"$ACTIVE_PID")" 2>/dev/null; then echo survived; exit 97; fi\n'
+            'sleep 0.2\necho teardown >>"$CALLS"\n',
+        )
+        _, options = self.session_command()
+        options["env"]["ACTIVE_PID"] = str(active)
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(self.fixtures / "run_command.py"),
+             "--parent-pid", str(os.getpid()), "--kill-after", "3s", "--",
+             "make", "interop-test", "BROKER=slow",
+             f"INTEROP_LOG_DIR={self.directory / 'runner/fixture-logs'}"],
+            **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 3
+            while not active.exists():
+                self.assertLess(time.monotonic(), deadline, "Diagnostics never started")
+                time.sleep(0.01)
+            os.kill(process.pid, signal.SIGINT)
+            output, errors = process.communicate(timeout=8)
+            self.assertEqual(process.returncode, 130, output + errors)
+            self.assertNotIn("survived", output)
+            self.assertIn("teardown", self.calls.read_text().splitlines())
+            evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+            self.assertEqual(evidence["exit_code"], 23)
+            self.assertEqual(evidence["phases"][-2:], [
+                {"phase": "diagnostics", "exit_code": 143},
+                {"phase": "teardown", "exit_code": 0},
+            ])
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=8)
+
     def test_session_deadlines_stop_work_before_diagnostics_and_cleanup(self):
         for mode, phase in (("test", "test"), ("test", "startup"), ("coverage", "prepare")):
             with self.subTest(mode=mode, phase=phase):
