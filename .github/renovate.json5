@@ -5,7 +5,9 @@
   "includePaths": [
     ".github/workflows/interop.yaml",
     ".github/workflows/advisories.yaml",
-    "tests/network/fixtures/brokers/aio-mq/up.sh"
+    ".github/workflows/static-checks.yaml",
+    "scripts/install-build-deps.sh",
+    "tests/interop/fixtures/brokers/aio-mq/up.sh"
   ],
   "schedule": ["before 6am on monday"],
   "automerge": false,
@@ -40,7 +42,7 @@
     {
       "customType": "regex",
       "description": "Track current AIO chart releases; the legacy fixture is deliberately excluded.",
-      "managerFilePatterns": ["/^tests/network/fixtures/brokers/aio-mq/up\\.sh$/"],
+      "managerFilePatterns": ["/^tests/interop/fixtures/brokers/aio-mq/up\\.sh$/"],
       "matchStrings": [
         "MQ_CHART_VERSION=\"\\$\\{MQ_CHART_VERSION:-(?<currentValue>[0-9][^}\\s]*)\\}\""
       ],
@@ -50,9 +52,15 @@
     },
     {
       "customType": "regex",
-      "description": "Scanner updates must pass the advisory reporter's compatibility checks.",
-      "managerFilePatterns": ["/^\\.github/workflows/advisories\\.yaml$/"],
-      "matchStrings": ["tool: (?<depName>cargo-deny)@(?<currentValue>[0-9][^\\s\"']*)"],
+      "description": "Keep the scanner aligned across both CI users and the local installer.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/(advisories|static-checks)\\.yaml$/",
+        "/^scripts/install-build-deps\\.sh$/"
+      ],
+      "matchStrings": [
+        "\\b(?<depName>cargo-deny)@(?<currentValue>[0-9][^,\\s\"']*)",
+        "cargo \\+stable install\\s+\\\\\\s+--version '(?<currentValue>[0-9][^'\\s]*)'\\s+\\\\\\s+--locked\\s+\\\\\\s+(?<depName>cargo-deny)\\b"
+      ],
       "datasourceTemplate": "crate",
       "versioningTemplate": "semver"
     }

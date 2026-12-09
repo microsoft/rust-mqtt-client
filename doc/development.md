@@ -58,6 +58,26 @@ Dependabot's GitHub Actions version updates exclude generated agentic workflows.
 Update their authored action pins, or the pinned compiler/setup action for
 compiler-owned pins, then regenerate both locks and the action-pin cache.
 
+## Infrastructure version updates
+
+[Dependabot](../.github/dependabot.yml) owns action references, Compose images,
+and Maven dependencies. [Renovate](../.github/renovate.json5) supplements it for
+Helm's executable, k3d, the current AIO chart, and all `cargo-deny` installer
+pins. Rust/library dependency floors, the legacy AIO fixture, and generated
+agentic workflows are excluded. Updates require review; automerge is disabled.
+
+```bash
+renovate-config-validator --strict --no-global .github/renovate.json5
+renovate --platform=local --dry-run=lookup
+```
+
+The configuration does not deploy a bot. Activation requires an
+organization-approved Renovate app or runner with workflow-file write access
+and an identity whose PRs run normal validation automatically.
+Chart updates change a version tag, not a digest or the deployed image pins.
+Agentic compiler/runtime upgrades still require coordinated regeneration and
+both AI dry runs; they are not independent version replacements.
+
 ## Live fixture failures
 
 Local Make targets and the [interop workflow](../.github/workflows/interop.yaml)
