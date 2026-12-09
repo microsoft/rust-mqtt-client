@@ -81,6 +81,8 @@ The test budget bounds Cargo execution; the coverage budget spans preparation,
 startup, tests, and reports, excluding cleanup time. Diagnostics and teardown
 have separate bounded cleanup budgets. CI retains outer deadlines with cleanup
 and upload headroom.
+`INTEROP_START_TIMEOUT` applies to ordinary tests; coverage startup shares
+`INTEROP_TIMEOUT` rather than imposing another, shorter startup limit.
 Its step entrypoint uses the command supervisor to relay PID-directed
 cancellation through Make immediately, leaving the session time to clean up.
 `INTEROP_OWNER_PID` carries that entrypoint's identity through Make so its death
@@ -135,6 +137,9 @@ session lock and rechecks the atomically published outcome before deciding
 whether emergency teardown is needed. Phase supervisors retain the same lock
 while reaping children after coordinator death. Log upload waits for either
 normal completion or recovery to confirm that the session is quiescent.
+Failed publication cannot leave a success outcome. The outcome describes the
+completed lifecycle; a later Actions job cancellation does not retroactively
+change work that already finished.
 Abnormally terminated phase supervisors have their adopted work stopped and
 reaped before diagnostics or teardown; already-running fixture processes are
 retained until teardown. Emergency cleanup completes teardown before reporting

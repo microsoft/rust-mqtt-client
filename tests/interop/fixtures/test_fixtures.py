@@ -967,6 +967,40 @@ fi
             {"phase": "coverage-summary", "exit_code": 0},
         ])
 
+    def test_publication_failure_cannot_leave_a_success_outcome(self):
+        for test_status in (0, 23):
+            with self.subTest(test_status=test_status):
+                self.prepare_session()
+                self.calls.write_text("")
+                self.write_script(self.commands / "cargo", f"exit {test_status}\n")
+                command, options = self.session_command()
+                options["env"]["GITHUB_OUTPUT"] = str(self.directory)
+                result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+                self.assertEqual(result.returncode, test_status or 1, result.stdout + result.stderr)
+                self.assertIn("Interop session evidence failed", result.stderr)
+                self.assertIn("teardown:slow", self.calls.read_text())
+                outcome = self.directory / "runner/fixture-logs/session.json"
+                if test_status:
+                    self.assertEqual(json.loads(outcome.read_text())["exit_code"], test_status)
+                else:
+                    self.assertFalse(outcome.exists())
+
+    def test_make_coverage_uses_its_shared_budget_for_startup(self):
+        self.prepare_session()
+        self.write_script(self.fixtures / "up.sh", 'sleep 0.3\necho startup >>"$CALLS"\n')
+        _, options = self.session_command()
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        result = subprocess.run(
+            ["make", "interop-coverage", "BROKER=slow",
+             "INTEROP_START_TIMEOUT=0.1s", "INTEROP_TIMEOUT=3s",
+             f"INTEROP_LOG_DIR={self.directory / 'runner/fixture-logs'}"],
+            **options, capture_output=True, text=True, timeout=8,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+        self.assertEqual(evidence["exit_code"], 0)
+        self.assertTrue(all(phase["exit_code"] == 0 for phase in evidence["phases"]))
+
     def test_emergency_cleanup_waits_and_rechecks_the_completed_session(self):
         self.prepare_session()
         ready = self.directory / "teardown-ready"

@@ -290,6 +290,7 @@ def main():
     status = 1
     completed = False
     publish_result = True
+    destination = None
     try:
         if sys.platform != "linux":
             raise ValueError("Interop sessions require Linux process supervision")
@@ -356,8 +357,15 @@ def main():
                                 ) or bool(status and not any(phase["exit_code"] for phase in session.phases))
                                 output.write(f"infrastructure_failed={str(infrastructure_failed).lower()}\n")
             except OSError as error:
-                print(f"Interop session evidence failed: {error}", file=sys.stderr)
+                previous_status = status
                 status = status or 1
+                if destination is not None and previous_status != status:
+                    # Do not leave a success certificate after publication failed.
+                    try:
+                        destination.unlink(missing_ok=True)
+                    except OSError as invalidation_error:
+                        print(f"Interop outcome invalidation failed: {invalidation_error}", file=sys.stderr)
+                print(f"Interop session evidence failed: {error}", file=sys.stderr)
             finally:
                 session.close()
     return status

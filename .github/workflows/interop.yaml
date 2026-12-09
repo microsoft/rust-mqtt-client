@@ -210,7 +210,6 @@ jobs:
       timeout-minutes: 22
       env:
         BROKER: mosquitto
-        INTEROP_START_TIMEOUT: 300s
         INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
       run: |
         exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
