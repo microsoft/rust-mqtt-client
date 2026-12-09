@@ -32,6 +32,7 @@ as Make's script tests and the interop-test proxy:
 
 ```bash
 uv run --no-project make interop-test BROKER=mosquitto
+uv run --no-project make interop-coverage BROKER=mosquitto
 ```
 
 Alternatively, activate a Python 3.12 environment before running the existing
@@ -59,16 +60,30 @@ compiler-owned pins, then regenerate both locks and the action-pin cache.
 
 ## Live fixture failures
 
-The [interop workflow](../.github/workflows/interop.yaml) bounds setup and each
-fixture lifecycle phase separately, leaving time to upload logs and run post
-actions before the job deadline. A failed operation stays failed; there are no
-automatic reruns to turn intermittent failures green.
-CI lifecycle steps execute the supervisor as their entry process, including
-the complete logging pipeline, so step-level cancellation finishes reaping
-before diagnostics or teardown can begin.
-Successful startup explicitly hands long-lived fixtures to the teardown hooks.
-Failure or cancellation before that handoff reaps the entire command tree.
-Signal delivery is serialized with the handoff decision.
+Local Make targets and the [interop workflow](../.github/workflows/interop.yaml)
+use the same [session coordinator](../tests/interop/fixtures/run_interop.py).
+It owns startup, test or coverage execution, diagnostics, and teardown, including
+Ctrl-C and termination handling. Python owns session state and process
+supervision; shell hooks provide the broker commands.
+The fixture regressions exercise this tooling directly, not extracted workflow
+scripts.
+
+`BROKER` selects the fixture; `FEATURES` still adds features to ordinary Interop
+tests. `INTEROP_LOG_DIR` selects the phase-log directory and defaults to
+`target/interop-logs/$(BROKER)`. Override `INTEROP_START_TIMEOUT` or
+`INTEROP_TIMEOUT` when a local run needs a different budget:
+
+```bash
+INTEROP_TIMEOUT=900s uv run --no-project make interop-test BROKER=emqx
+```
+
+The test budget bounds Cargo execution; the coverage budget spans preparation,
+startup, tests, and reports. Diagnostics and teardown have separate bounded
+cleanup budgets. CI retains outer deadlines with cleanup and upload headroom.
+Cancellation stops and reaps active work before teardown and skips optional
+diagnostics. Later cancellation does not interrupt bounded cleanup. Failed
+tests remain failed; cleanup failure also fails an otherwise successful run.
+There are no automatic reruns to turn intermittent failures green.
 
 The shared [readiness probes](../tests/interop/fixtures/lib.sh) bound individual
 TCP connects and TLS handshakes as well as the overall polling window.
@@ -102,14 +117,15 @@ the shared command collector and gather status and recent logs, not credentials.
 Backend-specific commands belong beside their fixture implementation.
 Teardown hooks use `exec` for their terminal command.
 
-Startup failures collect diagnostics before cleanup; CI uses the same
-entrypoint for test failures and as a fallback after startup failure, including
-a startup step timeout. Collection deadlines include the forced-kill grace
-period. Diagnostic or cleanup errors are reported without replacing the
-original failure. Coverage failures collect through the same entrypoint before
-teardown, with a workflow fallback if coverage is interrupted.
+Startup and test failures collect diagnostics before cleanup. Diagnostic or
+cleanup errors are reported without replacing the original failure.
 The `fixture-logs-<broker>-<attempt>` and `fixture-logs-coverage-<attempt>`
-artifacts retain lifecycle commands and any diagnostic output.
+artifacts retain phase logs and `session.json` outcomes. CI annotates fixture
+failures separately from test failures for the existing failure reporter;
+the annotation does not repeat lifecycle work. If the session is forcibly
+stopped before it emits a result, CI makes one bounded emergency teardown
+attempt using the same fixture hook. Runner loss and `SIGKILL` cannot guarantee
+teardown.
 To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.
 

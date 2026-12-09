@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
+import json
 import os
 from pathlib import Path
 import select
@@ -21,7 +22,6 @@ if sys.platform != "linux":
 
 FIXTURES = Path(__file__).resolve().parent
 RUNNER = FIXTURES / "run_command.py"
-WORKFLOW = FIXTURES.parents[2] / ".github/workflows/interop.yaml"
 
 
 class FixtureDeadlineTests(unittest.TestCase):
@@ -335,12 +335,13 @@ class FixtureDiagnosticsTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
-        self.fixtures = self.directory / "fixtures"
+        self.fixtures = self.directory / "workspace/tests/interop/fixtures"
         for source in FIXTURES.rglob("*.sh"):
             target = self.fixtures / source.relative_to(FIXTURES)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
         shutil.copy2(RUNNER, self.fixtures / "run_command.py")
+        shutil.copy2(FIXTURES / "run_interop.py", self.fixtures / "run_interop.py")
         self.commands = self.directory / "bin"
         self.commands.mkdir()
         self.calls = self.directory / "calls"
@@ -366,33 +367,15 @@ class FixtureDiagnosticsTests(unittest.TestCase):
         path.write_text("#!/usr/bin/env bash\n" + body)
         path.chmod(0o755)
 
-    def workflow_run(self, name):
-        section = WORKFLOW.read_text().split(f"    - name: {name}\n", 1)[1]
-        run = section.split("      run: ", 1)[1]
-        if not run.startswith("|\n"):
-            return run.splitlines()[0]
-        lines = []
-        for line in run.splitlines()[1:]:
-            if line and not line.startswith("        "):
-                break
-            lines.append(line[8:])
-        return "\n".join(lines)
-
-    def workflow_step(self, name):
+    def session_command(self, mode="test", *, broker="slow", features="", timeout="360s", startup_timeout="720s"):
         workspace = self.directory / "workspace"
-        (workspace / "tests/interop").mkdir(parents=True, exist_ok=True)
-        link = workspace / "tests/interop/fixtures"
-        if not link.exists():
-            link.symlink_to(self.fixtures, target_is_directory=True)
         runner_temp = self.directory / "runner"
-        (runner_temp / "fixture-logs").mkdir(parents=True, exist_ok=True)
-        script = workspace / "step.sh"
-        script.write_text(
-            self.workflow_run(name)
-            .replace("${{ matrix.broker }}", "slow")
-            .replace("${{ matrix.features }}", "")
-        )
-        command = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)]
+        command = [
+            sys.executable, "-B", str(self.fixtures / "run_interop.py"),
+            "--mode", mode, "--broker", broker, "--features", features,
+            "--startup-timeout", startup_timeout, "--timeout", timeout,
+            "--log-dir", str(runner_temp / "fixture-logs"),
+        ]
         options = {
             "cwd": workspace,
             "env": {
@@ -400,9 +383,20 @@ class FixtureDiagnosticsTests(unittest.TestCase):
                 "PATH": f"{self.commands}:{os.environ['PATH']}",
                 "TMPDIR": str(self.directory),
                 "RUNNER_TEMP": str(runner_temp),
+                "CALLS": str(self.calls),
+                "GITHUB_OUTPUT": str(self.directory / "outputs"),
             },
         }
         return command, options
+
+    def prepare_session(self):
+        broker = self.fixtures / "brokers/slow"
+        broker.mkdir(exist_ok=True)
+        for hook in ("up.sh", "down.sh", "diagnostics.sh"):
+            self.write_script(broker / hook, "exit 0\n")
+        for script, phase in (("up.sh", "startup"), ("down.sh", "teardown"), ("diagnostics.sh", "diagnostics")):
+            self.write_script(self.fixtures / script, f'echo "{phase}:$1" >>"$CALLS"\n')
+        self.write_script(self.commands / "cargo", 'echo "cargo:$MQTT_SERVER:$*" >>"$CALLS"\n')
 
     def scale_runner(self, *, factor=1, duration=None, grace=None, only=()):
         (self.fixtures / "run_command.py").write_text(
@@ -656,7 +650,7 @@ fi
                 collecting.unlink(missing_ok=True)
                 pid_file.unlink(missing_ok=True)
                 self.calls.write_text("")
-                _, options = self.workflow_step("Start fixtures")
+                _, options = self.session_command()
                 options["env"].update(CALLS=str(self.calls), COLLECTING=str(collecting))
                 process = subprocess.Popen(
                     ["bash", str(self.fixtures / "up.sh"), "slow"], **options,
@@ -809,26 +803,32 @@ fi
         self.assertNotIn("unsafe-signal", result.stdout)
         self.assertEqual(pid_file.read_text(), "12345\n")
 
-    def test_workflow_step_cancellation_reaps_the_complete_pipeline(self):
+    def test_session_cancellation_reaps_work_before_teardown(self):
         worker = 'trap "" INT TERM\necho $$ >"$ACTIVE_PID"\necho worker-ready\nexec sleep 30\n'
-        for command in ("cargo", "make", "docker"):
-            self.write_script(self.commands / command, worker)
-        broker = self.fixtures / "brokers/slow"
-        broker.mkdir()
-        for hook in ("up.sh", "down.sh", "diagnostics.sh"):
-            self.write_script(broker / hook, worker)
         active = self.directory / "step-worker.pid"
-        for name, interruption in (
-            ("Start fixtures", signal.SIGINT), ("Start fixtures", signal.SIGTERM),
-            ("Test", signal.SIGINT), ("Test", signal.SIGTERM),
-            ("Collect fixture diagnostics", signal.SIGTERM),
-            ("Stop fixtures", signal.SIGTERM), ("Coverage", signal.SIGTERM),
-            ("Collect coverage fixture diagnostics", signal.SIGTERM),
-            ("Stop coverage fixtures", signal.SIGTERM),
+        for phase, mode, interruption in (
+            ("startup", "test", signal.SIGINT), ("startup", "test", signal.SIGTERM),
+            ("test", "test", signal.SIGINT), ("test", "test", signal.SIGTERM),
+            ("coverage", "coverage", signal.SIGTERM),
         ):
-            with self.subTest(step=name, signal=interruption):
+            with self.subTest(phase=phase, signal=interruption):
+                self.prepare_session()
+                self.calls.write_text("")
                 active.unlink(missing_ok=True)
-                command, options = self.workflow_step(name)
+                self.write_script(
+                    self.fixtures / "down.sh",
+                    'if kill -0 "$(<"$ACTIVE_PID")" 2>/dev/null; then echo survived; exit 97; fi\n'
+                    'echo teardown >>"$CALLS"\n',
+                )
+                if phase == "startup":
+                    self.write_script(self.fixtures / "up.sh", worker)
+                else:
+                    self.write_script(
+                        self.commands / "cargo",
+                        ('if [[ "$*" != *"--no-report"* ]]; then exit 0; fi\n' if mode == "coverage" else "")
+                        + worker,
+                    )
+                command, options = self.session_command(mode)
                 options["env"]["ACTIVE_PID"] = str(active)
                 process = subprocess.Popen(
                     command, **options,
@@ -848,7 +848,10 @@ fi
                     child_group = os.getpgid(child_pid)
                     os.kill(process.pid, interruption)
                     output, errors = process.communicate(timeout=8)
-                    self.assertNotEqual(process.returncode, 0, output + errors)
+                    self.assertEqual(process.returncode, 128 + interruption, output + errors)
+                    self.assertNotIn("survived", output)
+                    self.assertIn("teardown", self.calls.read_text().splitlines())
+                    self.assertNotIn("diagnostics", self.calls.read_text())
                     with self.assertRaises(ProcessLookupError):
                         os.kill(child_pid, 0)
                 finally:
@@ -860,17 +863,218 @@ fi
                                 pass
                     process.communicate(timeout=5)
 
-    def test_workflow_test_pipeline_preserves_failures_and_logs(self):
+    def test_session_preserves_test_failure_and_logs(self):
+        self.prepare_session()
         self.write_script(self.commands / "cargo", 'echo "intentional test failure"\nexit 23\n')
-        command, options = self.workflow_step("Test")
+        command, options = self.session_command()
         result = subprocess.run(
             command, **options,
             capture_output=True, text=True, timeout=5,
         )
         self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
-        self.assertIn("intentional test failure", (self.directory / "runner/fixture-logs/tests.log").read_text())
+        self.assertIn("intentional test failure", (self.directory / "runner/fixture-logs/test.log").read_text())
+        self.assertEqual(self.calls.read_text().splitlines(), [
+            "startup:slow", "diagnostics:slow", "teardown:slow",
+        ])
+        self.assertIn("infrastructure_failed=false", (self.directory / "outputs").read_text())
+
+    def test_make_targets_preserve_broker_features_and_coverage_commands(self):
+        self.prepare_session()
+        command, options = self.session_command()
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        for target in ("interop-test", "interop-coverage"):
+            with self.subTest(target=target):
+                self.calls.write_text("")
+                result = subprocess.run(
+                    ["make", target, "BROKER=slow", "FEATURES=feature_one,feature_two",
+                     "INTEROP_START_TIMEOUT=2s", "INTEROP_TIMEOUT=5s",
+                     f"INTEROP_LOG_DIR={self.directory / 'logs with spaces'}"],
+                    **options, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                calls = self.calls.read_text().splitlines()
+                self.assertIn("startup:slow", calls)
+                self.assertIn("teardown:slow", calls)
+                if target == "interop-test":
+                    self.assertIn(
+                        "cargo:slow:test --features __interop,websockets feature_one,feature_two --test interop",
+                        calls,
+                    )
+                else:
+                    self.assertIn(
+                        "cargo:slow:llvm-cov --no-report --features websockets,__integration,__interop --tests",
+                        calls,
+                    )
+                    self.assertIn("cargo::llvm-cov report --html", calls)
+                    self.assertIn("cargo::llvm-cov report --summary-only", calls)
+                evidence = json.loads((self.directory / "logs with spaces/session.json").read_text())
+                self.assertEqual(evidence["exit_code"], 0)
+                self.assertEqual(evidence["broker"], "slow")
+
+    def test_session_cleanup_failure_cannot_turn_into_success(self):
+        self.prepare_session()
+        self.write_script(self.fixtures / "down.sh", 'echo failed-cleanup\nexit 31\n')
+        command, options = self.session_command()
+        result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 31, result.stdout + result.stderr)
+        self.assertIn("fixture teardown failed", result.stderr)
+        self.assertIn("infrastructure_failed=true", (self.directory / "outputs").read_text())
+
+    def test_closed_console_output_does_not_skip_teardown(self):
+        self.prepare_session()
+        command, options = self.session_command()
+        process = subprocess.Popen(command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process.stdout.close()
+        process.stdout = None
+        _, errors = process.communicate(timeout=8)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn("Interop console output failed", errors)
+        self.assertIn("teardown:slow", self.calls.read_text())
+        evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+        self.assertNotEqual(evidence["exit_code"], 0)
+
+    def test_make_cancellation_finishes_session_cleanup(self):
+        self.prepare_session()
+        active = self.directory / "active.pid"
+        self.write_script(self.commands / "cargo", 'echo $$ >"$ACTIVE_PID"\nexec sleep 30\n')
+        _, options = self.session_command()
+        options["env"]["ACTIVE_PID"] = str(active)
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        for interruption in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=interruption):
+                active.unlink(missing_ok=True)
+                self.calls.write_text("")
+                process = subprocess.Popen(
+                    ["make", "interop-test", "BROKER=slow",
+                     f"INTEROP_LOG_DIR={self.directory / 'runner/fixture-logs'}"],
+                    **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    start_new_session=True,
+                )
+                try:
+                    deadline = time.monotonic() + 3
+                    while not active.exists():
+                        self.assertLess(time.monotonic(), deadline, "Worker never started")
+                        time.sleep(0.01)
+                    if interruption == signal.SIGINT:
+                        os.killpg(process.pid, interruption)
+                    else:
+                        os.kill(process.pid, interruption)
+                    output, errors = process.communicate(timeout=10)
+                    self.assertNotEqual(process.returncode, 0, output + errors)
+                    self.assertIn("teardown:slow", self.calls.read_text())
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(active.read_text()), 0)
+                    evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+                    self.assertIn(evidence["exit_code"], (130, 143))
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=8)
+
+    def test_session_deadlines_stop_work_before_diagnostics_and_cleanup(self):
+        for mode, phase in (("test", "test"), ("test", "startup"), ("coverage", "prepare")):
+            with self.subTest(mode=mode, phase=phase):
+                self.prepare_session()
+                self.calls.write_text("")
+                target = self.fixtures / "up.sh" if phase == "startup" else self.commands / "cargo"
+                self.write_script(target, "exec sleep 30\n")
+                command, options = self.session_command(mode, timeout="0.1s", startup_timeout="0.1s")
+                started = time.monotonic()
+                result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+                self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+                self.assertLess(time.monotonic() - started, 4)
+                if phase != "prepare":
+                    self.assertEqual(
+                        self.calls.read_text().splitlines()[-2:], ["diagnostics:slow", "teardown:slow"],
+                    )
+                else:
+                    self.assertEqual(self.calls.read_text(), "")
+
+    def test_session_coverage_deadline_is_shared_across_startup_and_tests(self):
+        self.prepare_session()
+        self.write_script(self.fixtures / "up.sh", "sleep 0.3\n")
+        self.write_script(
+            self.commands / "cargo",
+            'if [[ "$*" == *"--no-report"* ]]; then echo coverage >>"$CALLS"; sleep 1; fi\n',
+        )
+        command, options = self.session_command("coverage", timeout="0.6s")
+        result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+        self.assertEqual(evidence["phases"][-3:], [
+            {"phase": "coverage", "exit_code": 124},
+            {"phase": "diagnostics", "exit_code": 0},
+            {"phase": "teardown", "exit_code": 0},
+        ])
+
+    def test_session_defers_repeated_cancellation_until_cleanup_finishes(self):
+        self.prepare_session()
+        collecting = self.directory / "collecting"
+        self.write_script(
+            self.fixtures / "down.sh",
+            'echo started >"$COLLECTING"\nsleep 1\necho finished >>"$COLLECTING"\n',
+        )
+        for test_status in (0, 23):
+            with self.subTest(test_status=test_status):
+                collecting.unlink(missing_ok=True)
+                self.write_script(self.commands / "cargo", f"exit {test_status}\n")
+                command, options = self.session_command()
+                options["env"]["COLLECTING"] = str(collecting)
+                process = subprocess.Popen(command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    deadline = time.monotonic() + 3
+                    while not collecting.exists():
+                        self.assertLess(time.monotonic(), deadline, "Cleanup never started")
+                        time.sleep(0.01)
+                    os.kill(process.pid, signal.SIGINT)
+                    os.kill(process.pid, signal.SIGTERM)
+                    output, errors = process.communicate(timeout=8)
+                    self.assertIn(
+                        process.returncode, {test_status} if test_status else {130, 143}, output + errors,
+                    )
+                    self.assertEqual(collecting.read_text().splitlines(), ["started", "finished"])
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=8)
+
+    def test_session_cleans_up_when_its_caller_disappears(self):
+        self.prepare_session()
+        active = self.directory / "active.pid"
+        self.write_script(self.commands / "cargo", 'echo $$ >"$ACTIVE_PID"\nexec sleep 30\n')
+        command, options = self.session_command()
+        options["env"]["ACTIVE_PID"] = str(active)
+        parent = (
+            "import os,subprocess,sys,time\nfrom pathlib import Path\n"
+            "subprocess.Popen(sys.argv[1:])\n"
+            "deadline = time.monotonic() + 3\n"
+            "while not Path(os.environ['ACTIVE_PID']).exists():\n"
+            "    assert time.monotonic() < deadline, 'Worker never started'\n"
+            "    time.sleep(0.01)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", parent, *command], **options,
+            capture_output=True, text=True, timeout=8,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("teardown:slow", self.calls.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(active.read_text()), 0)
+        evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+        self.assertEqual(evidence["exit_code"], 143)
+
+    def test_session_rejects_unknown_brokers_before_starting_anything(self):
+        self.prepare_session()
+        for broker in ("missing", "../slow", "."):
+            with self.subTest(broker=broker):
+                command, options = self.session_command(broker=broker)
+                result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unknown MQTT server fixture", result.stderr)
+                self.assertEqual(self.calls.read_text(), "")
 
     def test_coverage_failure_collects_before_teardown_and_retains_logs(self):
+        self.prepare_session()
         self.write_script(self.fixtures / "up.sh", 'echo startup >>"$CALLS"\n')
         self.write_script(self.fixtures / "down.sh", 'echo teardown >>"$CALLS"\n')
         self.write_script(
@@ -883,8 +1087,7 @@ fi
             '    echo test >>"$CALLS"\necho coverage-output\nexit "$TEST_STATUS"\n'
             "fi\n",
         )
-        command, options = self.workflow_step("Coverage")
-        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        command, options = self.session_command("coverage")
         log = self.directory / "runner/fixture-logs/coverage.log"
         for status, diagnostic_status in ((23, 0), (23, 41), (0, 0)):
             with self.subTest(test_status=status, diagnostic_status=diagnostic_status):
@@ -897,15 +1100,19 @@ fi
                 result = subprocess.run(
                     command, **options, capture_output=True, text=True, timeout=5,
                 )
-                self.assertEqual(result.returncode, 2 if status else 0, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                 expected = ["startup", "test", "diagnostic", "teardown"] if status else ["startup", "test", "teardown"]
                 self.assertEqual(self.calls.read_text().splitlines(), expected)
                 self.assertIn("coverage-output", log.read_text())
+                outputs = dict(line.split("=", 1) for line in (self.directory / "outputs").read_text().splitlines())
+                self.assertEqual(outputs["infrastructure_failed"], str(bool(diagnostic_status)).lower())
                 if status:
-                    self.assertIn("Error 23", log.read_text())
-                    self.assertIn("diagnostic-evidence", log.read_text())
+                    self.assertIn(
+                        "diagnostic-evidence",
+                        (self.directory / "runner/fixture-logs/diagnostics.log").read_text(),
+                    )
 
-    def test_workflow_startup_hands_off_the_proxy_until_teardown(self):
+    def test_session_startup_hands_off_the_proxy_until_teardown(self):
         pid_file = self.directory / "ms-mqtt-network-proxy.pid"
         active = self.directory / "active.pid"
         broker = self.fixtures / "brokers/slow"
@@ -921,36 +1128,31 @@ fi
         self.write_script(broker / "diagnostics.sh", "exit 0\n")
         proxy = self.fixtures / "proxy.sh"
         proxy.write_text(proxy.read_text() + "\nproxy_up() { :; }\n")
+        self.write_script(
+            self.commands / "cargo",
+            'kill -0 "$(<"$TMPDIR/ms-mqtt-network-proxy.pid")"\necho proxy-live\n',
+        )
         for status in (0, 23):
             with self.subTest(status=status):
                 proxy_pid = None
-                proxy_fd = None
                 try:
-                    command, options = self.workflow_step("Start fixtures")
+                    command, options = self.session_command()
                     options["env"]["STARTUP_STATUS"] = str(status)
                     options["env"]["ACTIVE_PID"] = str(active)
                     started = subprocess.run(command, **options, capture_output=True, text=True, timeout=5)
                     self.assertEqual(started.returncode, status, started.stdout + started.stderr)
                     proxy_pid = int(active.read_text())
-                    if status:
-                        with self.assertRaises(ProcessLookupError):
-                            os.kill(proxy_pid, 0)
-                    else:
+                    if not status:
+                        self.assertIn("proxy-live", started.stdout)
+                    with self.assertRaises(ProcessLookupError):
                         os.kill(proxy_pid, 0)
-                        proxy_fd = os.pidfd_open(proxy_pid)
-                        command, options = self.workflow_step("Stop fixtures")
-                        stopped = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
-                        self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
-                        self.assertTrue(select.select([proxy_fd], [], [], 3)[0], "Proxy survived teardown")
-                        self.assertFalse(pid_file.exists())
+                    self.assertFalse(pid_file.exists())
                 finally:
                     if proxy_pid is not None:
                         try:
                             os.kill(proxy_pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
-                    if proxy_fd is not None:
-                        os.close(proxy_fd)
 
     def test_shared_teardown_kills_term_resistant_backend_and_closes_output(self):
         for command in ("docker", "k3d"):

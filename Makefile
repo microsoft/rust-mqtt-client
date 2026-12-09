@@ -32,16 +32,15 @@ test:
 BROKER ?= mosquitto
 # Extra cargo features for the interop suite, e.g. __allow_omitted_auth_method for aio-mq-1.6.1.
 FEATURES ?=
+INTEROP_LOG_DIR ?= target/interop-logs/$(BROKER)
+INTEROP_START_TIMEOUT ?= 720s
 
 .PHONY: interop-test
+interop-test: INTEROP_TIMEOUT ?= 360s
 interop-test:
-	tests/interop/fixtures/up.sh $(BROKER)
-# Teardown shares one shell with the test run so it happens even on failure.
-	set -u; \
-	MQTT_SERVER=$(BROKER) cargo test --features "__interop,websockets $(FEATURES)" --test interop; \
-	status=$$?; \
-	tests/interop/fixtures/down.sh $(BROKER); \
-	exit $$status
+	exec python3 -B tests/interop/fixtures/run_interop.py --mode test \
+		--broker "$(BROKER)" --features "$(FEATURES)" --log-dir "$(INTEROP_LOG_DIR)" \
+		--startup-timeout "$(INTEROP_START_TIMEOUT)" --timeout "$(INTEROP_TIMEOUT)"
 
 
 .PHONY: coverage
@@ -53,25 +52,11 @@ coverage:
 
 
 .PHONY: interop-coverage
+interop-coverage: INTEROP_TIMEOUT ?= 960s
 interop-coverage:
-	cargo llvm-cov clean --workspace
-	tests/interop/fixtures/up.sh $(BROKER)
-	# Run every test with one feature set so LLVM coverage maps stay compatible.
-	set -u; \
-	MQTT_SERVER=$(BROKER) cargo llvm-cov --no-report \
-		--features websockets,__integration,__interop \
-		--tests; \
-	test_status=$$?; \
-	if test "$$test_status" -ne 0; then \
-		bash tests/interop/fixtures/diagnostics.sh $(BROKER) || \
-			echo "error: fixture diagnostics were incomplete" >&2; \
-	fi; \
-	tests/interop/fixtures/down.sh $(BROKER); \
-	down_status=$$?; \
-	if test "$$test_status" -ne 0; then exit "$$test_status"; fi; \
-	exit "$$down_status"
-	cargo llvm-cov report --html
-	cargo llvm-cov report --summary-only
+	exec python3 -B tests/interop/fixtures/run_interop.py --mode coverage \
+		--broker "$(BROKER)" --log-dir "$(INTEROP_LOG_DIR)" \
+		--startup-timeout "$(INTEROP_START_TIMEOUT)" --timeout "$(INTEROP_TIMEOUT)"
 
 
 .PHONY: test-infra

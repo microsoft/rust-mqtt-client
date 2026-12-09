@@ -56,9 +56,9 @@ jobs:
   interop:
     name: Test (${{ matrix.broker }})
     runs-on: 'ubuntu-24.04'
-    # Setup is capped at 13 minutes for Kubernetes, 9 for Compose. Lifecycle
-    # phases total 23/16 minutes, leaving 4/5 minutes for post actions.
-    timeout-minutes: ${{ matrix.kubernetes && 40 || 30 }}
+    # Setup is capped at 13 minutes for Kubernetes, 9 for Compose. Session
+    # deadlines leave time for log upload and runner post actions.
+    timeout-minutes: ${{ matrix.kubernetes && 42 || 32 }}
 
     strategy:
       fail-fast: false
@@ -119,57 +119,37 @@ jobs:
       with:
         shared-key: interop
 
-    # The fixture lifecycle is split into explicit steps rather than using
-    # `make interop-test`: teardown then gets its own `if: always()` step, so it
-    # still runs if the job is cancelled, and each phase fails distinctly.
-    - name: Start fixtures
-      id: fixtures
-      timeout-minutes: ${{ matrix.kubernetes && 12 || 5 }}
-      shell: bash
-      run: |
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --handoff-on-success -- \
-          bash -e -o pipefail -c '
-            mkdir -p "$RUNNER_TEMP/fixture-logs"
-            tests/interop/fixtures/up.sh "$1" 2>&1 |
-              tee "$RUNNER_TEMP/fixture-logs/startup.log"
-          ' _ "${{ matrix.broker }}"
-
     - name: Test
-      timeout-minutes: 6
-      shell: bash
+      id: session
+      timeout-minutes: ${{ matrix.kubernetes && 24 || 17 }}
       env:
-        MQTT_SERVER: ${{ matrix.broker }}
-      run: |
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
-          bash -e -o pipefail -c '
-            mkdir -p "$RUNNER_TEMP/fixture-logs"
-            cargo test --features "__interop,websockets $1" --test interop 2>&1 |
-              tee "$RUNNER_TEMP/fixture-logs/tests.log"
-          ' _ "${{ matrix.features }}"
+        BROKER: ${{ matrix.broker }}
+        FEATURES: ${{ matrix.features }}
+        INTEROP_START_TIMEOUT: ${{ matrix.kubernetes && '720s' || '300s' }}
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
+      run: exec make interop-test
 
-    - name: Collect fixture diagnostics
-      if: failure() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure')
-      timeout-minutes: 2
-      shell: bash
+    - name: Fixture lifecycle failure
+      if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
       run: |
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
-          bash -e -o pipefail -c '
-            mkdir -p "$RUNNER_TEMP/fixture-logs"
-            bash tests/interop/fixtures/diagnostics.sh "$1" 2>&1 |
-              tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
-          ' _ "${{ matrix.broker }}"
+        echo "::error::Fixture lifecycle failed; see session.json and phase logs."
+        exit 1
 
-    - name: Stop fixtures
-      if: always()
+    - name: Emergency fixture teardown
+      if: >-
+        always() &&
+        (steps.session.outcome == 'failure' || steps.session.outcome == 'cancelled') &&
+        steps.session.outputs.infrastructure_failed == ''
       timeout-minutes: 2
-      shell: bash
+      env:
+        BROKER: ${{ matrix.broker }}
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
       run: |
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+        mkdir -p "$INTEROP_LOG_DIR"
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --timeout 110s -- \
           bash -e -o pipefail -c '
-            mkdir -p "$RUNNER_TEMP/fixture-logs"
-            tests/interop/fixtures/down.sh "$1" 2>&1 |
-              tee "$RUNNER_TEMP/fixture-logs/teardown.log"
-          ' _ "${{ matrix.broker }}"
+            tests/interop/fixtures/down.sh "$1" 2>&1 | tee "$2/emergency-teardown.log"
+          ' _ "$BROKER" "$INTEROP_LOG_DIR"
 
     - name: Upload fixture logs
       if: always()
@@ -185,8 +165,8 @@ jobs:
   coverage:
     name: Coverage (pinned toolchain)
     runs-on: 'ubuntu-24.04'
-    # Setup 12m + coverage 16m + failure diagnostics/cleanup 4m + uploads 2m + post actions 4m.
-    timeout-minutes: 38
+    # The session enforces the coverage workload deadline and reserves cleanup time.
+    timeout-minutes: 40
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -222,38 +202,34 @@ jobs:
         tool: cargo-llvm-cov@0.9.2
 
     - name: Coverage
-      id: coverage
-      timeout-minutes: 16
-      # Interop tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
-      run: |
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
-          bash -e -o pipefail -c '
-            mkdir -p "$RUNNER_TEMP/fixture-logs"
-            make interop-coverage BROKER=mosquitto 2>&1 |
-              tee "$RUNNER_TEMP/fixture-logs/coverage.log"
-          '
+      id: session
+      timeout-minutes: 22
+      env:
+        BROKER: mosquitto
+        INTEROP_START_TIMEOUT: 300s
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
+      run: exec make interop-coverage
 
-    - name: Collect coverage fixture diagnostics
-      if: failure() && steps.coverage.outcome == 'failure'
-      timeout-minutes: 2
+    - name: Fixture lifecycle failure
+      if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
       run: |
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
-          bash -e -o pipefail -c '
-            mkdir -p "$RUNNER_TEMP/fixture-logs"
-            bash tests/interop/fixtures/diagnostics.sh mosquitto 2>&1 |
-              tee "$RUNNER_TEMP/fixture-logs/diagnostics.log"
-          '
+        echo "::error::Fixture lifecycle failed; see session.json and phase logs."
+        exit 1
 
-    - name: Stop coverage fixtures
-      if: always() && steps.coverage.outcome != 'success'
+    - name: Emergency fixture teardown
+      if: >-
+        always() &&
+        (steps.session.outcome == 'failure' || steps.session.outcome == 'cancelled') &&
+        steps.session.outputs.infrastructure_failed == ''
       timeout-minutes: 2
+      env:
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
       run: |
-        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" -- \
+        mkdir -p "$INTEROP_LOG_DIR"
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --timeout 110s -- \
           bash -e -o pipefail -c '
-            mkdir -p "$RUNNER_TEMP/fixture-logs"
-            tests/interop/fixtures/down.sh mosquitto 2>&1 |
-              tee "$RUNNER_TEMP/fixture-logs/teardown.log"
-          '
+            tests/interop/fixtures/down.sh mosquitto 2>&1 | tee "$1/emergency-teardown.log"
+          ' _ "$INTEROP_LOG_DIR"
 
     - name: Upload coverage fixture logs
       if: always()
