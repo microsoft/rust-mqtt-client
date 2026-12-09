@@ -985,6 +985,45 @@ fi
                 else:
                     self.assertFalse(outcome.exists())
 
+    def test_phase_log_failure_preserves_the_workload_failure(self):
+        log_dir = self.directory / "runner/fixture-logs"
+        for test_status in (0, 23):
+            with self.subTest(test_status=test_status):
+                collision = log_dir / "test.log"
+                if collision.is_dir():
+                    collision.rmdir()
+                self.prepare_session()
+                self.calls.write_text("")
+                self.write_script(self.fixtures / "up.sh", 'mkdir "$SESSION_LOG_DIR/test.log"\n')
+                self.write_script(self.commands / "cargo", f"echo workload-output\nexit {test_status}\n")
+                command, options = self.session_command()
+                options["env"]["SESSION_LOG_DIR"] = str(log_dir)
+                result = subprocess.run(command, **options, capture_output=True, text=True, timeout=8)
+                self.assertEqual(result.returncode, test_status or 1, result.stdout + result.stderr)
+                self.assertIn("workload-output", result.stdout)
+                self.assertIn("teardown:slow", self.calls.read_text())
+                evidence = json.loads((log_dir / "session.json").read_text())
+                self.assertEqual(evidence["exit_code"], result.returncode)
+
+    def test_closed_stderr_does_not_replace_the_workload_exit(self):
+        for close_stdout in (False, True):
+            with self.subTest(close_stdout=close_stdout):
+                self.prepare_session()
+                self.calls.write_text("")
+                self.write_script(self.commands / "cargo", "exit 23\n")
+                command, options = self.session_command()
+                process = subprocess.Popen(command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                process.stderr.close()
+                process.stderr = None
+                if close_stdout:
+                    process.stdout.close()
+                    process.stdout = None
+                process.communicate(timeout=8)
+                self.assertEqual(process.returncode, 23)
+                self.assertIn("teardown:slow", self.calls.read_text())
+                evidence = json.loads((self.directory / "runner/fixture-logs/session.json").read_text())
+                self.assertEqual(evidence["exit_code"], 23)
+
     def test_make_coverage_uses_its_shared_budget_for_startup(self):
         self.prepare_session()
         self.write_script(self.fixtures / "up.sh", 'sleep 0.3\necho startup >>"$CALLS"\n')

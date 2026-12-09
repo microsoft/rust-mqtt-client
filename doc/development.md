@@ -140,6 +140,8 @@ normal completion or recovery to confirm that the session is quiescent.
 Failed publication cannot leave a success outcome. The outcome describes the
 completed lifecycle; a later Actions job cancellation does not retroactively
 change work that already finished.
+Logging errors cannot replace a known workload failure; a logging error still
+fails a run whose workload otherwise succeeded.
 Abnormally terminated phase supervisors have their adopted work stopped and
 reaped before diagnostics or teardown; already-running fixture processes are
 retained until teardown. Emergency cleanup completes teardown before reporting

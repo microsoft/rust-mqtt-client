@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from run_command import children, enable_subreaper, reap_children, seconds, terminate_children
+from run_command import children, enable_subreaper, reap_children, report_error, seconds, terminate_children
 
 
 FIXTURES = Path(__file__).resolve().parent
@@ -40,7 +40,7 @@ class InteropSession:
                 self.interrupted = 143
         if self.owner is None or self.interrupted:
             self.interrupted = 143
-            print("error: Interop caller exited before startup", file=sys.stderr)
+            report_error("error: Interop caller exited before startup")
         self.deadline = (
             time.monotonic() + arguments.timeout if arguments.mode == "coverage" else None
         )
@@ -139,7 +139,7 @@ class InteropSession:
         status = self.cancellation() if interruptible else 0
         self.announce(f"\n[interop:{name}] starting")
         if not status and duration <= 0:
-            print(f"error: Interop deadline expired before {name}", file=sys.stderr)
+            report_error(f"error: Interop deadline expired before {name}")
             status = 124
         if not status:
             supervisor = [
@@ -148,7 +148,11 @@ class InteropSession:
                 "--kill-after", "5s",
                 *(["--handoff-on-success"] if handoff else []), "--",
                 "bash", "-e", "-o", "pipefail", "-c",
-                '"${@:2}" 2>&1 | tee --output-error=warn-nopipe -- "$1"',
+                'set +e\n'
+                '"${@:2}" 2>&1 | tee --output-error=warn-nopipe -- "$1"\n'
+                'statuses=("${PIPESTATUS[@]}")\n'
+                'if [[ ${statuses[0]} -ne 0 ]]; then exit "${statuses[0]}"; fi\n'
+                'exit "${statuses[1]}"',
                 "_", str(self.args.log_dir / f"{name}.log"),
                 *command,
             ]
@@ -168,7 +172,7 @@ class InteropSession:
                             supervisor, cwd=ROOT, start_new_session=True, pass_fds=(self.lock_file.fileno(),),
                         )
                     except OSError as error:
-                        print(f"error: cannot start Interop {name}: {error}", file=sys.stderr)
+                        report_error(f"error: cannot start Interop {name}: {error}")
                         self.supervision_failed = True
                         status = 1
                     else:
@@ -238,14 +242,14 @@ class InteropSession:
                                 cleanup=True,
                             )
                             if diagnostic_status:
-                                print("error: fixture diagnostics were incomplete", file=sys.stderr)
+                                report_error("error: fixture diagnostics were incomplete")
                     finally:
                         cleanup_status = self.phase(
                             "teardown", 120, [str(FIXTURES / "down.sh"), self.args.broker],
                             cleanup=True, interruptible=False,
                         )
                         if cleanup_status:
-                            print("error: fixture teardown failed", file=sys.stderr)
+                            report_error("error: fixture teardown failed")
             finally:
                 terminate_children(None, 5)
                 if self.deadline is not None:
@@ -322,7 +326,7 @@ def main():
         completed = True
         if session.output_error is not None:
             status = status or 1
-            print(f"Interop console output failed: {session.output_error}", file=sys.stderr)
+            report_error(f"Interop console output failed: {session.output_error}")
     except (OSError, ValueError) as error:
         if isinstance(error, TimeoutError):
             status = 124
@@ -330,7 +334,7 @@ def main():
             status = (session.cancellation() if session is not None else 0) or 143
         else:
             status = status or 1
-        print(f"Interop session failed: {error}", file=sys.stderr)
+        report_error(f"Interop session failed: {error}")
     finally:
         if session is not None:
             try:
@@ -364,8 +368,8 @@ def main():
                     try:
                         destination.unlink(missing_ok=True)
                     except OSError as invalidation_error:
-                        print(f"Interop outcome invalidation failed: {invalidation_error}", file=sys.stderr)
-                print(f"Interop session evidence failed: {error}", file=sys.stderr)
+                        report_error(f"Interop outcome invalidation failed: {invalidation_error}")
+                report_error(f"Interop session evidence failed: {error}")
             finally:
                 session.close()
     return status
