@@ -128,9 +128,10 @@ jobs:
         INTEROP_START_TIMEOUT: ${{ matrix.kubernetes && '720s' || '300s' }}
         INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
       # The runner signals the step PID; Make does not relay PID-directed SIGINT.
+      # Carry that PID through Make so its surviving recipe also detects entrypoint death.
       run: |
         exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
-          make interop-test
+          make interop-test INTEROP_OWNER_PID="$$"
 
     - name: Fixture lifecycle failure
       if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
@@ -213,7 +214,7 @@ jobs:
         INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
       run: |
         exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
-          make interop-coverage
+          make interop-coverage INTEROP_OWNER_PID="$$"
 
     - name: Fixture lifecycle failure
       if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'

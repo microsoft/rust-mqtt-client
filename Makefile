@@ -41,7 +41,7 @@ interop-test:
 	exec python3 -B tests/interop/fixtures/run_interop.py --mode test \
 		--broker "$(BROKER)" --features "$(FEATURES)" --log-dir "$(INTEROP_LOG_DIR)" \
 		--startup-timeout "$(INTEROP_START_TIMEOUT)" --timeout "$(INTEROP_TIMEOUT)" \
-		--parent-pid "$$PPID"
+		--parent-pid "$$PPID" --owner-pid "$${INTEROP_OWNER_PID:-$$PPID}"
 
 
 .PHONY: coverage
@@ -58,7 +58,7 @@ interop-coverage:
 	exec python3 -B tests/interop/fixtures/run_interop.py --mode coverage \
 		--broker "$(BROKER)" --log-dir "$(INTEROP_LOG_DIR)" \
 		--startup-timeout "$(INTEROP_START_TIMEOUT)" --timeout "$(INTEROP_TIMEOUT)" \
-		--parent-pid "$$PPID"
+		--parent-pid "$$PPID" --owner-pid "$${INTEROP_OWNER_PID:-$$PPID}"
 
 
 .PHONY: test-infra

@@ -3,6 +3,7 @@
 # Licensed under the MIT License.
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from run_command import enable_subreaper, reap_children, seconds, terminate_children
+from run_command import children, enable_subreaper, reap_children, seconds, terminate_children
 
 
 FIXTURES = Path(__file__).resolve().parent
@@ -25,15 +26,19 @@ class InteropSession:
         self.interrupted = 0
         self.fixtures_started = False
         self.output_error = None
+        self.supervision_failed = False
         self.phases = []
         self.lock_file = None
         self.owner = None
+        self.entry_owner = None
         if os.getppid() == arguments.parent_pid:
             try:
                 self.owner = os.pidfd_open(arguments.parent_pid)
+                if arguments.owner_pid != arguments.parent_pid:
+                    self.entry_owner = os.pidfd_open(arguments.owner_pid)
             except ProcessLookupError:
                 self.interrupted = 143
-        if self.owner is None:
+        if self.owner is None or self.interrupted:
             self.interrupted = 143
             print("error: Interop caller exited before startup", file=sys.stderr)
         self.deadline = (
@@ -89,7 +94,7 @@ class InteropSession:
             ):
                 raise ValueError("Completed Interop outcome does not match this session")
             self.announce("[interop:cleanup] session completed; emergency teardown not needed")
-            return 0, False
+            return self.cancellation(), False
         try:
             status = self.phase(
                 "emergency-teardown", min(110, max(0, self.recovery_deadline - time.monotonic())),
@@ -97,11 +102,13 @@ class InteropSession:
             )
         finally:
             terminate_children(None, 5)
-        return status, True
+        return self.cancellation() or status, True
 
     def cancellation(self):
+        owners = [owner for owner in (self.owner, self.entry_owner) if owner is not None]
         if not self.interrupted and (
-            os.getppid() != self.args.parent_pid or select.select([self.owner], [], [], 0)[0]
+            self.owner is None or os.getppid() != self.args.parent_pid
+            or select.select(owners, [], [], 0)[0]
         ):
             self.interrupted = 143
         return self.interrupted
@@ -145,30 +152,50 @@ class InteropSession:
                 "_", str(self.args.log_dir / f"{name}.log"),
                 *command,
             ]
-            try:
-                # The phase supervisor retains ownership while reaping after a coordinator crash.
-                process = subprocess.Popen(
-                    supervisor, cwd=ROOT, start_new_session=True, pass_fds=(self.lock_file.fileno(),),
-                )
-            except OSError as error:
-                print(f"error: cannot start Interop {name}: {error}", file=sys.stderr)
-                status = 1
-            else:
-                if name == "startup":
-                    self.fixtures_started = True
-                signalled = False
-                while True:
-                    reap_children(process)
-                    result = process.poll()
-                    if result is not None:
-                        status = result if result >= 0 else 128 - result
-                        break
-                    if interruptible and self.cancellation() and not signalled:
-                        process.terminate()
-                        signalled = True
-                    time.sleep(0.01)
-            if interruptible:
-                status = self.cancellation() or status
+            with ExitStack() as retained_fds:
+                reap_children(None)
+                retained = {}
+                for pid in children():
+                    owner = os.pidfd_open(pid)
+                    retained_fds.callback(os.close, owner)
+                    retained[pid] = owner
+                process = None
+                handed_off = False
+                try:
+                    try:
+                        # The phase supervisor retains ownership while reaping after a coordinator crash.
+                        process = subprocess.Popen(
+                            supervisor, cwd=ROOT, start_new_session=True, pass_fds=(self.lock_file.fileno(),),
+                        )
+                    except OSError as error:
+                        print(f"error: cannot start Interop {name}: {error}", file=sys.stderr)
+                        self.supervision_failed = True
+                        status = 1
+                    else:
+                        if name == "startup":
+                            self.fixtures_started = True
+                        signalled = False
+                        while True:
+                            reap_children(process)
+                            result = process.poll()
+                            if result is not None:
+                                self.supervision_failed |= result < 0
+                                status = result if result >= 0 else 128 - result
+                                break
+                            if interruptible and self.cancellation() and not signalled:
+                                process.terminate()
+                                signalled = True
+                            time.sleep(0.01)
+                    if interruptible:
+                        status = self.cancellation() or status
+                    handed_off = handoff and status == 0
+                finally:
+                    if not handed_off:
+                        reap_children(process)
+                        if any(pid not in retained for pid in children()):
+                            self.supervision_failed = True
+                            status = status or 1
+                        terminate_children(process, 5, retained=retained)
         self.phases.append({"phase": name, "exit_code": status})
         self.announce(f"[interop:{name}] finished (exit {status})")
         return status
@@ -233,8 +260,9 @@ class InteropSession:
 
     def close(self):
         try:
-            if self.owner is not None:
-                os.close(self.owner)
+            for owner in (self.owner, self.entry_owner):
+                if owner is not None:
+                    os.close(owner)
         finally:
             if self.lock_file is not None:
                 self.lock_file.close()
@@ -249,8 +277,10 @@ def main():
     parser.add_argument("--startup-timeout", type=seconds)
     parser.add_argument("--timeout", type=seconds)
     parser.add_argument("--parent-pid", type=int, required=True)
+    parser.add_argument("--owner-pid", type=int)
     args = parser.parse_args()
-    if args.parent_pid <= 0:
+    args.owner_pid = args.owner_pid if args.owner_pid is not None else args.parent_pid
+    if args.parent_pid <= 0 or args.owner_pid <= 0:
         parser.error("A positive caller PID is required")
     if args.mode == "cleanup":
         args.timeout = args.timeout if args.timeout is not None else 270
@@ -317,7 +347,7 @@ def main():
                             if args.mode == "cleanup":
                                 output.write("logs_ready=true\n")
                             else:
-                                infrastructure_failed = any(
+                                infrastructure_failed = session.supervision_failed or any(
                                     phase["exit_code"] and phase["phase"] not in {
                                         "test", "coverage", "coverage-report", "coverage-summary",
                                     }

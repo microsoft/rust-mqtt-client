@@ -1080,6 +1080,159 @@ fi
                         process.kill()
                     process.communicate(timeout=10)
 
+    def test_entry_supervisor_death_cancels_make_owned_work(self):
+        self.prepare_session()
+        active = self.directory / "work.pid"
+        make_pid = self.directory / "make.pid"
+        real_make = shutil.which("make")
+        if real_make is None:
+            self.fail("Make is required for the session ownership regression")
+        self.write_script(
+            self.commands / "make",
+            'echo $$ >"$MAKE_PID_FILE"\nexec "$REAL_MAKE" "$@"\n',
+        )
+        self.write_script(self.commands / "cargo", 'echo $$ >"$ACTIVE_PID"\nexec sleep 30\n')
+        _, options = self.session_command()
+        options["env"].update(ACTIVE_PID=str(active), MAKE_PID_FILE=str(make_pid), REAL_MAKE=real_make)
+        shutil.copy2(FIXTURES.parents[2] / "Makefile", options["cwd"] / "Makefile")
+        entry = subprocess.Popen(
+            ["bash", "-c", 'exec "$@" INTEROP_OWNER_PID="$$"', "_",
+             sys.executable, "-B", str(self.fixtures / "run_command.py"),
+             "--parent-pid", str(os.getpid()), "--kill-after", "150s", "--",
+             "make", "interop-test", "BROKER=slow",
+             f"INTEROP_LOG_DIR={self.directory / 'runner/fixture-logs'}"],
+            **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        )
+        make_owner = None
+        try:
+            deadline = time.monotonic() + 3
+            while not active.exists() or not active.read_text().strip():
+                self.assertLess(time.monotonic(), deadline, "Workload never started")
+                time.sleep(0.01)
+            make_owner = os.pidfd_open(int(make_pid.read_text()))
+            worker = int(active.read_text())
+            entry.kill()
+            entry.wait(timeout=3)
+            outcome = self.directory / "runner/fixture-logs/session.json"
+            deadline = time.monotonic() + 3
+            while not outcome.exists():
+                self.assertLess(time.monotonic(), deadline, "Session ignored entry-supervisor death")
+                time.sleep(0.01)
+            evidence = json.loads(outcome.read_text())
+            self.assertEqual(evidence["exit_code"], 143)
+            self.assertIn("teardown:slow", self.calls.read_text())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker, 0)
+        finally:
+            if make_owner is not None:
+                try:
+                    signal.pidfd_send_signal(make_owner, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                os.close(make_owner)
+            if entry.poll() is None:
+                entry.kill()
+            entry.communicate(timeout=8)
+
+    def test_phase_supervisor_death_reaps_work_without_killing_live_fixtures(self):
+        self.prepare_session()
+        active = self.directory / "work.pid"
+        supervisor_pid = self.directory / "phase.pid"
+        fixture_pid = self.directory / "fixture.pid"
+        self.write_script(
+            self.fixtures / "up.sh",
+            'sleep 30 >/dev/null 2>&1 &\necho "$!" >"$FIXTURE_PID"\n',
+        )
+        cargo = self.commands / "cargo"
+        cargo.write_text(
+            f"#!{sys.executable}\n"
+            "import os,signal,time\nfrom pathlib import Path\n"
+            "shell = os.getppid()\n"
+            "supervisor = Path(f'/proc/{shell}/stat').read_text().split(') ', 1)[1].split()[1]\n"
+            "Path(os.environ['PHASE_PID']).write_text(supervisor)\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "Path(os.environ['ACTIVE_PID']).write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n"
+        )
+        cargo.chmod(0o755)
+        for script, phase in (("diagnostics.sh", "diagnostics"), ("down.sh", "teardown")):
+            self.write_script(
+                self.fixtures / script,
+                'if kill -0 "$(<"$ACTIVE_PID")" 2>/dev/null; then echo overlap; exit 97; fi\n'
+                'kill -0 "$(<"$FIXTURE_PID")" || exit 98\n'
+                + ('kill -TERM "$(<"$FIXTURE_PID")"\n' if phase == "teardown" else "")
+                + f'echo {phase} >>"$CALLS"\n',
+            )
+        command, options = self.session_command()
+        options["env"].update(
+            ACTIVE_PID=str(active), PHASE_PID=str(supervisor_pid), FIXTURE_PID=str(fixture_pid),
+        )
+        coordinator = subprocess.Popen(
+            command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        owners = []
+        try:
+            deadline = time.monotonic() + 3
+            while not active.exists() or not active.read_text().strip():
+                self.assertLess(time.monotonic(), deadline, "Workload never started")
+                time.sleep(0.01)
+            phase_pid = int(supervisor_pid.read_text())
+            self.assertNotEqual(phase_pid, coordinator.pid)
+            self.assertIn(b"run_command.py", Path(f"/proc/{phase_pid}/cmdline").read_bytes())
+            for path in (active, fixture_pid, supervisor_pid):
+                owners.append(os.pidfd_open(int(path.read_text())))
+            signal.pidfd_send_signal(owners[-1], signal.SIGKILL)
+            output, errors = coordinator.communicate(timeout=10)
+            self.assertEqual(coordinator.returncode, 137, output + errors)
+            self.assertNotIn("overlap", output)
+            self.assertEqual(self.calls.read_text().splitlines(), ["diagnostics", "teardown"])
+            for path in (active, fixture_pid):
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(path.read_text()), 0)
+            self.assertIn("infrastructure_failed=true", (self.directory / "outputs").read_text())
+        finally:
+            for owner in owners:
+                try:
+                    signal.pidfd_send_signal(owner, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.close(owner)
+            if coordinator.poll() is None:
+                coordinator.kill()
+            coordinator.communicate(timeout=10)
+
+    def test_emergency_teardown_preserves_cancellation_after_finishing(self):
+        self.prepare_session()
+        ready = self.directory / "cleanup-started"
+        self.write_script(
+            self.fixtures / "down.sh",
+            ': >"$CLEANUP_READY"\nsleep 0.2\necho cleanup-finished >>"$CALLS"\n',
+        )
+        for interruption in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=interruption):
+                ready.unlink(missing_ok=True)
+                self.calls.write_text("")
+                command, options = self.session_command("cleanup", timeout="3s")
+                options["env"]["CLEANUP_READY"] = str(ready)
+                process = subprocess.Popen(command, **options, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    deadline = time.monotonic() + 3
+                    while not ready.exists():
+                        self.assertLess(time.monotonic(), deadline, "Emergency teardown never started")
+                        time.sleep(0.01)
+                    os.kill(process.pid, interruption)
+                    output, errors = process.communicate(timeout=8)
+                    self.assertEqual(process.returncode, 128 + interruption, output + errors)
+                    self.assertEqual(self.calls.read_text().splitlines(), ["cleanup-finished"])
+                    evidence = json.loads((self.directory / "runner/fixture-logs/emergency-cleanup.json").read_text())
+                    self.assertEqual(evidence["exit_code"], process.returncode)
+                    self.assertEqual(evidence["phases"], [{"phase": "emergency-teardown", "exit_code": 0}])
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=8)
+
     def test_make_cancellation_finishes_session_cleanup(self):
         self.prepare_session()
         active = self.directory / "active.pid"

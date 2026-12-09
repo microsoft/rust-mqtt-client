@@ -83,6 +83,8 @@ have separate bounded cleanup budgets. CI retains outer deadlines with cleanup
 and upload headroom.
 Its step entrypoint uses the command supervisor to relay PID-directed
 cancellation through Make immediately, leaving the session time to clean up.
+`INTEROP_OWNER_PID` carries that entrypoint's identity through Make so its death
+also cancels a session whose direct Make parent is still alive.
 Cancellation stops and reaps active work, including optional diagnostics already
 in progress, before teardown. Later signals do not interrupt bounded teardown. Failed
 tests remain failed; cleanup failure also fails an otherwise successful run.
@@ -133,6 +135,10 @@ session lock and rechecks the atomically published outcome before deciding
 whether emergency teardown is needed. Phase supervisors retain the same lock
 while reaping children after coordinator death. Log upload waits for either
 normal completion or recovery to confirm that the session is quiescent.
+Abnormally terminated phase supervisors have their adopted work stopped and
+reaped before diagnostics or teardown; already-running fixture processes are
+retained until teardown. Emergency cleanup completes teardown before reporting
+any cancellation received during that cleanup.
 Runner loss and `SIGKILL` cannot guarantee teardown.
 To inspect running fixtures locally, invoke the
 diagnostics entrypoint with the broker name before stopping them.

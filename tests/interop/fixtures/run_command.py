@@ -53,12 +53,15 @@ def reap_children(process):
             process.returncode = os.waitstatus_to_exitcode(status)
 
 
-def terminate_children(process, grace):
+def terminate_children(process, grace, *, retained=None):
     deadline = time.monotonic() + grace
     signalled = set()
     while True:
         reap_children(process)
-        remaining = children()
+        remaining = [
+            pid for pid in children()
+            if retained is None or pid not in retained or select.select([retained[pid]], [], [], 0)[0]
+        ]
         if not remaining:
             return
         for pid in remaining:
