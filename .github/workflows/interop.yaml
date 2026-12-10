@@ -255,12 +255,14 @@ jobs:
         if-no-files-found: error
         retention-days: 10
 
-  # Scheduled and manual runs have no PR to turn red and no author watching, so surface
-  # failures by opening (or updating) a tracking issue.
+  # Scheduled and manual default-branch runs have no PR to turn red and no author
+  # watching, so surface failures by opening (or updating) a tracking issue.
   notify:
     name: Report Interop failure
     needs: [interop, coverage]
-    if: failure() && github.event_name != 'pull_request' && inputs.dry_run != true
+    if: >-
+      failure() && github.event_name != 'pull_request' && inputs.dry_run != true &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:
@@ -282,7 +284,12 @@ jobs:
     - name: Open or update tracking issue
       env:
         GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
+        if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          echo "::error::Shared failure reports require the exact default-branch ref."
+          exit 1
+        fi
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
           --identity workflow:interop --reporter-job "Report Interop failure" \

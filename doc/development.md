@@ -409,6 +409,9 @@ Scheduled and applicable manual operational triggers remain on their owning
 workflows.
 Standard Build, Interop, and Canary Build accept `dry_run` to suppress failure-issue creation
 without shortening their Rust test workloads or tolerating failures.
+Shared failure-tracking issues are published only by runs on the repository's
+exact, case-sensitive default-branch ref. Checks on other branches, including
+release branches, still run without updating those issues.
 Canary Build does not check links;
 External links has only a scheduled trigger, while Internal links always runs
 offline.

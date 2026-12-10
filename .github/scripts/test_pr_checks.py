@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 
@@ -405,14 +406,54 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn("github.event_name", test)
         self.assertNotIn("python", test.lower())
         self.assertNotIn("metadata.json", test)
-        for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
-            notify = self.workflow(name).split("\n  notify:\n", 1)[1]
-            condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)
+        branch_guard = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml", "fuzz.yaml"):
+            producers, notify = self.workflow(name).split("\n  notify:\n", 1)
+            condition = re.search(r"(?m)^    if: (.+(?:\n      .+)*)$", notify).group(1)
             with self.subTest(workflow=name):
                 self.assertIn("failure()", condition)
-                self.assertIn("github.event_name != 'pull_request'", condition)
-                self.assertIn("inputs.dry_run != true", condition)
+                self.assertIn(branch_guard, condition)
+                self.assertNotIn(branch_guard, producers)
+                if name != "fuzz.yaml":
+                    self.assertIn("github.event_name != 'pull_request'", condition)
+                    self.assertIn("inputs.dry_run != true", condition)
                 self.assertIn("issues: write", notify)
+
+    def test_failure_reporters_check_branch_case_before_calling_publishers(self):
+        publishers = (
+            'python3() { echo "publisher invoked" >&2; }\n'
+            'gh() { echo "publisher invoked" >&2; }\n'
+        )
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml", "fuzz.yaml"):
+            notify = self.workflow(name).split("\n  notify:\n", 1)[1]
+            publishing = notify.split("    - name: Open or update tracking issue\n", 1)[1]
+            self.assertIn("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}", publishing)
+            script = textwrap.dedent(publishing.split("      run: |\n", 1)[1])
+            for default_branch, ref, allowed in (
+                ("main", "refs/heads/main", True),
+                ("main", "refs/heads/Main", False),
+                ("main", "refs/heads/MAIN", False),
+                ("main", "refs/heads/topic", False),
+                ("main", "refs/heads/release/0.1", False),
+                ("main", "refs/tags/main", False),
+                ("Trunk", "refs/heads/Trunk", True),
+                ("Trunk", "refs/heads/trunk", False),
+            ):
+                with self.subTest(workflow=name, default_branch=default_branch, ref=ref):
+                    result = subprocess.run(
+                        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", publishers + script],
+                        env={
+                            **os.environ,
+                            "DEFAULT_BRANCH": default_branch, "GITHUB_REF": ref,
+                            "GITHUB_REPOSITORY": "owner/repository", "GITHUB_RUN_ID": "123",
+                            "CANARY_CHANNEL": "beta", "PRIORITY": "medium", "RUN_URL": "run",
+                        },
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 0 if allowed else 1, result.stdout + result.stderr)
+                    self.assertEqual("publisher invoked" in result.stderr, allowed)
+                    if not allowed:
+                        self.assertIn("::error::", result.stdout)
 
     def test_readme_build_badge_tracks_only_the_standard_schedule(self):
         readme = (SCRIPT.parents[2] / "README.md").read_text()
