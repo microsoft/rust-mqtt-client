@@ -13,8 +13,8 @@ import sys
 
 from github_api import gh
 from issue_reporting import (
-    annotate_failure, ensure_labels, failure_state, latest_failure_state, publish_changed_failure,
-    update_issue_metadata, workflow_authored,
+    annotate_failure, ensure_labels, failure_state, issue_comments, latest_failure_state,
+    publish_changed_failure, update_issue_metadata, workflow_authored,
 )
 
 
@@ -532,14 +532,6 @@ def issue_body(issue, repository):
     )
 
 
-def issue_comments(repository, number):
-    pages = json.loads(gh(
-        "api", "--method", "GET", "--paginate", "--slurp",
-        f"repos/{repository}/issues/{number}/comments", "-f", "per_page=100",
-    ))
-    return list({comment["id"]: comment for page in pages for comment in page}.values())
-
-
 def current_scan(issue, comments):
     if not workflow_authored(issue):
         raise ValueError(f"Tracking issue #{issue['number']} is not workflow-authored")
@@ -621,7 +613,7 @@ def publish_issues(issues, repository):
         else:
             current = matches[0]
         number = str(current["number"])
-        comments = issue_comments(repository, number)
+        comments = issue_comments(gh, repository, number)
         if issue.key == "scan-failure":
             latest_failure_state(current, comments, "dependency-advisory:scan-failure")
         published = current_scan(current, comments)

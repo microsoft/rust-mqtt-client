@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import sys
 
+from github_api import gh
+from issue_reporting import issue_comments
 from report_advisories import (
-    ADVISORY_LABEL, REVIEW_LABEL, REVIEW_WORKFLOW_ID, completed_review, current_scan, gh,
-    issue_comments, review_state, tracking_key, workflow_authored,
+    ADVISORY_LABEL, REVIEW_LABEL, REVIEW_WORKFLOW_ID, completed_review, current_scan,
+    review_state, tracking_key, workflow_authored,
 )
 
 
@@ -48,7 +50,7 @@ def prepare(repository, output, issue_number="", dry_run=False):
         ):
             print(f"Skipping issue #{issue['number']}: not an eligible workflow-created finding.")
             continue
-        comments = issue_comments(repository, issue["number"])
+        comments = issue_comments(gh, repository, issue["number"])
         try:
             published = current_scan(issue, comments)
             state = review_state(published["body"] or "", tracking_key(issue["body"] or ""))
@@ -148,7 +150,7 @@ def finalize(
     for request in queue:
         number = request["issue_number"]
         issue = json.loads(gh("api", f"repos/{repository}/issues/{number}"))
-        comments = issue_comments(repository, number)
+        comments = issue_comments(gh, repository, number)
         published = current_scan(issue, comments)
         current = review_state(published["body"] or "", tracking_key(issue["body"] or ""))
         if current is None:

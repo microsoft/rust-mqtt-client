@@ -33,7 +33,7 @@ class ReviewAdvisoriesTests(unittest.TestCase):
         context.enter_context(redirect_stderr(io.StringIO()))
         context.enter_context(patch.object(review, "gh", side_effect=self.github))
         context.enter_context(patch.object(
-            review, "issue_comments", side_effect=lambda repository, number: self.comments[number],
+            review, "issue_comments", side_effect=lambda _github, repository, number: self.comments[number],
         ))
 
     def github(self, *arguments):

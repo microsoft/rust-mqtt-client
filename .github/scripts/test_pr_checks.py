@@ -103,7 +103,7 @@ class PRSelectionTests(unittest.TestCase):
                 "infrastructure", "links", "advisory_review", "release_preparation",
             }),
             (".github/scripts/report_advisories.py", {
-                "build", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
+                "infrastructure", "links", "advisories", "advisory_review",
             }),
             (".github/scripts/review_advisories.py", {"infrastructure", "links", "advisory_review"}),
             (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
@@ -147,7 +147,7 @@ class PRSelectionTests(unittest.TestCase):
             self.assert_selection(
                 [".github/scripts/report_advisories.py"],
                 {
-                    "build", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
+                    "infrastructure", "links", "advisories", "advisory_review",
                 },
                 trusted_pr=False,
             )

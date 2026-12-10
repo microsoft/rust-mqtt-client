@@ -8,11 +8,11 @@ import os
 from pathlib import Path
 import sys
 
+from github_api import gh
 from issue_reporting import (
-    InvalidFailureState, annotate_failure, ensure_labels, failure_state,
+    InvalidFailureState, annotate_failure, ensure_labels, failure_state, issue_comments,
     latest_failure_state, publish_changed_failure, update_issue_metadata, workflow_authored,
 )
-from report_advisories import gh, issue_comments
 
 
 def scoped_jobs(jobs, reporter):
@@ -128,7 +128,7 @@ def publish(
     issue = opened[0] if opened else max(matches, key=lambda item: item["id"], default=None)
     comments = []
     if issue is not None:
-        comments = issue_comments(repository, issue["number"])
+        comments = issue_comments(gh, repository, issue["number"])
         latest_failure_state(issue, comments, identity)
     ensure_labels(gh, repository, labels)
     details = json.dumps(evidence, sort_keys=True, indent=2)

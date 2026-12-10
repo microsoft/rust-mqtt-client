@@ -17,7 +17,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 import github_api
-from issue_reporting import annotate_failure, ensure_labels, publish_changed_failure, update_issue_metadata
+from issue_reporting import (
+    annotate_failure, ensure_labels, issue_comments, publish_changed_failure, update_issue_metadata,
+)
 import report_workflow_failure as workflow
 
 
@@ -30,6 +32,24 @@ def issue(body, state="open"):
         "user": {"login": "github-actions[bot]"}, "state": state,
         "title": "Workflow failed", "body": body,
     }
+
+
+class IssueCommentTests(unittest.TestCase):
+    def test_paginated_comments_preserve_latest_data_for_duplicate_ids(self):
+        first = {"id": 1, "body": "original"}
+        second = {"id": 2, "body": "second"}
+        updated = {**first, "body": "updated"}
+        third = {"id": 3, "body": "third"}
+        github = Mock(return_value=json.dumps([[first, second], [updated, third]]))
+
+        self.assertEqual(
+            issue_comments(github, "owner/repository", 42),
+            [updated, second, third],
+        )
+        github.assert_called_once_with(
+            "api", "--method", "GET", "--paginate", "--slurp",
+            "repos/owner/repository/issues/42/comments", "-f", "per_page=100",
+        )
 
 
 class FailureCommentTests(unittest.TestCase):

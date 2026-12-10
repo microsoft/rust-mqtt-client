@@ -18,6 +18,14 @@ class InvalidFailureState(ValueError):
         self.identity = identity
 
 
+def issue_comments(github, repository, number):
+    pages = json.loads(github(
+        "api", "--method", "GET", "--paginate", "--slurp",
+        f"repos/{repository}/issues/{number}/comments", "-f", "per_page=100",
+    ))
+    return list({comment["id"]: comment for page in pages for comment in page}.values())
+
+
 def ensure_labels(github, repository, labels):
     if not labels:
         return
