@@ -140,9 +140,14 @@ jobs:
     - name: Open or update tracking issue
       env:
         GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
+        if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          echo "::error::Shared failure reports require the exact default-branch ref."
+          exit 1
+        fi
         title="Fuzzing found a crash"
         body="A scheduled fuzzing run failed, which usually means a target found a crashing input. The minimized reproducer is attached to the run as a \`fuzz-crash-*\` artifact. Run: ${RUN_URL}"
         number="$(

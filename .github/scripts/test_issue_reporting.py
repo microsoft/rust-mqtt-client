@@ -171,7 +171,8 @@ class WorkflowFailureTests(unittest.TestCase):
         self.assertEqual(set(compilers), set(policy))
         producer_name = re.search(r"(?m)^    name: (.+)$", tests.split("\n  test:\n", 1)[1]).group(1)
         reporter_name = re.search(r"(?m)^    name: (.+)$", notify).group(1)
-        command = shlex.split(notify.split("      run: |\n", 1)[1].replace("\\\n", " "))
+        script = notify.split("      run: |\n", 1)[1]
+        command = shlex.split(script[script.index("python3 "):].replace("\\\n", " "))
         self.assertEqual(command[:3], ["python3", "-B", ".github/scripts/report_workflow_failure.py"])
         for channel, conclusion in (("beta", "failure"), ("nightly", "failure"), ("nightly", "success")):
             with self.subTest(channel=channel, conclusion=conclusion):
@@ -436,7 +437,8 @@ class WorkflowFailureTests(unittest.TestCase):
     def test_standard_build_reports_its_failed_matrix_as_one_high_priority_issue(self):
         text = (Path(__file__).parents[1] / "workflows/standard-build-test.yaml").read_text()
         notify = text.split("\n  notify:\n", 1)[1]
-        command = shlex.split(notify.split("      run: |\n", 1)[1].replace("\\\n", " "))
+        script = notify.split("      run: |\n", 1)[1]
+        command = shlex.split(script[script.index("python3 "):].replace("\\\n", " "))
         arguments = [
             "report_workflow_failure.py",
             *[{"$GITHUB_REPOSITORY": "owner/repository", "$GITHUB_RUN_ID": "123"}.get(word, word)

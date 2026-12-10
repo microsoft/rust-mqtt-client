@@ -284,7 +284,12 @@ jobs:
     - name: Open or update tracking issue
       env:
         GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
+        if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          echo "::error::Shared failure reports require the exact default-branch ref."
+          exit 1
+        fi
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
           --identity workflow:interop --reporter-job "Report Interop failure" \
