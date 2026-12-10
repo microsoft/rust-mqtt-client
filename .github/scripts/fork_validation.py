@@ -17,6 +17,8 @@ from github_api import gh
 
 WORKFLOW = "pr.yaml"
 WORKFLOW_PATH = f".github/workflows/{WORKFLOW}"
+APPROVED_WORKFLOW = "approved-fork-ai-validation.yaml"
+APPROVED_WORKFLOW_PATH = f".github/workflows/{APPROVED_WORKFLOW}"
 RESULT_CONTEXT = "Approved fork AI validation"
 GATE_BASE_STEP = "Require every selected workflow at base "
 APPROVAL = re.compile(r"/ok-to-test ([0-9a-f]{40})")
@@ -160,7 +162,7 @@ def authorize(repository, event, dry_run=False):
     branch = validation_branch(number, head, base, comment_id)
     if dry_run:
         print(f"Dry run: would validate PR #{number} at head {head}, base {base}, merge {merge}.")
-        print(f"Would create {branch} and dispatch {WORKFLOW}; no state was changed.")
+        print(f"Would create {branch} and dispatch {APPROVED_WORKFLOW}; no state was changed.")
         return
     prior = api(repository, f"git/matching-refs/heads/ci-approved/pr-{number}/{head}/")
     if any(
@@ -175,7 +177,7 @@ def authorize(repository, event, dry_run=False):
     else:
         api(repository, "git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": merge})
     # Ref creation never executes PR code; the independently dispatched run has its own token.
-    api(repository, f"actions/workflows/{WORKFLOW}/dispatches", "POST", {
+    api(repository, f"actions/workflows/{APPROVED_WORKFLOW}/dispatches", "POST", {
         "ref": branch,
         "inputs": {
             "fork_pr": str(number), "approved_head": head, "approved_base": base,
@@ -219,8 +221,8 @@ def verify_run(repository, run, require_success=True):
     if (
         run["repository"]["id"] != repository_id
         or run["head_repository"]["id"] != repository_id
-        or run["path"] != WORKFLOW_PATH
-        or run["workflow_id"] != api(repository, f"actions/workflows/{WORKFLOW}")["id"]
+        or run["path"] != APPROVED_WORKFLOW_PATH
+        or run["workflow_id"] != api(repository, f"actions/workflows/{APPROVED_WORKFLOW}")["id"]
         or run["actor"]["login"] != "github-actions[bot]"
         or run["head_sha"] != pull["merge_commit_sha"]
     ):
@@ -236,7 +238,7 @@ def verify_run(repository, run, require_success=True):
             raise ValueError("Maintainer authorization is not enough: validation must finish successfully")
         jobs = items(repository, f"actions/runs/{run['id']}/jobs", key="jobs")
         names = [
-            "Validate maintainer authorization", "Approved infrastructure validation",
+            "Validate maintainer authorization", "Approved AI validation",
             *(name for check in required for name in AI_JOBS[check]),
         ]
         for name in names:
@@ -478,6 +480,8 @@ def main():
             raise ValueError("--number and --head must identify the PR snapshot")
         if args.operation == "evidence" and (args.base is None or args.output is None):
             raise ValueError("--base and --output are required for evidence")
+        if args.operation == "dispatch" and args.output is None:
+            raise ValueError("--output is required for dispatch validation")
         if args.operation == "authorize":
             event = json.loads(args.event.read_text())
             dry_run = (
@@ -492,10 +496,16 @@ def main():
                 args.repository, event, dry_run=dry_run,
             )
         elif args.operation == "dispatch":
-            validate_dispatch(
+            pull = validate_dispatch(
                 args.repository, json.loads(args.event.read_text()),
                 os.environ["GITHUB_SHA"], os.environ["GITHUB_REF"],
             )
+            checks = required_ai(args.repository, pull)
+            if not checks:
+                raise ValueError("This PR does not require authenticated AI validation")
+            with args.output.open("a") as output:
+                for check in AI_JOBS:
+                    output.write(f"{check}={str(check in checks).lower()}\n")
         elif args.operation == "inspect":
             pull = pull_snapshot(args.repository, args.number, args.head, dry_run=True)
             print(f"Dry-run authorization inspection: PR #{pull['number']}, "

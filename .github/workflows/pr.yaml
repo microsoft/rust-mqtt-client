@@ -2,24 +2,6 @@ name: 'PR'
 
 on:
   pull_request:
-  workflow_dispatch:
-    inputs:
-      fork_pr:
-        description: Original fork PR number (requires a matching maintainer approval)
-        required: true
-        type: string
-      approved_head:
-        description: Full approved fork head SHA
-        required: true
-        type: string
-      approved_base:
-        description: Full approved target-base SHA
-        required: true
-        type: string
-      approval_comment:
-        description: ID of the maintainer's unedited /ok-to-test comment
-        required: true
-        type: string
   # Retain post-merge checking without giving the reusable workflows duplicate triggers.
   push:
     branches: [main, 'release/**']
@@ -32,53 +14,8 @@ permissions:
   contents: read
 
 jobs:
-  authorization:
-    name: Validate maintainer authorization
-    # A skipped prerequisite also skips ordinary reusable calls downstream.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-    steps:
-    - name: Validate the coordinator execution mode
-      run: |
-        case "$GITHUB_EVENT_NAME" in
-          pull_request|push)
-            echo "Ordinary CI; fork AI evidence is enforced by the final required gate."
-            ;;
-          workflow_dispatch)
-            echo "Approved dispatch; require exact maintainer authorization below."
-            ;;
-          *)
-            echo "::error::Unsupported coordinator event: $GITHUB_EVENT_NAME"
-            exit 1
-            ;;
-        esac
-
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      if: github.event_name == 'workflow_dispatch'
-      with:
-        ref: ${{ github.event.repository.default_branch }}
-        persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      if: github.event_name == 'workflow_dispatch'
-      with:
-        python-version-file: .python-version
-    - name: Verify the exact approved snapshot using protected policy code
-      if: github.event_name == 'workflow_dispatch'
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        python3 -B .github/scripts/fork_validation.py dispatch \
-          --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_PATH"
-
   changes:
     name: Select required checks
-    needs: authorization
-    if: >-
-      !cancelled() && needs.authorization.result == 'success'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     cache-mode: none
@@ -119,10 +56,10 @@ jobs:
     - name: Select PR validation workflows
       id: select
       env:
-        EVENT_NAME: ${{ github.event_name == 'workflow_dispatch' && 'pull_request' || github.event_name }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.approved_base || github.event.before }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.approved_head || github.sha }}
-        TRUSTED_PR: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        TRUSTED_PR: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       run: |
         python3 .github/scripts/pr_checks.py select \
           --event "$EVENT_NAME" \
@@ -207,7 +144,7 @@ jobs:
   advisory_review_self:
     name: Advisory risk review dry run
     needs: changes
-    if: needs.changes.outputs.advisory_review == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: needs.changes.outputs.advisory_review == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
       issues: write
@@ -223,7 +160,7 @@ jobs:
   release_preparation_self:
     name: Release preparation dry run
     needs: changes
-    if: needs.changes.outputs.release_preparation == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: needs.changes.outputs.release_preparation == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: write
       actions: read
@@ -241,8 +178,8 @@ jobs:
     uses: ./.github/workflows/fork-validation.yaml
     with:
       dry_run: true
-      pull_request: ${{ format('{0}', github.event.pull_request.number || inputs.fork_pr) }}
-      head_sha: ${{ github.event.pull_request.head.sha || inputs.approved_head }}
+      pull_request: ${{ format('{0}', github.event.pull_request.number) }}
+      head_sha: ${{ github.event.pull_request.head.sha }}
     permissions:
       contents: write
       actions: write
@@ -252,8 +189,8 @@ jobs:
       issues: write
 
   required:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'Approved infrastructure validation' || 'Required PR checks' }}
-    needs: [authorization, changes, static, build, interop, infrastructure, links, canary_self, advisories, advisory_review_self, release_preparation_self, fork_authorization_self]
+    name: Required PR checks
+    needs: [changes, static, build, interop, infrastructure, links, canary_self, advisories, advisory_review_self, release_preparation_self, fork_authorization_self]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -290,9 +227,8 @@ jobs:
           --head "$HEAD_SHA" --base "$BASE_SHA" \
           --output "$RUNNER_TEMP/authorized-ai.json"
 
-    - name: Require every selected workflow at base ${{ github.event.pull_request.base.sha || inputs.approved_base || github.event.before }}
+    - name: Require every selected workflow at base ${{ github.event.pull_request.base.sha || github.event.before }}
       env:
-        AUTHORIZATION_RESULT: ${{ needs.authorization.result }}
         SELECTION_RESULT: ${{ needs.changes.result }}
         STATIC_REQUIRED: ${{ needs.changes.outputs.static }}
         BUILD_REQUIRED: ${{ needs.changes.outputs.build }}
@@ -316,7 +252,6 @@ jobs:
         FORK_AUTHORIZATION_RESULT: ${{ needs.fork_authorization_self.result }}
         EXTERNAL_AI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (needs.changes.outputs.advisory_review == 'true' || needs.changes.outputs.release_preparation == 'true') }}
       run: |
-        test "$AUTHORIZATION_RESULT" = success
         authorization=()
         if [ "$EXTERNAL_AI_REQUIRED" = true ]; then
           authorization=(--authorized-checks "$RUNNER_TEMP/authorized-ai.json")
@@ -344,24 +279,3 @@ jobs:
           --fork-authorization "$FORK_AUTHORIZATION_REQUIRED" \
           --fork-authorization-result "$FORK_AUTHORIZATION_RESULT" \
           "${authorization[@]}"
-
-  completion:
-    name: Request protected completion
-    needs: [authorization, required]
-    if: >-
-      always() && github.event_name == 'workflow_dispatch' &&
-      needs.authorization.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-    - name: Dispatch protected completion on the default branch
-      env:
-        GH_TOKEN: ${{ github.token }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      run: |
-        gh api --method POST \
-          "repos/$GITHUB_REPOSITORY/actions/workflows/fork-validation.yaml/dispatches" \
-          -f "ref=$DEFAULT_BRANCH" \
-          -f "inputs[completion_run_id]=$GITHUB_RUN_ID"

@@ -24,7 +24,8 @@ PRs execute them directly. Fork PRs skip these calls and need verified results
 from a maintainer-approved same-repository run for the approved PR head and base.
 That proof satisfies only the selected, skipped AI requirements; the original
 fork's other selected validators must still pass independently.
-The coordinator's manual entrypoint is reserved for this approval flow.
+The dedicated approved-fork workflow runs only those AI validators; ordinary
+checks remain in the original PR run.
 
 ```mermaid
 flowchart LR
@@ -52,9 +53,15 @@ flowchart LR
     SELECT -.->|if selected| INFRA
     SELECT -.->|if selected| ADVISORIES
     SELECT -.->|if selected| CANARY
-    SELECT -.->|if selected| RISK
-    SELECT -.->|if selected| RELEASE
+    SELECT -.->|same-repo; if selected| RISK
+    SELECT -.->|same-repo; if selected| RELEASE
     SELECT -.->|if selected| FORKTEST
+
+    APPROVAL("Maintainer /ok-to-test<br/>exact head") --> AUTHORIZE[["Fork authorization<br/>protected policy"]]
+    AUTHORIZE -->|approved immutable merge| APPROVED[["Approved fork<br/>AI validation"]]
+    APPROVED -.->|selected PR-version dry run| RISK
+    APPROVED -.->|selected PR-version dry run| RELEASE
+    APPROVED -.->|verified head/base evidence| GATE
 
     LINKS --> GATE{"Required PR checks"}
     STATIC --> GATE
@@ -99,6 +106,7 @@ Sources: [PR coordinator](../.github/workflows/pr.yaml),
 [advisories](../.github/workflows/advisories.yaml),
 [risk review](../.github/workflows/advisory-risk-review.md),
 [release preparation](../.github/workflows/release-preparation.md),
+[approved fork AI validation](../.github/workflows/approved-fork-ai-validation.yaml),
 [fork authorization](../.github/workflows/fork-validation.yaml).
 
 ## 2. Non-PR triggers and execution

@@ -14,6 +14,7 @@ import sys
 ROUTING_INPUTS = {
     ".github/workflows/pr.yaml", ".github/scripts/pr_checks.py",
     ".github/workflows/fork-validation.yaml", ".github/scripts/fork_validation.py",
+    ".github/workflows/approved-fork-ai-validation.yaml",
 }
 AI_CHECKS = {"advisory_review", "release_preparation"}
 CHECKS = {

@@ -41,7 +41,7 @@ class ForkValidationTests(unittest.TestCase):
         }
         self.branch = approval.validation_branch(17, HEAD, BASE, 29)
         self.run = {
-            "id": 101, "workflow_id": 9, "path": ".github/workflows/pr.yaml",
+            "id": 101, "workflow_id": 19, "path": ".github/workflows/approved-fork-ai-validation.yaml",
             "head_branch": self.branch, "head_sha": MERGE, "event": "workflow_dispatch",
             "repository": {"id": 42}, "head_repository": {"id": 42},
             "actor": {"login": "github-actions[bot]"},
@@ -50,7 +50,7 @@ class ForkValidationTests(unittest.TestCase):
         self.jobs = [
             {"id": index, "name": name, "conclusion": "success"}
             for index, name in enumerate((
-                "Validate maintainer authorization", "Approved infrastructure validation",
+                "Validate maintainer authorization", "Approved AI validation",
                 *(name for names in approval.AI_JOBS.values() for name in names),
             ), 1)
         ]
@@ -115,6 +115,8 @@ class ForkValidationTests(unittest.TestCase):
             return {"permission": self.permission}
         if endpoint == "actions/workflows/pr.yaml":
             return {"id": 9}
+        if endpoint == "actions/workflows/approved-fork-ai-validation.yaml":
+            return {"id": 19}
         if endpoint == "actions/runs/101":
             return deepcopy(self.run)
         if endpoint == "actions/runs/202":
@@ -155,7 +157,7 @@ class ForkValidationTests(unittest.TestCase):
             "git/refs", "POST", {"ref": f"refs/heads/{self.branch}", "sha": MERGE},
         ))
         self.assertEqual(self.mutations[1], (
-            "actions/workflows/pr.yaml/dispatches", "POST", {
+            "actions/workflows/approved-fork-ai-validation.yaml/dispatches", "POST", {
                 "ref": self.branch,
                 "inputs": {
                     "fork_pr": "17", "approved_head": HEAD, "approved_base": BASE,
@@ -281,6 +283,64 @@ class ForkValidationTests(unittest.TestCase):
                 approval.validate_dispatch(REPOSITORY, event, sha, ref)
         self.assertEqual(self.mutations, [])
 
+    def test_cli_dispatch_selects_only_required_ai_jobs_after_validating_the_snapshot(self):
+        for path, selected in (
+            (".github/scripts/github_api.py", {
+                "advisory_review": "true", "release_preparation": "true",
+            }),
+            (".github/scripts/review_advisories.py", {
+                "advisory_review": "true", "release_preparation": "false",
+            }),
+            (".github/scripts/prepare_release.py", {
+                "advisory_review": "false", "release_preparation": "true",
+            }),
+        ):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
+                self.files = [{"filename": path}]
+                event = Path(directory) / "event.json"
+                output = Path(directory) / "output"
+                event.write_text(json.dumps({"inputs": {
+                    "fork_pr": "17", "approved_head": HEAD,
+                    "approved_base": BASE, "approval_comment": "29",
+                }}))
+                with patch.dict(os.environ, {
+                    "GITHUB_SHA": MERGE, "GITHUB_REF": f"refs/heads/{self.branch}",
+                }), patch("sys.argv", [
+                    "fork_validation.py", "dispatch", "--repository", REPOSITORY,
+                    "--event", str(event), "--output", str(output),
+                ]):
+                    self.assertEqual(approval.main(), 0)
+                self.assertEqual(
+                    dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                    selected,
+                )
+        self.assertEqual(self.mutations, [])
+
+    def test_cli_dispatch_does_not_select_jobs_for_an_invalid_ref_or_no_ai_requirement(self):
+        for ref, path, message in (
+            ("refs/heads/main", ".github/scripts/github_api.py", "approved PR snapshot"),
+            (f"refs/heads/{self.branch}", "doc/development.md", "does not require"),
+        ):
+            with self.subTest(ref=ref, path=path), tempfile.TemporaryDirectory() as directory:
+                self.files = [{"filename": path}]
+                event = Path(directory) / "event.json"
+                output = Path(directory) / "output"
+                event.write_text(json.dumps({"inputs": {
+                    "fork_pr": "17", "approved_head": HEAD,
+                    "approved_base": BASE, "approval_comment": "29",
+                }}))
+                errors = io.StringIO()
+                with patch.dict(os.environ, {
+                    "GITHUB_SHA": MERGE, "GITHUB_REF": ref,
+                }), patch("sys.argv", [
+                    "fork_validation.py", "dispatch", "--repository", REPOSITORY,
+                    "--event", str(event), "--output", str(output),
+                ]), redirect_stderr(errors):
+                    self.assertEqual(approval.main(), 1)
+                self.assertIn(message, errors.getvalue())
+                self.assertFalse(output.exists())
+        self.assertEqual(self.mutations, [])
+
     def test_evidence_is_read_only_and_requires_all_selected_real_ai_jobs(self):
         self.assertEqual(approval.evidence(REPOSITORY, 17, HEAD, BASE), {
             "run_id": 101, "checks": ["advisory_review", "release_preparation"],
@@ -314,6 +374,7 @@ class ForkValidationTests(unittest.TestCase):
             ("head_sha", "d" * 40), ("actor", {"login": "contributor"}),
             ("repository", {"id": 77}), ("head_repository", {"id": 77}),
             ("path", ".github/workflows/fake.yaml"), ("workflow_id", 10),
+            ("path", ".github/workflows/pr.yaml"), ("workflow_id", 9),
             ("created_at", "2026-12-01T09:00:00Z"),
             ("conclusion", "failure"), ("status", "in_progress"),
         ):
@@ -477,14 +538,20 @@ class ForkValidationTests(unittest.TestCase):
         approval.complete(REPOSITORY, self.run["id"])
         proof = approval.evidence(REPOSITORY, 17, HEAD, BASE)
         selected = select_checks([entry["filename"] for entry in self.files])
+        results = {
+            check: "success" if selected[check] and check not in approval.AI_JOBS else "skipped"
+            for check in CHECKS
+        }
         verify_checks(
             "success", {check: str(selected[check]).lower() for check in CHECKS},
-            {
-                check: "success" if selected[check] and check not in approval.AI_JOBS else "skipped"
-                for check in CHECKS
-            },
+            results,
             authorized_checks=proof["checks"],
         )
+        with self.assertRaisesRegex(ValueError, "Infrastructure validation did not match"):
+            verify_checks(
+                "success", {check: str(selected[check]).lower() for check in CHECKS},
+                {**results, "infrastructure": "skipped"}, authorized_checks=proof["checks"],
+            )
         self.assertTrue(all(
             endpoint.startswith(("git/refs", "actions/workflows/", "actions/jobs/", "issues/", "statuses/"))
             for endpoint, _, _ in self.mutations
