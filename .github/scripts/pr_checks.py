@@ -33,7 +33,7 @@ BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "
 PACKAGE_INPUTS = {".gitignore", ".gitattributes"}
 FAILURE_REPORT_INPUTS = {
     ".github/scripts/issue_reporting.py", ".github/scripts/report_workflow_failure.py",
-    ".github/scripts/github_api.py",
+    ".github/scripts/github_api.py", ".github/scripts/report_advisories.py",
 }
 STATIC_INPUTS = {
     ".github/workflows/static-checks.yaml",
