@@ -72,34 +72,38 @@ async fn connect_and_expect_application_disconnect(
 /// Verifies that TLS accepts a server certificate signed by the configured trusted CA.
 #[tokio::test]
 async fn tls_accepts_trusted_server_certificate() {
-    connect_and_expect_application_disconnect(
-        ConnectionTransportType::Tls {
-            hostname: "localhost".to_string(),
-            port: port_from_env(ENV_MQTT_TLS_PORT, TLS_PORT),
-            tls_config: tls_config(),
-        },
-        "transport_tls_trusted",
-    )
-    .await;
+    crate::test_timeout! {
+        connect_and_expect_application_disconnect(
+            ConnectionTransportType::Tls {
+                hostname: "localhost".to_string(),
+                port: port_from_env(ENV_MQTT_TLS_PORT, TLS_PORT),
+                tls_config: tls_config(),
+            },
+            "transport_tls_trusted",
+        )
+        .await;
+    }
 }
 
 /// Verifies that secure WebSocket accepts a server certificate signed by the configured trusted
 /// CA and completes the HTTP Upgrade handshake.
 #[tokio::test]
 async fn secure_websocket_accepts_trusted_server_certificate() {
-    connect_and_expect_application_disconnect(
-        ConnectionTransportType::Ws {
-            request: format!(
-                "wss://localhost:{}/mqtt",
-                port_from_env(ENV_MQTT_WSS_PORT, WSS_PORT)
-            )
-            .into_client_request()
-            .expect("secure WebSocket URL should be valid"),
-            tls_config: Some(tls_config()),
-        },
-        "transport_wss_trusted",
-    )
-    .await;
+    crate::test_timeout! {
+        connect_and_expect_application_disconnect(
+            ConnectionTransportType::Ws {
+                request: format!(
+                    "wss://localhost:{}/mqtt",
+                    port_from_env(ENV_MQTT_WSS_PORT, WSS_PORT)
+                )
+                .into_client_request()
+                .expect("secure WebSocket URL should be valid"),
+                tls_config: Some(tls_config()),
+            },
+            "transport_wss_trusted",
+        )
+        .await;
+    }
 }
 
 /// Verifies that a client certificate accepted by the mTLS fixture can connect and disconnect
@@ -107,21 +111,23 @@ async fn secure_websocket_accepts_trusted_server_certificate() {
 #[tokio::test]
 async fn mutual_tls_connect_disconnect() {
     crate::require_fixture_capability!(FixtureCapability::MutualTls);
-    let connection = connect_with_transport(
-        ConnectionTransportType::Tls {
-            hostname: "localhost".to_string(),
-            port: port_from_env(ENV_MQTT_MTLS_PORT, MTLS_PORT),
-            tls_config: mutual_tls_config(),
-        },
-        None,
-        "transport_mutual_tls",
-        KeepAliveConfig::Infinite,
-    )
-    .await;
-    assert!(matches!(
-        connection.disconnect().await,
-        DisconnectedEvent::ApplicationDisconnect
-    ));
+    crate::test_timeout! {
+        let connection = connect_with_transport(
+            ConnectionTransportType::Tls {
+                hostname: "localhost".to_string(),
+                port: port_from_env(ENV_MQTT_MTLS_PORT, MTLS_PORT),
+                tls_config: mutual_tls_config(),
+            },
+            None,
+            "transport_mutual_tls",
+            KeepAliveConfig::Infinite,
+        )
+        .await;
+        assert!(matches!(
+            connection.disconnect().await,
+            DisconnectedEvent::ApplicationDisconnect
+        ));
+    }
 }
 
 /// Verifies that TLS connection establishment rejects a server certificate whose issuer is not
