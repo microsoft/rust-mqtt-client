@@ -77,6 +77,9 @@ flowchart LR
         AUTH_KEY[["Authenticated AI<br/>workflow self-test"]]
     end
 
+    %% Layout only: keep the legend beside the top validator.
+    AUTH_KEY ~~~~ LINKS
+
     classDef authenticated stroke-width:3px,stroke-dasharray:6 3
     class RISK,RELEASE,AUTH_KEY authenticated
 ```
