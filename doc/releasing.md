@@ -78,7 +78,9 @@ preview job validates the same note format and tag targets as production and
 saves its result in a `release-preparation-preview` artifact with the invocation's
 artifact prefix. The final check
 requires this preview to succeed and both production write jobs to be skipped.
-Authenticated AI validation requires a same-repository PR.
+Authenticated AI validation runs automatically for same-repository PRs.
+Fork PRs can use [maintainer-authorized snapshot validation](development.md#authorizing-a-fork-snapshot)
+to run the same non-publishing AI checks in the upstream repository.
 Every native stack member is validated, not only the top PR. The authored
 prompt is embedded into the generated lock so validation uses the proposed
 instructions rather than the activation job's base checkout. Prompt edits
