@@ -15,29 +15,25 @@ Internal links always runs.
 **Standard Build** is displayed as the **Build** check in the PR coordinator,
 and is the same reusable workflow called by the overnight schedule.
 
-Automation self-validation exercises workflows and their supporting helpers.
+Workflow self-validation exercises each workflow and its supporting helpers.
 PR validation is non-publishing, including ordinary Build, Interop, and advisory checks.
 Write-capable callees receive `dry_run: true`; selected checks remain required.
 
-**Thick dashed borders identify authenticated AI validators.** Same-repository
-PRs execute them directly. Fork PRs skip these calls and need verified results
-from a maintainer-approved same-repository run for the approved PR head and base.
-That proof satisfies only the selected, skipped AI requirements; the original
-fork's other selected validators must still pass independently.
-The dedicated approved-fork workflow runs only those AI validators; ordinary
-checks remain in the original PR run.
-Skipped AI rows in a fork run do not mean optional coverage: the required gate
-explains its blocker and the approved-validation status shows authorization,
-run progress, failure, or verified success.
+The overview shows each workflow selected by the PR coordinator, including
+individual workflow self-tests. Their required results come from the execution
+paths expanded in the second view; authorization arrows stay out of the overview.
 
 ```mermaid
 ---
 config:
   layout: dagre
+  flowchart:
+    wrappingWidth: 240
+    nodeSpacing: 30
+    rankSpacing: 40
 ---
 flowchart LR
-    %% Match the approval path's length so both triggers share an input column.
-    PR("Pull request") ---> SELECT["PR coordinator<br/>Select affected validators"]
+    PR("Pull request") --> SELECT["PR coordinator<br/>Select affected validators"]
 
     subgraph ORDINARY["Ordinary PR validation"]
         LINKS[["Internal links<br/>offline"]]
@@ -47,11 +43,11 @@ flowchart LR
         INFRA[["Infrastructure validation"]]
         ADVISORIES[["Dependency advisories"]]
     end
-    subgraph SELF["Automation self-validation"]
+    subgraph SELF["Workflow self-validation"]
         CANARY[["Canary Build<br/>beta / nightly; latest"]]
         RISK[["Dependency advisory<br/>risk review"]]
         RELEASE[["Release preparation"]]
-        FORKTEST[["Fork infrastructure<br/>authorization"]]
+        FORKTEST[["Fork authorization"]]
     end
 
     SELECT -->|always| LINKS[["Internal links<br/>offline"]]
@@ -61,15 +57,9 @@ flowchart LR
     SELECT -.->|if selected| INFRA
     SELECT -.->|if selected| ADVISORIES
     SELECT -.->|if selected| CANARY
-    SELECT -.->|same-repo; if selected| RISK
-    SELECT -.->|same-repo; if selected| RELEASE
+    SELECT -.->|if selected| RISK
+    SELECT -.->|if selected| RELEASE
     SELECT -.->|if selected| FORKTEST
-
-    APPROVAL("Maintainer /ok-to-test<br/>exact head") --> AUTHORIZE[["Fork authorization<br/>protected policy"]]
-    AUTHORIZE -->|if authorized| APPROVED[["Approved fork<br/>AI validation"]]
-    APPROVED -.->|fork-repo; if selected| RISK
-    APPROVED -.->|fork-repo; if selected| RELEASE
-    APPROVED -.->|verified head/base evidence| GATE
 
     LINKS --> GATE{"Required PR checks"}
     STATIC --> GATE
@@ -83,9 +73,52 @@ flowchart LR
     FORKTEST --> GATE
     GATE --> RESULT("Pass or fail")
 
+    subgraph KEY["Legend"]
+        AUTH_KEY[["Authenticated AI<br/>workflow self-test"]]
+    end
+
     classDef authenticated stroke-width:3px,stroke-dasharray:6 3
-    class RISK,RELEASE authenticated
+    class RISK,RELEASE,AUTH_KEY authenticated
 ```
+
+### AI execution and fork authorization
+
+Both entrypoints run the same selected AI workflows and proposed prompts.
+Same-repository PRs call them automatically. Fork PRs skip those original calls
+and need a maintainer-approved run at the exact approved PR merge.
+
+```mermaid
+---
+config:
+  layout: dagre
+  flowchart:
+    wrappingWidth: 240
+    nodeSpacing: 30
+    rankSpacing: 40
+---
+flowchart TB
+    SAME("Same-repo<br/>PR head") ---->|automatic| AI
+    FORK("Forked repo<br/>PR head") --> AUTHORIZE[["Fork authorization<br/>protected policy"]]
+    AUTHORIZE -->|if authorized by maintainer| APPROVED[["Approved fork<br/>AI validation"]]
+    APPROVED --> AI
+
+    AI["Selected AI workflow dry runs<ul><li>Advisory risk review</li><li>Release preparation</li></ul>"]
+    AI -->|same-repo results| GATE{"Required PR checks"}
+    AI -->|approved-fork results| VERIFY[["Fork completion<br/>protected verification"]]
+    VERIFY -->|verified head/base/run evidence| GATE
+
+    classDef authenticated stroke-width:3px,stroke-dasharray:6 3
+    class AI authenticated
+```
+
+The AI group is an inventory of independent selected workflows, not a chain of
+jobs. The authorization and proof paths attach to the group, not its members.
+Approval alone never satisfies the gate: only successful, verified AI results
+for the approved head and base can satisfy the selected, skipped AI requirements.
+All other selected validators must still pass in the original PR run.
+Skipped AI rows do not mean optional coverage: the required gate explains its
+blocker, and the approved-validation status shows authorization, run progress,
+failure, or verified success.
 
 - Static-only workflow or linter-policy edits need not run the supported build
   matrix. Shared source, build, and package inputs select the appropriate siblings.
