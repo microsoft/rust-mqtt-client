@@ -405,13 +405,17 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn("github.event_name", test)
         self.assertNotIn("python", test.lower())
         self.assertNotIn("metadata.json", test)
-        for name in ("standard-build-test.yaml", "canary-build-test.yaml"):
-            notify = self.workflow(name).split("\n  notify:\n", 1)[1]
-            condition = re.search(r"(?m)^    if: (.+)$", notify).group(1)
+        branch_guard = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+        for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml", "fuzz.yaml"):
+            producers, notify = self.workflow(name).split("\n  notify:\n", 1)
+            condition = re.search(r"(?m)^    if: (.+(?:\n      .+)*)$", notify).group(1)
             with self.subTest(workflow=name):
                 self.assertIn("failure()", condition)
-                self.assertIn("github.event_name != 'pull_request'", condition)
-                self.assertIn("inputs.dry_run != true", condition)
+                self.assertIn(branch_guard, condition)
+                self.assertNotIn(branch_guard, producers)
+                if name != "fuzz.yaml":
+                    self.assertIn("github.event_name != 'pull_request'", condition)
+                    self.assertIn("inputs.dry_run != true", condition)
                 self.assertIn("issues: write", notify)
 
     def test_readme_build_badge_tracks_only_the_standard_schedule(self):
