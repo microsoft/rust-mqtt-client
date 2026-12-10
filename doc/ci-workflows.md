@@ -31,6 +31,10 @@ explains its blocker and the approved-validation status shows authorization,
 run progress, failure, or verified success.
 
 ```mermaid
+---
+config:
+  layout: dagre
+---
 flowchart LR
     %% Match the approval path's length so both triggers share an input column.
     PR("Pull request") ---> SELECT["PR coordinator<br/>Select affected validators"]
