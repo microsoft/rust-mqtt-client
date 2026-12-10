@@ -3,7 +3,9 @@
 # Licensed under the MIT License.
 
 import argparse
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -11,7 +13,7 @@ import re
 import sys
 import time
 
-from pr_checks import select_checks
+from pr_checks import CHECKS, select_checks
 from github_api import gh
 
 
@@ -35,6 +37,23 @@ AI_JOBS = {
         for job in ("prepare", "agent", "detection", "preview", "verify")
     ],
 }
+
+
+class AuthorizationError(ValueError):
+    pass
+
+
+class StaleAuthorizationError(AuthorizationError):
+    pass
+
+
+@dataclass(frozen=True)
+class ValidationBlocker:
+    state: str
+    description: str
+    details: str
+    action: str
+    target_url: str
 
 
 def api(repository, endpoint, method="GET", payload=None):
@@ -67,7 +86,7 @@ def full_sha(value):
 def maintainer(repository, login):
     permission = api(repository, f"collaborators/{login}/permission")["permission"]
     if permission not in {"write", "maintain", "admin"}:
-        raise ValueError("Only a maintainer with repository write access can authorize validation")
+        raise AuthorizationError("Only a maintainer with repository write access can authorize validation")
 
 
 def pull_snapshot(repository, number, head, base=None, dry_run=False):
@@ -75,24 +94,24 @@ def pull_snapshot(repository, number, head, base=None, dry_run=False):
     for attempt in range(5):
         pull = api(repository, f"pulls/{number}")
         if pull["state"] != "open" or pull["base"]["repo"]["full_name"] != repository:
-            raise ValueError("Authorization requires an open PR targeting this repository")
+            raise AuthorizationError("Authorization requires an open PR targeting this repository")
         if pull["head"]["repo"] is None:
-            raise ValueError("The PR's source repository no longer exists")
+            raise AuthorizationError("The PR's source repository no longer exists")
         if not dry_run and pull["head"]["repo"]["id"] == pull["base"]["repo"]["id"]:
-            raise ValueError("Same-repository PRs already have authenticated validation")
+            raise AuthorizationError("Same-repository PRs already have authenticated validation")
         if pull["head"]["sha"] != head:
-            raise ValueError("Approval is stale: the PR head changed; approve the new head again")
+            raise StaleAuthorizationError("Approval is stale: the PR head changed; approve the new head again")
         if base is not None and pull["base"]["sha"] != base:
-            raise ValueError(
+            raise StaleAuthorizationError(
                 "Approval is stale: the PR base changed. Push an updated/rebased head to create a "
                 "fresh PR run, then approve it. Re-running an old job retains its original base."
             )
         if pull["mergeable"] is False:
-            raise ValueError("Resolve the PR's merge conflicts before authorizing validation")
+            raise AuthorizationError("Resolve the PR's merge conflicts before authorizing validation")
         if pull["mergeable"] is True and pull["merge_commit_sha"] is not None:
             break
         if attempt == 4:
-            raise ValueError("GitHub is still computing the test merge; retry validation shortly")
+            raise AuthorizationError("GitHub is still computing the test merge; retry validation shortly")
         print("GitHub is still computing the test merge; retrying the metadata lookup.")
         time.sleep(2)
     full_sha(pull["base"]["sha"])
@@ -100,14 +119,14 @@ def pull_snapshot(repository, number, head, base=None, dry_run=False):
     commit = api(repository, f"git/commits/{merge}")
     parents = [parent["sha"] for parent in commit["parents"]]
     if len(parents) != 2 or parents[1] != head:
-        raise ValueError("GitHub's test merge is not ready for the current PR head and base")
+        raise AuthorizationError("GitHub's test merge is not ready for the current PR head and base")
     if parents[0] != pull["base"]["sha"]:
         comparison = api(repository, f"compare/{pull['base']['sha']}...{parents[0]}")
         if (
             comparison["status"] not in {"ahead", "identical"}
             or comparison["merge_base_commit"]["sha"] != pull["base"]["sha"]
         ):
-            raise ValueError("GitHub's synthesized merge base does not contain the approved target base")
+            raise AuthorizationError("GitHub's synthesized merge base does not contain the approved target base")
     return pull
 
 
@@ -128,12 +147,12 @@ def approval_comment(repository, number, comment_id, head):
     comment = api(repository, f"issues/comments/{comment_id}")
     expected_issue = f"https://api.github.com/repos/{repository}/issues/{number}"
     if comment["issue_url"] != expected_issue:
-        raise ValueError("Approval comment belongs to another PR")
+        raise AuthorizationError("Approval comment belongs to another PR")
     match = APPROVAL.fullmatch(comment["body"].strip())
     if match is None or match[1] != head:
-        raise ValueError("Approval must be an unedited /ok-to-test command for this exact head")
+        raise AuthorizationError("Approval must be an unedited /ok-to-test command for this exact head")
     if comment["created_at"] != comment["updated_at"]:
-        raise ValueError("Edited approval comments are not accepted; post a new command")
+        raise AuthorizationError("Edited approval comments are not accepted; post a new command")
     maintainer(repository, comment["user"]["login"])
     return comment
 
@@ -177,16 +196,25 @@ def authorize(repository, event, dry_run=False):
     else:
         api(repository, "git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": merge})
     # Ref creation never executes PR code; the independently dispatched run has its own token.
-    api(repository, f"actions/workflows/{APPROVED_WORKFLOW}/dispatches", "POST", {
+    dispatched = api(repository, f"actions/workflows/{APPROVED_WORKFLOW}/dispatches", "POST", {
         "ref": branch,
+        "return_run_details": True,
         "inputs": {
             "fork_pr": str(number), "approved_head": head, "approved_base": base,
             "approval_comment": str(comment_id),
         },
     })
+    if not isinstance(dispatched, dict) or type(dispatched.get("workflow_run_id")) is not int \
+            or dispatched["workflow_run_id"] < 1:
+        raise ValueError("GitHub did not return the dispatched validation run ID")
+    run_url = f"https://github.com/{repository}/actions/runs/{dispatched['workflow_run_id']}"
+    publish_result_status(
+        repository, pull, "pending", "Authorized; awaiting AI self-test results", run_url,
+    )
     api(repository, f"issues/{number}/comments", "POST", {
         "body": (
-            f"Maintainer-authorized dry-run validation queued for `{head}` against `{base}`.\n\n"
+            f"Maintainer-authorized dry-run validation queued for `{head}` against `{base}`.\n"
+            f"[Follow the AI self-tests]({run_url}).\n\n"
             "Approval permits validation, not merging or publishing. New commits or a new "
             "base require fresh approval. The required check remains blocked until validation passes."
         ),
@@ -214,7 +242,7 @@ def validate_dispatch(repository, event, sha, ref):
 def verify_run(repository, run, require_success=True):
     match = BRANCH.fullmatch(run["head_branch"])
     if match is None or run["event"] != "workflow_dispatch":
-        raise ValueError("Run is not an approved fork-validation dispatch")
+        raise AuthorizationError("Run is not an approved fork-validation dispatch")
     number, head, base, comment_id = int(match[1]), match[2], match[3], int(match[4])
     pull = pull_snapshot(repository, number, head, base)
     repository_id = pull["base"]["repo"]["id"]
@@ -226,16 +254,16 @@ def verify_run(repository, run, require_success=True):
         or run["actor"]["login"] != "github-actions[bot]"
         or run["head_sha"] != pull["merge_commit_sha"]
     ):
-        raise ValueError("Validation run provenance does not match the authorized repository and snapshot")
+        raise AuthorizationError("Validation run provenance does not match the authorized repository and snapshot")
     comment = approval_comment(repository, number, comment_id, head)
     if run["created_at"] < comment["created_at"]:
-        raise ValueError("Validation ran before the maintainer authorized this snapshot")
+        raise AuthorizationError("Validation ran before the maintainer authorized this snapshot")
     required = required_ai(repository, pull)
     if not required:
-        raise ValueError("Validation run does not cover an authenticated workflow requirement")
+        raise AuthorizationError("Validation run does not cover an authenticated workflow requirement")
     if require_success:
         if run["status"] != "completed" or run["conclusion"] != "success":
-            raise ValueError("Maintainer authorization is not enough: validation must finish successfully")
+            raise AuthorizationError("Maintainer authorization is not enough: validation must finish successfully")
         jobs = items(repository, f"actions/runs/{run['id']}/jobs", key="jobs")
         names = [
             "Validate maintainer authorization", "Approved AI validation",
@@ -244,57 +272,222 @@ def verify_run(repository, run, require_success=True):
         for name in names:
             matching = [job for job in jobs if job["name"] == name]
             if len(matching) != 1 or matching[0]["conclusion"] != "success":
-                raise ValueError(f"Approved validation did not successfully execute {name}")
+                raise AuthorizationError(f"Approved validation did not successfully execute {name}")
         if "release_preparation" in required:
             for name in ("tags", "write_release_notes"):
                 matching = [
                     job for job in jobs if job["name"] == f"Release preparation dry run / {name}"
                 ]
                 if len(matching) != 1 or matching[0]["conclusion"] != "skipped":
-                    raise ValueError("Approved validation unexpectedly executed a production release job")
+                    raise AuthorizationError("Approved validation unexpectedly executed a production release job")
     return pull, required
+
+
+def result_statuses(repository, number, head):
+    return [
+        result for result in items(repository, f"commits/{head}/statuses")
+        if result["context"] == f"{RESULT_CONTEXT} #{number}"
+        and result["creator"] is not None
+        and result["creator"]["login"] == "github-actions[bot]"
+    ]
+
+
+def referenced_run(repository, result):
+    match = (
+        re.fullmatch(
+            rf"https://github\.com/{re.escape(repository)}/actions/runs/([1-9][0-9]*)",
+            result["target_url"],
+        ) if isinstance(result["target_url"], str) else None
+    )
+    if match is None:
+        raise AuthorizationError("The authorization result does not identify a native validation run")
+    return api(repository, f"actions/runs/{match[1]}")
+
+
+def verify_snapshot_run(repository, run, number, head, base, require_success=True):
+    verified, checks = verify_run(repository, run, require_success=require_success)
+    if (
+        verified["number"] != number or verified["head"]["sha"] != head
+        or verified["base"]["sha"] != base
+    ):
+        raise AuthorizationError("The authorized result belongs to another PR snapshot")
+    return checks
 
 
 def authorization_result(repository, number, head, base):
     pull_snapshot(repository, number, head, base)
-    for result in items(repository, f"commits/{head}/statuses"):
-        if (
-            result["context"] != f"{RESULT_CONTEXT} #{number}" or result["state"] != "success"
-            or result["creator"] is None or result["creator"]["login"] != "github-actions[bot]"
-        ):
+    for result in result_statuses(repository, number, head):
+        if result["state"] != "success":
             continue
-        match = (
-            re.fullmatch(
-                rf"https://github\.com/{re.escape(repository)}/actions/runs/([1-9][0-9]*)",
-                result["target_url"],
-            ) if isinstance(result["target_url"], str) else None
-        )
-        if match is None:
-            raise ValueError("The authorization result does not identify a native validation run")
-        run = api(repository, f"actions/runs/{match[1]}")
-        verified, checks = verify_run(repository, run)
-        if (
-            verified["number"] != number or verified["head"]["sha"] != head
-            or verified["base"]["sha"] != base
-        ):
-            raise ValueError("The authorized result belongs to another PR snapshot")
+        run = referenced_run(repository, result)
+        checks = verify_snapshot_run(repository, run, number, head, base)
         print(f"Verified successful authorized AI validation in run {run['id']}.")
         return {
             "run_id": run["id"], "checks": checks,
             "published_at": datetime.fromisoformat(result["created_at"]),
+            "status": result,
         }
     print(f"No successful authorization result is available yet for PR #{number}.")
     return None
 
 
-def evidence(repository, number, head, base):
-    result = authorization_result(repository, number, head, base)
-    if result is None:
-        raise ValueError(
+def publish_result_status(repository, pull, state, description, target_url):
+    number, head, base = pull["number"], pull["head"]["sha"], pull["base"]["sha"]
+    if state != "success":
+        try:
+            verified = authorization_result(repository, number, head, base)
+        except AuthorizationError as error:
+            print(f"Previous AI authorization cannot be reused: {error}", file=sys.stderr)
+        else:
+            if verified is not None:
+                return verified["status"], False
+    previous = next(iter(result_statuses(repository, number, head)), None)
+    if previous is not None and all(
+        previous.get(key) == value
+        for key, value in (("state", state), ("description", description), ("target_url", target_url))
+    ):
+        return previous, False
+    published = api(repository, f"statuses/{head}", "POST", {
+        "state": state, "context": f"{RESULT_CONTEXT} #{number}",
+        "target_url": target_url, "description": description,
+    })
+    return published, True
+
+
+def authorization_blocker(repository, pull, default_url=None):
+    number, head, base = pull["number"], pull["head"]["sha"], pull["base"]["sha"]
+    missing = ValidationBlocker(
+        "pending", "AI self-tests need maintainer /ok-to-test",
+        (
             "Required AI validation has no successful maintainer-authorized run for this head and base. "
             f"A maintainer must post /ok-to-test {head} on PR #{number}."
+        ),
+        f"A maintainer can authorize this revision by posting:\n\n```text\n/ok-to-test {head}\n```",
+        default_url or f"https://github.com/{repository}/pull/{number}",
+    )
+    latest = next(iter(result_statuses(repository, number, head)), None)
+    if latest is None:
+        return missing
+    run = referenced_run(repository, latest)
+    if run["event"] == "pull_request" and latest["state"] == "pending":
+        if (
+            run["path"] != WORKFLOW_PATH or run["head_sha"] != head
+            or run["repository"]["id"] != pull["base"]["repo"]["id"]
+        ):
+            raise AuthorizationError("The pending approval status belongs to another PR run")
+        return missing
+    target_url = f"https://github.com/{repository}/actions/runs/{run['id']}"
+    try:
+        verify_snapshot_run(repository, run, number, head, base, require_success=False)
+        if run["status"] == "completed":
+            if run["conclusion"] != "success":
+                return ValidationBlocker(
+                    "failure", "Approved AI self-tests failed",
+                    f"AI validation must finish successfully; this run concluded {run['conclusion']}.",
+                    "Inspect the failed run. Retry it if appropriate, or push a fix and authorize the new snapshot.",
+                    target_url,
+                )
+            verify_snapshot_run(repository, run, number, head, base)
+            return ValidationBlocker(
+                "pending", "AI self-tests finished; verifying results",
+                "The approved run succeeded but its protected completion has not published verified evidence yet.",
+                "Wait for protected result verification and the automatic required-gate retry.",
+                target_url,
+            )
+    except StaleAuthorizationError as error:
+        return ValidationBlocker(
+            "pending", "AI approval is stale for this PR snapshot", str(error),
+            f"Authorize the current revision with a new comment:\n\n```text\n/ok-to-test {head}\n```",
+            target_url,
         )
-    return {key: result[key] for key in ("run_id", "checks")}
+    except AuthorizationError as error:
+        return ValidationBlocker(
+            "failure", "AI self-test results could not be verified", str(error),
+            "Inspect the linked run and protected controller. A status label alone cannot satisfy the gate.",
+            target_url,
+        )
+    return ValidationBlocker(
+        "pending", "Authorized; awaiting AI self-test results",
+        "This snapshot is authorized, but its AI validation has not finished successfully.",
+        "Follow the approved run. No additional approval is needed unless the PR head or base changes.",
+        target_url,
+    )
+
+
+def write_gate_summary(text):
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+            summary.write(text + "\n")
+
+
+def report_gate_blocker(blocker, head, base, checks):
+    title = blocker.description.replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
+    message = blocker.details.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::error title={title}::{message}")
+    labels = ", ".join(CHECKS[check] for check in checks) or "See the selected PR validators"
+    write_gate_summary(
+        f"## {blocker.description}\n\n"
+        f"**Required AI tests:** {labels}\n\n"
+        f"**PR head:** `{head}`  \n**PR base:** `{base}`\n\n"
+        f"<pre>{escape(blocker.details)}</pre>\n\n{blocker.action}\n\n"
+        f"[Inspect validation]({blocker.target_url}).\n\n"
+        "AI jobs in the original fork run are skipped by design, not optional. "
+        "A separate same-repository run must pass; approval alone cannot make this gate pass.\n"
+    )
+
+
+def evidence(repository, number, head, base):
+    full_sha(head)
+    full_sha(base)
+    checks = []
+    try:
+        try:
+            result = authorization_result(repository, number, head, base)
+        except AuthorizationError as error:
+            print(f"AI authorization has not been accepted: {error}", file=sys.stderr)
+            result = None
+        if result is not None:
+            labels = ", ".join(CHECKS[check] for check in result["checks"])
+            write_gate_summary(
+                f"## AI self-tests validated\n\n{labels} passed for head `{head}` and base `{base}`.\n\n"
+                f"[Approved validation run](https://github.com/{repository}/actions/runs/{result['run_id']}). "
+                "The skipped AI jobs in this fork run are satisfied only by this verified evidence; "
+                "every ordinary selected validator must still pass.\n"
+            )
+            return {key: result[key] for key in ("run_id", "checks")}
+        pull = pull_snapshot(repository, number, head, base)
+        checks = required_ai(repository, pull)
+        blocker = authorization_blocker(repository, pull)
+    except StaleAuthorizationError as error:
+        blocker = ValidationBlocker(
+            "pending", "AI approval is stale for this PR snapshot", str(error),
+            "Push an updated/rebased head to create a fresh PR run, then authorize its current full head SHA.",
+            f"https://github.com/{repository}/pull/{number}",
+        )
+    except AuthorizationError as error:
+        blocker = ValidationBlocker(
+            "failure", "AI self-test results could not be verified", str(error),
+            "Inspect the protected controller and validation results before retrying.",
+            f"https://github.com/{repository}/pull/{number}",
+        )
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        blocker = ValidationBlocker(
+            "failure", "Cannot check AI self-test authorization", str(error),
+            "Resolve the metadata/API or tooling error; another approval is not a substitute.",
+            f"https://github.com/{repository}/pull/{number}",
+        )
+        report_gate_blocker(blocker, head, base, checks)
+        raise
+    report_gate_blocker(blocker, head, base, checks)
+    raise AuthorizationError(blocker.details)
+
+
+def gate_has_base(job, base):
+    return [
+        step["name"].removeprefix(GATE_BASE_STEP)
+        for step in job.get("steps", [])
+        if step["name"].startswith(GATE_BASE_STEP)
+    ] == [base]
 
 
 def retry_gate(repository, source, job, pull, published_at, dry_run):
@@ -322,12 +515,7 @@ def retry_gate(repository, source, job, pull, published_at, dry_run):
         or job["conclusion"] != "failure"
     ):
         raise ValueError("The original required job does not match the failed PR check")
-    captured_bases = [
-        step["name"].removeprefix(GATE_BASE_STEP)
-        for step in job.get("steps", [])
-        if step["name"].startswith(GATE_BASE_STEP)
-    ]
-    if captured_bases != [pull["base"]["sha"]]:
+    if not gate_has_base(job, pull["base"]["sha"]):
         print(
             f"Not retrying original run {source['id']}: its captured base is not verifiably "
             "current. Push an updated/rebased head to create a fresh PR run, then approve it. "
@@ -371,10 +559,11 @@ def reconcile_original(repository, source, dry_run):
         if not required_ai(repository, pull):
             print(f"PR #{number} does not require authenticated AI validation.")
             continue
-        result = authorization_result(repository, number, source["head_sha"], pull["base"]["sha"])
-        if result is None:
-            print(f"PR #{number} remains blocked awaiting maintainer authorization.")
-            continue
+        try:
+            result = authorization_result(repository, number, source["head_sha"], pull["base"]["sha"])
+        except AuthorizationError as error:
+            print(f"AI authorization has not been accepted: {error}", file=sys.stderr)
+            result = None
         jobs = items(repository, f"actions/runs/{source['id']}/jobs", key="jobs")
         gates = [
             job for job in jobs if job["name"] == "Required PR checks" and job["conclusion"] == "failure"
@@ -383,6 +572,23 @@ def reconcile_original(repository, source, dry_run):
             raise ValueError("Original run has ambiguous failed required gates")
         if not gates:
             print(f"Original run {source['id']} has no failed required gate to retry.")
+            continue
+        if result is None:
+            target_url = f"https://github.com/{repository}/actions/runs/{source['id']}"
+            if not gate_has_base(gates[0], pull["base"]["sha"]):
+                blocker = ValidationBlocker(
+                    "pending", "PR snapshot changed; fresh AI authorization required",
+                    "The failed PR run does not have a verifiably current base.",
+                    "Push an updated/rebased head to create a fresh PR run, then authorize that revision.",
+                    target_url,
+                )
+            else:
+                blocker = authorization_blocker(repository, pull, target_url)
+            if not dry_run:
+                publish_result_status(
+                    repository, pull, blocker.state, blocker.description, blocker.target_url,
+                )
+            print(f"PR #{number} remains blocked: {blocker.description}.")
             continue
         if retry_gate(repository, source, gates[0], pull, result["published_at"], dry_run):
             print(f"Reconciled completed original run {source['id']} with its verified authorization.")
@@ -405,24 +611,35 @@ def complete(repository, run_id, dry_run=False):
         time.sleep(2)
         run = api(repository, f"actions/runs/{run_id}")
     number = pull["number"]
+    target_url = f"https://github.com/{repository}/actions/runs/{run_id}"
     if run["conclusion"] != "success":
         if not dry_run:
-            api(repository, f"issues/{number}/comments", "POST", {
-                "body": (
-                    f"Approved validation failed for `{pull['head']['sha']}`. "
-                    f"[Inspect the run](https://github.com/{repository}/actions/runs/{run_id}). "
-                    "The required check remains blocked; approval does not bypass failures."
-                ),
-            })
-        raise ValueError("The approved validation run did not succeed")
-    verify_run(repository, run)
+            _, changed = publish_result_status(
+                repository, pull, "failure", "Approved AI self-tests failed", target_url,
+            )
+            if changed:
+                api(repository, f"issues/{number}/comments", "POST", {
+                    "body": (
+                        f"Approved validation failed for `{pull['head']['sha']}`. "
+                        f"[Inspect the run]({target_url}). "
+                        "The required check remains blocked; approval does not bypass failures."
+                    ),
+                })
+        raise AuthorizationError("The approved validation run did not succeed")
+    try:
+        verify_run(repository, run)
+    except AuthorizationError:
+        if not dry_run:
+            publish_result_status(
+                repository, pull, "failure", "AI self-test results could not be verified", target_url,
+            )
+        raise
     published_at = datetime.now(timezone.utc)
+    changed = False
     if not dry_run:
-        result = api(repository, f"statuses/{pull['head']['sha']}", "POST", {
-            "state": "success", "context": f"{RESULT_CONTEXT} #{number}",
-            "target_url": f"https://github.com/{repository}/actions/runs/{run_id}",
-            "description": "Approved snapshot and all required AI dry runs verified",
-        })
+        result, changed = publish_result_status(
+            repository, pull, "success", "AI self-tests validated for this head/base", target_url,
+        )
         published_at = datetime.fromisoformat(result["created_at"])
     retried = 0
     for check in items(
@@ -445,17 +662,18 @@ def complete(repository, run_id, dry_run=False):
     if dry_run:
         print(f"Dry run: would re-request {retried} failed gate(s) and report success; no state changed.")
         return
-    api(repository, f"issues/{number}/comments", "POST", {
-        "body": (
-            f"Approved dry-run validation passed for `{pull['head']['sha']}` "
-            f"against `{pull['base']['sha']}`. "
-            f"[Validation run](https://github.com/{repository}/actions/runs/{run_id}).\n\n"
-            f"Re-requested {retried} failed required check(s). New commits or a changed base "
-            "invalidate this approval. If the base changed, push an updated/rebased head to "
-            "create a fresh PR run before approving it; re-running an old job retains its "
-            "original base."
-        ),
-    })
+    if changed:
+        api(repository, f"issues/{number}/comments", "POST", {
+            "body": (
+                f"Approved dry-run validation passed for `{pull['head']['sha']}` "
+                f"against `{pull['base']['sha']}`. "
+                f"[Validation run]({target_url}).\n\n"
+                f"Re-requested {retried} failed required check(s). New commits or a changed base "
+                "invalidate this approval. If the base changed, push an updated/rebased head to "
+                "create a fresh PR run before approving it; re-running an old job retains its "
+                "original base."
+            ),
+        })
     print(f"Approved validation succeeded; re-requested {retried} failed required gate(s).")
 
 

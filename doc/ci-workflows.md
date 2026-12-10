@@ -26,10 +26,14 @@ That proof satisfies only the selected, skipped AI requirements; the original
 fork's other selected validators must still pass independently.
 The dedicated approved-fork workflow runs only those AI validators; ordinary
 checks remain in the original PR run.
+Skipped AI rows in a fork run do not mean optional coverage: the required gate
+explains its blocker and the approved-validation status shows authorization,
+run progress, failure, or verified success.
 
 ```mermaid
 flowchart LR
-    PR("Pull request") --> SELECT["PR coordinator<br/>Select affected validators"]
+    %% Match the approval path's length so both triggers share an input column.
+    PR("Pull request") ---> SELECT["PR coordinator<br/>Select affected validators"]
 
     subgraph ORDINARY["Ordinary PR validation"]
         LINKS[["Internal links<br/>offline"]]
@@ -58,9 +62,9 @@ flowchart LR
     SELECT -.->|if selected| FORKTEST
 
     APPROVAL("Maintainer /ok-to-test<br/>exact head") --> AUTHORIZE[["Fork authorization<br/>protected policy"]]
-    AUTHORIZE -->|approved immutable merge| APPROVED[["Approved fork<br/>AI validation"]]
-    APPROVED -.->|selected PR-version dry run| RISK
-    APPROVED -.->|selected PR-version dry run| RELEASE
+    AUTHORIZE -->|if authorized| APPROVED[["Approved fork<br/>AI validation"]]
+    APPROVED -.->|fork-repo; if selected| RISK
+    APPROVED -.->|fork-repo; if selected| RELEASE
     APPROVED -.->|verified head/base evidence| GATE
 
     LINKS --> GATE{"Required PR checks"}

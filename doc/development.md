@@ -298,6 +298,16 @@ A maintainer must obtain successful same-repository validation; a separate
 commit-scoped authorization flow provides that path below. Fork changes that do
 not select authenticated AI validation retain their ordinary checks.
 
+For a blocked fork, the required gate emits an error annotation and job summary
+with the required AI validators, head/base, and the maintainer's next action.
+The per-PR **Approved fork AI validation** status distinguishes authorization
+needed, authorized/awaiting results, failed validation, and verified success.
+It links the approved run when available; stale snapshots instead explain
+when a fresh PR run and authorization are needed. The original AI jobs stay
+skipped by design. This status is a progress display, not authorization evidence:
+the gate still independently verifies the native run and actual AI results.
+Unchanged progress updates are suppressed rather than generating repeated comments.
+
 ### Authorizing a fork snapshot
 
 After reviewing the **entire current revision**, a maintainer with repository

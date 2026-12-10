@@ -81,15 +81,24 @@ class ForkValidationTests(unittest.TestCase):
         self.comparison_status = "ahead"
         self.refs = []
         self.mutations = []
+        self.dispatch_response = {"workflow_run_id": 101}
+        self.status_created_at = "2026-12-01T10:02:00Z"
         self.api_patch = patch.object(approval, "api", side_effect=self.api)
         self.items_patch = patch.object(approval, "items", side_effect=self.items)
         self.api_patch.start()
         self.items_patch.start()
         self.addCleanup(self.api_patch.stop)
         self.addCleanup(self.items_patch.stop)
-        output = patch("sys.stdout", new=io.StringIO())
+        self.stdout = io.StringIO()
+        output = patch("sys.stdout", new=self.stdout)
         output.start()
         self.addCleanup(output.stop)
+        errors = patch("sys.stderr", new=io.StringIO())
+        errors.start()
+        self.addCleanup(errors.stop)
+        environment = patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""})
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def api(self, repository, endpoint, method="GET", payload=None):
         self.assertEqual(repository, REPOSITORY)
@@ -97,10 +106,12 @@ class ForkValidationTests(unittest.TestCase):
             self.mutations.append((endpoint, method, payload))
             if endpoint == "git/refs":
                 self.refs.append({"ref": payload["ref"], "object": {"sha": payload["sha"]}})
+            if endpoint == "actions/workflows/approved-fork-ai-validation.yaml/dispatches":
+                return deepcopy(self.dispatch_response)
             if endpoint == f"statuses/{HEAD}":
                 result = {
                     **payload, "creator": {"login": "github-actions[bot]"},
-                    "created_at": "2026-12-01T10:02:00Z",
+                    "created_at": self.status_created_at,
                 }
                 self.results.insert(0, result)
                 return deepcopy(result)
@@ -152,6 +163,7 @@ class ForkValidationTests(unittest.TestCase):
         self.fail(f"Unexpected paginated read: {endpoint}")
 
     def test_approval_promotes_only_the_exact_merge_and_dispatches_no_publishing_workflow(self):
+        self.results = []
         approval.authorize(REPOSITORY, self.event)
         self.assertEqual(self.mutations[0], (
             "git/refs", "POST", {"ref": f"refs/heads/{self.branch}", "sha": MERGE},
@@ -159,14 +171,27 @@ class ForkValidationTests(unittest.TestCase):
         self.assertEqual(self.mutations[1], (
             "actions/workflows/approved-fork-ai-validation.yaml/dispatches", "POST", {
                 "ref": self.branch,
+                "return_run_details": True,
                 "inputs": {
                     "fork_pr": "17", "approved_head": HEAD, "approved_base": BASE,
                     "approval_comment": "29",
                 },
             },
         ))
-        self.assertEqual(self.mutations[2][0], "issues/17/comments")
-        self.assertEqual(len(self.mutations), 3)
+        self.assertEqual(self.mutations[2][0], f"statuses/{HEAD}")
+        self.assertEqual(self.mutations[2][2]["state"], "pending")
+        self.assertEqual(self.mutations[2][2]["target_url"], self.results[0]["target_url"])
+        self.assertEqual(self.mutations[3][0], "issues/17/comments")
+        self.assertEqual(len(self.mutations), 4)
+
+    def test_dispatch_must_return_a_native_run_id_before_publishing_progress(self):
+        self.results = []
+        self.dispatch_response = None
+        with self.assertRaisesRegex(ValueError, "dispatched validation run ID"):
+            approval.authorize(REPOSITORY, self.event)
+        self.assertFalse(any(
+            endpoint.startswith(("statuses/", "issues/")) for endpoint, _, _ in self.mutations
+        ))
 
     def test_permission_and_exact_commit_are_checked_before_any_writes(self):
         for permission in ("read", "triage", "none"):
@@ -509,7 +534,10 @@ class ForkValidationTests(unittest.TestCase):
         self.results = []
         self.sources[0]["pull_requests"] = []
         approval.complete(REPOSITORY, 202)
-        self.assertEqual(self.mutations, [])
+        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [f"statuses/{HEAD}"])
+        self.assertEqual(self.results[0]["state"], "pending")
+        self.assertIn("/ok-to-test", self.results[0]["description"])
+        self.mutations.clear()
         approval.complete(REPOSITORY, 101)
         self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
             f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
@@ -563,9 +591,9 @@ class ForkValidationTests(unittest.TestCase):
             approval.complete(REPOSITORY, 101)
         self.assertEqual(
             [endpoint for endpoint, _, _ in self.mutations],
-            ["issues/17/comments"],
+            [f"statuses/{HEAD}", "issues/17/comments"],
         )
-        self.assertIn("remains blocked", self.mutations[0][2]["body"])
+        self.assertIn("remains blocked", self.mutations[-1][2]["body"])
 
     def test_completion_never_retries_another_fork_or_a_still_running_gate(self):
         original = self.sources[0]
@@ -577,11 +605,134 @@ class ForkValidationTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.sources = [{**original, **changes}]
                 self.mutations.clear()
+                self.results = []
                 approval.complete(REPOSITORY, 101)
                 self.assertEqual(
                     [endpoint for endpoint, _, _ in self.mutations],
                     [f"statuses/{HEAD}", "issues/17/comments"],
                 )
+
+    def test_progress_transitions_are_idempotent_and_preserve_the_proof_publication_time(self):
+        self.results = []
+        self.run.update(status="in_progress", conclusion=None)
+        approval.complete(REPOSITORY, 202)
+        count = len(self.mutations)
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(len(self.mutations), count)
+
+        approval.authorize(REPOSITORY, self.event)
+        self.assertEqual(self.results[0]["state"], "pending")
+        self.assertIn("awaiting", self.results[0]["description"])
+        self.assertTrue(self.results[0]["target_url"].endswith("/101"))
+        self.run.update(status="completed", conclusion="failure")
+        with self.assertRaisesRegex(ValueError, "did not succeed"):
+            approval.complete(REPOSITORY, 101)
+        self.assertEqual(self.results[0]["state"], "failure")
+        count = len(self.mutations)
+        with self.assertRaises(ValueError):
+            approval.complete(REPOSITORY, 101)
+        self.assertEqual(len(self.mutations), count)
+
+        self.run["conclusion"] = "success"
+        approval.complete(REPOSITORY, 101)
+        self.assertEqual(self.results[0]["state"], "success")
+        count = len(self.mutations)
+        self.source_jobs[0]["started_at"] = "2026-12-01T10:03:00Z"
+        self.status_created_at = "2026-12-01T10:04:00Z"
+        approval.complete(REPOSITORY, 101)
+        self.assertEqual(len(self.mutations), count)
+        self.assertEqual(self.results[0]["created_at"], "2026-12-01T10:02:00Z")
+
+    def test_progress_does_not_replace_existing_verified_success_for_the_snapshot(self):
+        for state in ("pending", "failure"):
+            with self.subTest(state=state):
+                result, changed = approval.publish_result_status(
+                    REPOSITORY, self.pull, state, "Another validation attempt",
+                    f"https://github.com/{REPOSITORY}/actions/runs/999",
+                )
+                self.assertFalse(changed)
+                self.assertEqual(result["state"], "success")
+        self.assertEqual(self.mutations, [])
+
+    def test_missing_approval_has_an_actionable_gate_annotation_and_summary(self):
+        self.results = []
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                with self.assertRaisesRegex(ValueError, f"/ok-to-test {HEAD}"):
+                    approval.evidence(REPOSITORY, 17, HEAD, BASE)
+            text = summary.read_text()
+        self.assertIn(f"/ok-to-test {HEAD}", text)
+        self.assertIn("Advisory risk review, Release preparation", text)
+        self.assertIn("skipped by design, not optional", text)
+        self.assertIn("::error title=AI self-tests need maintainer /ok-to-test::", self.stdout.getvalue())
+        self.assertEqual(self.mutations, [])
+
+    def test_verified_ai_results_get_a_passing_summary_without_replacing_ordinary_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                result = approval.evidence(REPOSITORY, 17, HEAD, BASE)
+            text = summary.read_text()
+        self.assertEqual(set(result), {"run_id", "checks"})
+        self.assertIn("AI self-tests validated", text)
+        self.assertIn("every ordinary selected validator must still pass", text)
+        self.assertIn(f"https://github.com/{REPOSITORY}/actions/runs/101", text)
+        self.assertNotIn("::error", self.stdout.getvalue())
+        self.assertEqual(self.mutations, [])
+
+    def test_original_stale_run_reports_the_snapshot_problem_without_retry_or_repeated_updates(self):
+        self.results = []
+        self.source_jobs[0]["steps"] = [{"name": f"{approval.GATE_BASE_STEP}{'d' * 40}"}]
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(self.results[0]["state"], "pending")
+        self.assertIn("snapshot changed", self.results[0]["description"])
+        self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [f"statuses/{HEAD}"])
+        approval.complete(REPOSITORY, 202)
+        self.assertEqual(len(self.mutations), 1)
+
+    def test_gate_distinguishes_waiting_failed_and_unpublished_success_without_accepting_status(self):
+        self.results[0]["state"] = "pending"
+        for status, conclusion, expected in (
+            ("in_progress", None, "Authorized; awaiting AI self-test results"),
+            ("completed", "failure", "Approved AI self-tests failed"),
+            ("completed", "success", "AI self-tests finished; verifying results"),
+        ):
+            with self.subTest(status=status, conclusion=conclusion), tempfile.TemporaryDirectory() as directory:
+                self.run.update(status=status, conclusion=conclusion)
+                summary = Path(directory) / "summary"
+                with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                    with self.assertRaises(ValueError):
+                        approval.evidence(REPOSITORY, 17, HEAD, BASE)
+                text = summary.read_text()
+                self.assertIn(expected, text)
+                self.assertIn(f"https://github.com/{REPOSITORY}/actions/runs/101", text)
+                self.assertNotIn("A maintainer can authorize this revision", text)
+        self.assertEqual(self.mutations, [])
+
+    def test_stale_snapshot_reports_fresh_run_instructions_and_read_errors_are_not_approval_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            self.pull["base"]["sha"] = "d" * 40
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                with self.assertRaisesRegex(ValueError, "stale"):
+                    approval.evidence(REPOSITORY, 17, HEAD, BASE)
+            self.assertIn("fresh PR run", summary.read_text())
+            self.assertNotIn(f"```text\n/ok-to-test {HEAD}", summary.read_text())
+
+            summary.unlink()
+            self.pull["base"]["sha"] = BASE
+            self.stdout.seek(0)
+            self.stdout.truncate()
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+                 patch.object(approval, "api", side_effect=RuntimeError("GitHub down\n::notice::unsafe <script>")):
+                with self.assertRaisesRegex(RuntimeError, "GitHub down"):
+                    approval.evidence(REPOSITORY, 17, HEAD, BASE)
+            self.assertIn("Cannot check AI self-test authorization", summary.read_text())
+            self.assertIn("&lt;script&gt;", summary.read_text())
+            self.assertIn("%0A::notice::unsafe", self.stdout.getvalue())
+            self.assertNotIn("\n::notice::unsafe", self.stdout.getvalue())
+        self.assertEqual(self.mutations, [])
 
     def test_cli_forces_no_writes_when_invoked_by_a_pr(self):
         with tempfile.TemporaryDirectory() as directory:
