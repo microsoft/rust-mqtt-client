@@ -87,13 +87,13 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       shell: bash
       run: |
-        compiler="$RUNNER_TEMP/gh-aw-v1.2.2"
+        compiler_version=v1.2.2
+        compiler="$RUNNER_TEMP/gh-aw-$compiler_version"
         mkdir -p "$compiler"
-        gh release download v1.2.2 --repo github/gh-aw \
+        gh release download "$compiler_version" --repo github/gh-aw \
           --pattern linux-amd64 --dir "$compiler"
-        (cd "$compiler" && printf '%s\n' \
-          'c2378d85466d29cdbdfebd0e513557b5cbec18d34f44e7cc00c2fa323687a153  linux-amd64' |
-          sha256sum --check)
+        gh release verify-asset "$compiler_version" "$compiler/linux-amd64" \
+          --repo github/gh-aw
         chmod u+x "$compiler/linux-amd64"
         for artifact in .github/workflows/advisory-risk-review.lock.yml \
           .github/workflows/release-preparation.lock.yml .github/aw/actions-lock.json; do
