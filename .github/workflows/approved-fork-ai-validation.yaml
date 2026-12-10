@@ -1,0 +1,131 @@
+name: Approved fork AI validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      fork_pr:
+        description: Original fork PR number (requires a matching maintainer approval)
+        required: true
+        type: string
+      approved_head:
+        description: Full approved fork head SHA
+        required: true
+        type: string
+      approved_base:
+        description: Full approved target-base SHA
+        required: true
+        type: string
+      approval_comment:
+        description: ID of the maintainer's unedited /ok-to-test comment
+        required: true
+        type: string
+
+concurrency:
+  group: approved-fork-ai-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  authorization:
+    name: Validate maintainer authorization
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      advisory_review: ${{ steps.authorize.outputs.advisory_review }}
+      release_preparation: ${{ steps.authorize.outputs.release_preparation }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+    - name: Verify the exact approved snapshot using protected policy code
+      id: authorize
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 -B .github/scripts/fork_validation.py dispatch \
+          --repository "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_PATH" \
+          --output "$GITHUB_OUTPUT"
+
+  advisory_review_self:
+    name: Advisory risk review dry run
+    needs: authorization
+    if: needs.authorization.outputs.advisory_review == 'true'
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+      pull-requests: write
+      copilot-requests: write
+    uses: ./.github/workflows/advisory-risk-review.lock.yml
+    with:
+      dry_run: true
+      artifact_namespace: advisory-risk-review
+
+  release_preparation_self:
+    name: Release preparation dry run
+    needs: authorization
+    if: needs.authorization.outputs.release_preparation == 'true'
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+      copilot-requests: write
+    uses: ./.github/workflows/release-preparation.lock.yml
+    with:
+      dry_run: true
+      artifact_namespace: release-preparation
+
+  required:
+    name: Approved AI validation
+    needs: [authorization, advisory_review_self, release_preparation_self]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Require every selected AI workflow
+      env:
+        AUTHORIZATION_RESULT: ${{ needs.authorization.result }}
+        ADVISORY_REVIEW_REQUIRED: ${{ needs.authorization.outputs.advisory_review }}
+        ADVISORY_REVIEW_RESULT: ${{ needs.advisory_review_self.result }}
+        RELEASE_PREPARATION_REQUIRED: ${{ needs.authorization.outputs.release_preparation }}
+        RELEASE_PREPARATION_RESULT: ${{ needs.release_preparation_self.result }}
+      run: |
+        test "$AUTHORIZATION_RESULT" = success
+        case "$ADVISORY_REVIEW_REQUIRED:$ADVISORY_REVIEW_RESULT" in
+          true:success|false:skipped) ;;
+          *) echo "::error::Advisory AI validation did not match its selection."; exit 1 ;;
+        esac
+        case "$RELEASE_PREPARATION_REQUIRED:$RELEASE_PREPARATION_RESULT" in
+          true:success|false:skipped) ;;
+          *) echo "::error::Release AI validation did not match its selection."; exit 1 ;;
+        esac
+
+  completion:
+    name: Request protected completion
+    needs: [authorization, required]
+    if: always() && needs.authorization.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+    - name: Dispatch protected completion on the default branch
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        gh api --method POST \
+          "repos/$GITHUB_REPOSITORY/actions/workflows/fork-validation.yaml/dispatches" \
+          -f "ref=$DEFAULT_BRANCH" \
+          -f "inputs[completion_run_id]=$GITHUB_RUN_ID"

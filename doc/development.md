@@ -298,6 +298,16 @@ A maintainer must obtain successful same-repository validation; a separate
 commit-scoped authorization flow provides that path below. Fork changes that do
 not select authenticated AI validation retain their ordinary checks.
 
+For a blocked fork, the required gate emits an error annotation and job summary
+with the required AI validators, head/base, and the maintainer's next action.
+The per-PR **Approved fork AI validation** status distinguishes authorization
+needed, authorized/awaiting results, failed validation, and verified success.
+It links the approved run when available; stale snapshots instead explain
+when a fresh PR run and authorization are needed. The original AI jobs stay
+skipped by design. This status is a progress display, not authorization evidence:
+the gate still independently verifies the native run and actual AI results.
+Unchanged progress updates are suppressed rather than generating repeated comments.
+
 ### Authorizing a fork snapshot
 
 After reviewing the **entire current revision**, a maintainer with repository
@@ -324,9 +334,18 @@ The [authorization controller](../.github/workflows/fork-validation.yaml) loads
 only default-branch policy code. It reads PR/comment/commit metadata, validates
 GitHub's exact test merge and its relationship to the approved head and target
 base, creates an immutable `ci-approved/pr-...` validation branch, and dispatches
-the PR coordinator on that merge. It never checks out or executes fork code
+[approved fork AI validation](../.github/workflows/approved-fork-ai-validation.yaml)
+on that merge. It never checks out or executes fork code
 with the controller's write token. Validation gets separate job tokens and
 enforced dry-run inputs; production tag/release jobs must be skipped.
+
+The PR coordinator has only PR and push entrypoints. Same-repository PRs still
+automatically self-test the proposed AI workflows when their inputs change.
+Fork-head fetching stays in the PR-triggered path. The approved workflow selects
+only required AI checks using protected policy, then calls the proposed AI
+workflows from the approved merge, not their default-branch versions. It does not
+repeat ordinary validation: the original PR gate still requires those checks
+to pass independently for the matching snapshot.
 
 The [protocol implementation](../.github/scripts/fork_validation.py) requires a
 successful same-repository dispatch from the expected workflow and bot, a
@@ -342,7 +361,7 @@ run; the gate follows its run ID and independently verifies provenance and jobs.
 It never accepts the green status itself as proof or depends on the Actions
 run-list search index to discover a newly completed run.
 
-The approved coordinator explicitly dispatches completion on the protected
+The approved AI workflow explicitly dispatches completion on the protected
 default branch using its native run ID. The handler waits for the source run's
 final conclusion with bounded retries, then applies all existing provenance and
 job checks before publishing proof. This does not depend on `workflow_run`

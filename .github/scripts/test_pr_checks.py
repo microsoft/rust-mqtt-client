@@ -51,6 +51,7 @@ class PRSelectionTests(unittest.TestCase):
             (".cargo/config.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
             ("rust-toolchain.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
             (".github/workflows/pr.yaml", set(CHECKS)),
+            (".github/workflows/approved-fork-ai-validation.yaml", set(CHECKS)),
             (".github/scripts/pr_checks.py", set(CHECKS)),
         ):
             with self.subTest(path=path):
