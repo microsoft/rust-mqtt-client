@@ -3,7 +3,7 @@
 This guide describes workflow orchestration, triggers, and shared CI components.
 The linked workflow definitions are authoritative.
 
-**Legend:** rounded nodes are events or outcomes, double-bordered nodes are
+**Legend:** rounded nodes are inputs or outcomes, double-bordered nodes are
 workflows, and ordinary rectangles are shared components or coordination.
 Solid arrows are calls or control flow; dashed arrows are conditional calls,
 evidence, prerequisites, or dependencies, as labelled.
@@ -20,8 +20,9 @@ PR validation is non-publishing, including ordinary Build, Interop, and advisory
 Write-capable callees receive `dry_run: true`; selected checks remain required.
 
 The overview shows each workflow selected by the PR coordinator, including
-individual workflow self-tests. Their required results come from the execution
-paths expanded in the second view; authorization arrows stay out of the overview.
+individual workflow self-tests. The second view expands execution and
+authorization only for authenticated AI self-tests; authorization arrows stay
+out of the overview.
 
 ```mermaid
 ---
@@ -101,8 +102,8 @@ config:
 ---
 flowchart TB
     SAME("Same-repo<br/>PR head") ---->|automatic| AI
-    FORK("Forked repo<br/>PR head") --> AUTHORIZE[["Fork authorization<br/>protected policy"]]
-    AUTHORIZE -->|if authorized by maintainer| APPROVED[["Approved fork<br/>AI validation"]]
+    FORK("Forked repo<br/>PR head") -->|if authorized by maintainer| AUTHORIZE[["Fork authorization<br/>protected policy"]]
+    AUTHORIZE --> APPROVED[["Approved fork<br/>AI validation"]]
     APPROVED --> AI
 
     AI["Selected AI workflow dry runs<ul><li>Advisory risk review</li><li>Release preparation</li></ul>"]
