@@ -575,10 +575,10 @@ class ForkValidationTests(unittest.TestCase):
             results,
             authorized_checks=proof["checks"],
         )
-        with self.assertRaisesRegex(ValueError, "Infrastructure validation did not match"):
+        with self.assertRaisesRegex(ValueError, "Automation validation did not match"):
             verify_checks(
                 "success", {check: str(selected[check]).lower() for check in CHECKS},
-                {**results, "infrastructure": "skipped"}, authorized_checks=proof["checks"],
+                {**results, "automation": "skipped"}, authorized_checks=proof["checks"],
             )
         self.assertTrue(all(
             endpoint.startswith(("git/refs", "actions/workflows/", "actions/jobs/", "issues/", "statuses/"))

@@ -61,18 +61,34 @@ interop-coverage:
 		--parent-pid "$$PPID" --owner-pid "$${INTEROP_OWNER_PID:-$$PPID}"
 
 
-.PHONY: test-infra
-test-infra:
+.PHONY: test-automation
+test-automation:
 	python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+
+.PHONY: test-fixtures
+test-fixtures:
 	python3 -B -m unittest discover -s tests/interop/fixtures -p 'test_*.py'
 
-.PHONY: check-infra
-check-infra:
+.PHONY: check-automation
+check-automation:
 	if [ -n "$$LINT_PATHS" ]; then \
-		python3 -B .github/scripts/lint_infra.py --paths-json "$$LINT_PATHS"; \
+		python3 -B .github/scripts/lint_automation.py --paths-json "$$LINT_PATHS"; \
 	else \
-		python3 -B .github/scripts/lint_infra.py --all; \
+		python3 -B .github/scripts/lint_automation.py --all; \
 	fi
+
+GH_AW ?= gh aw
+
+.PHONY: check-generated-workflows
+check-generated-workflows:
+	for artifact in .github/workflows/advisory-risk-review.lock.yml \
+		.github/workflows/release-preparation.lock.yml .github/aw/actions-lock.json; do \
+		git cat-file -e "HEAD:$$artifact" || exit $$?; \
+	done
+	$(GH_AW) compile advisory-risk-review release-preparation \
+		--action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14 \
+		--no-check-update
+	git diff --exit-code HEAD -- .github/workflows/*.lock.yml .github/aw/actions-lock.json
 
 
 .PHONY: check-source
