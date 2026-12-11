@@ -1,0 +1,33 @@
+# Repository files and Markdown heading anchors are always checked offline.
+# External URL availability belongs to external-links.yaml's daily schedule.
+name: 'Internal links'
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main, 'release/**']
+
+concurrency:
+  group: internal-links-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: Internal links
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Check repository files and Markdown heading anchors
+      uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+      with:
+        args: --offline --include-fragments --no-progress '**/*.md'
+        fail: true

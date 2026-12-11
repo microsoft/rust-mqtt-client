@@ -11,6 +11,12 @@ import re
 import subprocess
 import sys
 
+from github_api import gh
+from issue_reporting import (
+    annotate_failure, ensure_labels, failure_state, issue_comments, latest_failure_state,
+    publish_changed_failure, update_issue_metadata, workflow_authored,
+)
+
 
 ADVISORY_CODES = {"vulnerability", "unsound", "unmaintained", "notice"}
 ADVISORY_CHECK_CODES = ADVISORY_CODES | {
@@ -20,6 +26,7 @@ ADVISORY_CHECK_CODES = ADVISORY_CODES | {
     "index-failure",
     "index-cache-load-failure",
     "advisory-not-detected",
+    "patched",
     "yanked-not-detected",
     "unknown-advisory",
 }
@@ -32,7 +39,6 @@ ADVISORY_ISSUE_TYPE = "Task"
 REVIEW_LABEL = "copilot-risk-review"
 REVIEW_STATE = re.compile(r"<!-- dependency-advisory-review:(\{[^\n]*\}) -->")
 REVIEW_WORKFLOW_ID = "advisory-risk-review"
-LEGACY_WORKFLOW_MARKER = f"<!-- gh-aw-workflow-id: {REVIEW_WORKFLOW_ID} -->"
 
 
 @dataclass
@@ -50,13 +56,7 @@ class Scan:
     unused_ignores: set[str]
 
 
-def workflow_authored(item):
-    return (item.get("user") or {}).get("login") == "github-actions[bot]"
-
-
 def from_review_workflow(body):
-    if LEGACY_WORKFLOW_MARKER in body:
-        return True
     for marker in re.findall(r"<!--\s*gh-aw-agentic-workflow:(.*?)-->", body, re.DOTALL):
         workflow_ids = []
         for field in marker.split(","):
@@ -192,18 +192,18 @@ def finding_key(fields):
     return advisory["id"]
 
 
-def read_advisories(directory):
+def read_advisories(directory, allow_empty=False):
     reports = [
         json.loads(line)
         for line in (directory / "advisories.jsonl").read_text().splitlines()
         if line.strip()
     ]
-    if not reports:
+    if not reports and not allow_empty:
         raise ValueError("Missing complete advisory data from cargo-deny")
     advisories = {}
     for report in reports:
         if not isinstance(report["vulnerabilities"], list) or not isinstance(report["warnings"], dict):
-            raise ValueError("Unsupported cargo-deny 0.20.2 audit report")
+            raise ValueError("Unsupported cargo-deny 0.22.2 audit report")
         entries = list(report["vulnerabilities"])
         for warnings in report["warnings"].values():
             if not isinstance(warnings, list):
@@ -279,7 +279,16 @@ def read_scan(directory):
             if not isinstance(advisory, str) or not re.fullmatch(r"RUSTSEC-\d{4}-\d{4,}", advisory):
                 raise ValueError(f"Invalid unused advisory identifier: {advisory}")
             unused_ignores.add(advisory)
-    advisories = read_advisories(directory)
+    # cargo-deny 0.22 emits no audit records when no advisory matched the graph.
+    notes = summaries[0]["advisories"]["notes"]
+    if type(notes) is not int or notes < 0:
+        raise ValueError("Invalid scanner note count")
+    matched_advisories = notes > 0 or any(
+        event["type"] == "diagnostic"
+        and event["fields"].get("code") in ADVISORY_CODES | {"advisory-ignored", "patched"}
+        for event in events
+    )
+    advisories = read_advisories(directory, allow_empty=not matched_advisories)
     findings = []
     for fields in diagnostics:
         if fields["code"] not in ADVISORY_CODES | {"yanked"}:
@@ -463,7 +472,7 @@ def render_issues(findings, failures, run_url):
             "Dependency advisory scan failed",
             "## Dependency advisory infrastructure failure\n\n"
             "One or more scans did not complete successfully. This is **not a clean "
-            "security scan** and is separate from Nightly test failures.\n\n"
+            "security scan** and is separate from Canary test failures.\n\n"
             f"[Workflow logs and available artifacts]({run_url})\n\n"
             "```text\n" + bounded("\n".join(failures)) + "\n```",
         ))
@@ -480,6 +489,15 @@ def render_issues(findings, failures, run_url):
     return issues
 
 
+def scan_failure_evidence(report):
+    header, fence, details = re.sub(
+        r"(?m)^\[Workflow logs and available artifacts\]\([^\r\n]*\)\n", "", report,
+    ).partition("```text\n")
+    # Preserve the v1 canonical banner when the displayed workflow is renamed.
+    header = header.replace("separate from Canary test failures.", "separate from Nightly test failures.", 1)
+    return (header + fence + details).strip()
+
+
 def issue_body(issue, repository):
     marker = f"<!-- dependency-advisory:{issue.key} -->"
     body = (
@@ -489,10 +507,13 @@ def issue_body(issue, repository):
         f"{REPORT_START}\n{issue.report}\n{REPORT_END}\n\n"
     )
     if issue.key == "scan-failure":
-        return body + (
+        body += (
             "## Maintainer follow-up\n\n"
             "- [ ] Inspect the failed scan/setup/reporting steps.\n"
             "- [ ] Restore scanning and confirm a complete subsequent run.\n"
+        )
+        return annotate_failure(
+            body, "dependency-advisory:scan-failure", scan_failure_evidence(issue.report),
         )
     return body + (
         "## Maintainer assessment\n\n"
@@ -511,23 +532,6 @@ def issue_body(issue, repository):
     )
 
 
-def gh(*arguments, body=None):
-    result = subprocess.run(
-        ["gh", *arguments], input=body, capture_output=True, text=True, check=False
-    )
-    if result.returncode:
-        raise RuntimeError(f"GitHub command failed: {result.stderr.strip()}")
-    return result.stdout
-
-
-def issue_comments(repository, number):
-    pages = json.loads(gh(
-        "api", "--method", "GET", "--paginate", "--slurp",
-        f"repos/{repository}/issues/{number}/comments", "-f", "per_page=100",
-    ))
-    return list({comment["id"]: comment for page in pages for comment in page}.values())
-
-
 def current_scan(issue, comments):
     if not workflow_authored(issue):
         raise ValueError(f"Tracking issue #{issue['number']} is not workflow-authored")
@@ -543,15 +547,15 @@ def current_scan(issue, comments):
         reports, key=lambda comment: (comment["created_at"], comment["id"]),
     ) if reports else issue
     body = published["body"] or ""
-    if REPORT_START in body or REPORT_END in body:
-        match = re.search(
-            re.escape(REPORT_START) + r"\n(.*?)\n" + re.escape(REPORT_END),
-            body, re.DOTALL,
-        )
-        if match is None:
-            raise ValueError(f"Invalid generated scan report for {key}")
-        return {**published, "body": match.group(1)}
-    return published if reports else None
+    match = re.search(
+        re.escape(REPORT_START) + r"\n(.*?)\n" + re.escape(REPORT_END),
+        body, re.DOTALL,
+    )
+    if match is None:
+        raise ValueError(f"Invalid generated scan report for {key}")
+    if key == "scan-failure" and failure_state(body, "dependency-advisory:scan-failure") is None:
+        raise ValueError(f"Missing generated failure-report state for {key}")
+    return {**published, "body": match.group(1)}
 
 
 def ensure_review_labels(repository):
@@ -589,19 +593,18 @@ def publish_issues(issues, repository):
         if "pull_request" not in item and workflow_authored(item)
     }.values()
     for issue in issues:
+        labels = ["dependencies", "ci-failure", "workflow:advisories"]
+        labels.extend([ADVISORY_LABEL] if issue.review else ["infrastructure"])
+        ensure_labels(gh, repository, labels)
+        issue_type = ADVISORY_ISSUE_TYPE if issue.review else "Bug"
         matches = [item for item in existing if tracking_key(item["body"] or "") == issue.key]
         if len(matches) > 1:
             raise ValueError(f"Multiple tracking issues match {issue.key}")
         if not matches:
-            labels = ["dependencies"]
-            labels.extend(
-                [ADVISORY_LABEL, REVIEW_LABEL] if issue.review else ["infrastructure"]
-            )
             payload = {
-                "title": issue.title, "body": issue_body(issue, repository), "labels": labels,
+                "title": issue.title, "body": issue_body(issue, repository),
+                "labels": [*labels, *([REVIEW_LABEL] if issue.review else [])], "type": issue_type,
             }
-            if issue.review:
-                payload["type"] = ADVISORY_ISSUE_TYPE
             current = json.loads(gh(
                 "api", "--method", "POST", f"repos/{repository}/issues",
                 "--input", "-", body=json.dumps(payload),
@@ -610,13 +613,17 @@ def publish_issues(issues, repository):
         else:
             current = matches[0]
         number = str(current["number"])
-        comments = issue_comments(repository, number)
+        comments = issue_comments(gh, repository, number)
+        if issue.key == "scan-failure":
+            latest_failure_state(current, comments, "dependency-advisory:scan-failure")
         published = current_scan(current, comments)
-        changed = published is None or published["body"].strip() != issue.report.strip()
+        changed = published["body"].strip() != issue.report.strip()
         state = issue.review
-        if issue.review and published is not None:
+        if issue.review:
             previous = review_state(published["body"], issue.key)
-            changed = previous is None or previous["fingerprint"] != issue.review["fingerprint"]
+            if previous is None:
+                raise ValueError(f"Issue #{number} lacks dependency review metadata")
+            changed = previous["fingerprint"] != issue.review["fingerprint"]
             if not changed:
                 state = previous
         # Queue the work before publishing its fingerprint so interrupted updates can retry.
@@ -625,36 +632,49 @@ def publish_issues(issues, repository):
             if changed or not completed_review(comments, state):
                 updates.extend(["--add-label", REVIEW_LABEL])
             gh("issue", "edit", number, "--repo", repository, *updates)
-        if changed:
-            comment_body = (
-                f"{scan_comment_marker(issue.key)}\n"
-                "## Updated dependency finding\n\n"
-                "This report supersedes the earlier scan details. Keep maintainer "
-                "notes in the issue description.\n\n"
-                f"{REPORT_START}\n{issue.report}\n{REPORT_END}"
+        if current["state"] == "closed":
+            gh("issue", "reopen", number, "--repo", repository)
+        comment_body = (
+            f"{scan_comment_marker(issue.key)}\n"
+            "## Updated dependency finding\n\n"
+            "This report supersedes the earlier scan details. Keep maintainer "
+            "notes in the issue description.\n\n"
+            f"{REPORT_START}\n{issue.report}\n{REPORT_END}"
+        )
+        if issue.key == "scan-failure":
+            publish_changed_failure(
+                gh, repository, current, comments,
+                identity="dependency-advisory:scan-failure",
+                evidence=scan_failure_evidence(issue.report), body=comment_body,
             )
+        elif changed:
             gh(
                 "api", "--method", "POST", f"repos/{repository}/issues/{number}/comments",
                 "--input", "-", body=json.dumps({"body": comment_body}),
             )
-        if current["state"] == "closed":
-            gh("issue", "reopen", number, "--repo", repository)
+        if matches:
+            update_issue_metadata(gh, repository, current, labels, issue_type)
         print(f"Updated {issue.key}: {current['html_url']}")
 
 
-def report(reports, repository, run_url, scan_result, summary):
+def report(reports, repository, run_url, scan_result, summary, dry_run=False):
     findings, failures = collect_scans(reports, scan_result)
     issues = render_issues(findings, failures, run_url)
     if findings:
         attach_review_state(issues, findings, repository)
     with summary.open("a") as output:
         output.write("# Dependency advisory scans\n\n")
+        if dry_run:
+            output.write(
+                "Dry-run mode: no GitHub issues, comments, or labels are changed.\n\n"
+            )
         output.write(f"Unhandled dependency findings: **{len(findings)}**\n\n")
         for issue in issues:
             output.write(f"## {issue.title}\n\n{issue.report}\n\n")
         if not issues:
             output.write("Both dependency resolutions completed with no unhandled findings.\n")
-    publish_issues(issues, repository)
+    if not dry_run:
+        publish_issues(issues, repository)
     return int(bool(issues))
 
 
@@ -665,9 +685,16 @@ def main():
     parser.add_argument("--run-url", required=True)
     parser.add_argument("--scan-result", choices=["success", "failure", "cancelled", "skipped"], required=True)
     parser.add_argument("--summary", type=Path, required=True)
+    parser.add_argument(
+        "--dry-run", choices=["true", "false"], default="false",
+        help="Validate scan reporting without creating or changing GitHub issues",
+    )
     args = parser.parse_args()
     try:
-        return report(args.reports, args.repository, args.run_url, args.scan_result, args.summary)
+        return report(
+            args.reports, args.repository, args.run_url, args.scan_result, args.summary,
+            dry_run=args.dry_run == "true",
+        )
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Dependency advisory reporting failed: {error}", file=sys.stderr)
         return 1

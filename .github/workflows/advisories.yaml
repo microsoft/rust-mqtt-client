@@ -1,17 +1,27 @@
-# Dependency findings need applicability triage, independently of Nightly test failures.
+# Dependency findings need applicability triage, independently of Canary test failures.
 # Keep both resolutions: a clean latest graph says nothing about older supported versions.
 name: 'Dependency advisories'
 
 on:
-  # Keep a required check present even when no advisory scan is needed.
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Validate without changing issues or dispatching risk reviews
+        required: true
+        type: boolean
   schedule:
-    - cron: '30 11 * * *'   # Daily, staggered after Nightly and before Fuzz.
+    - cron: '30 11 * * *'   # Daily, staggered after Canary and before Fuzz.
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: scan and validate without updating issues or starting risk reviews'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Keep publishing runs serialized while isolating independent validation callers.
+  group: Dependency advisories-${{ (github.event_name == 'pull_request' || inputs.dry_run == true) && format('dry-run-{0}-{1}-', github.workflow, github.event_name) || '' }}${{ github.event.pull_request.number || github.ref }}
   # Superseded PRs can stop; issue-reporting runs must finish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -20,48 +30,36 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
+  MINIMUM_RESOLVER_TOOLCHAIN: nightly-2026-12-08
+  # PRs never publish. Manual runs use the option; scheduled runs publish.
+  DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  changes:
-    name: Determine advisory scan requirements
+  mode:
+    name: Validate publishing mode
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     outputs:
-      scan_required: ${{ steps.changes.outputs.scan_required }}
+      dry_run: ${{ steps.mode.outputs.dry_run }}
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-
-    - name: Compare advisory inputs
-      id: changes
+    - name: Validate publishing mode
+      id: mode
       env:
-        EVENT_NAME: ${{ github.event_name }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
-        if [ "$EVENT_NAME" = "pull_request" ]; then
-          changed_files="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" -- Cargo.toml deny.toml)"
-          if [ -n "$changed_files" ]; then
-            echo "Full advisory matrix required: $changed_files"
-            echo "scan_required=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Cargo.toml and deny.toml are unchanged; the full matrix is not required."
-            echo "scan_required=false" >> "$GITHUB_OUTPUT"
-          fi
-        else
-          echo "scan_required=true" >> "$GITHUB_OUTPUT"
+        if [ "$DRY_RUN" = "false" ] && [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          echo "::error::Publishing runs must use the default branch. Enable dry run to validate a different branch or tag."
+          exit 1
         fi
+        echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
 
   scan:
-    needs: changes
-    if: needs.changes.outputs.scan_required == 'true'
+    needs: mode
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
     strategy:
@@ -94,15 +92,15 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    - name: Install nightly Rust (for the minimal-versions resolver)
+    - name: Install dependency resolver toolchain
       if: matrix.deps == 'minimal'
-      run: rustup toolchain install nightly --profile minimal
+      run: rustup toolchain install "$MINIMUM_RESOLVER_TOOLCHAIN" --profile minimal
 
     - name: Install cargo-deny
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
       with:
         # The reporter consumes this version's structured diagnostics.
-        tool: cargo-deny@0.20.2
+        tool: cargo-deny@0.22.2
 
     - name: Resolve latest compatible dependencies
       if: matrix.deps == 'latest'
@@ -110,7 +108,7 @@ jobs:
 
     - name: Resolve minimum direct dependencies
       if: matrix.deps == 'minimal'
-      run: cargo +nightly generate-lockfile -Z direct-minimal-versions 2>&1 | tee "$REPORT_DIR/resolution.log"
+      run: cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions 2>&1 | tee "$REPORT_DIR/resolution.log"
 
     - name: Check advisories
       run: |
@@ -149,8 +147,8 @@ jobs:
 
   report:
     name: Report dependency findings
-    needs: scan
-    if: always() && !cancelled() && github.event_name != 'pull_request'
+    needs: [mode, scan]
+    if: always() && !cancelled() && needs.mode.outputs.dry_run == 'false'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     # Share the lock with Copilot's queue readers/writers, not just other scan runs.
@@ -158,13 +156,17 @@ jobs:
       group: dependency-advisory-state-${{ github.repository }}
       cancel-in-progress: false
       queue: max
+    # Only validated publishing runs can update issues or dispatch the risk review.
     permissions:
+      actions: write
       contents: read
       issues: write
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       id: checkout
+      with:
+        persist-credentials: false
 
     - name: Setup Python (pinned via .python-version)
       id: python
@@ -190,12 +192,25 @@ jobs:
           --repository "$GITHUB_REPOSITORY" \
           --run-url "$RUN_URL" \
           --scan-result "$SCAN_RESULT" \
-          --summary "$GITHUB_STEP_SUMMARY"
+          --summary "$GITHUB_STEP_SUMMARY" \
+          --dry-run "$DRY_RUN"
+
+    - name: Start the advisory risk review
+      if: always() && !cancelled()
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REVIEW_REF: ${{ github.event.repository.default_branch }}
+      run: |
+        gh workflow run advisory-risk-review.lock.yml \
+          --repo "$GITHUB_REPOSITORY" \
+          --ref "$REVIEW_REF" \
+          -f dry_run="$DRY_RUN"
 
   validation:
     name: Dependency advisory validation
-    needs: [changes, scan]
-    if: always() && github.event_name == 'pull_request'
+    needs: [mode, scan]
+    # An unavailable mode must fail read-only validation, not skip a PR check.
+    if: always() && needs.mode.outputs.dry_run != 'false'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:
@@ -204,48 +219,39 @@ jobs:
     steps:
     - name: Require the applicable matrix result
       env:
-        DETECTION_RESULT: ${{ needs.changes.result }}
-        SCAN_REQUIRED: ${{ needs.changes.outputs.scan_required }}
+        DRY_RUN_OUTPUT: ${{ needs.mode.outputs.dry_run }}
+        MODE_RESULT: ${{ needs.mode.result }}
         SCAN_RESULT: ${{ needs.scan.result }}
       run: |
-        if [ "$DETECTION_RESULT" != "success" ]; then
-          echo "::error::Advisory input detection did not succeed."
+        if [ "$DRY_RUN_OUTPUT:$MODE_RESULT:$SCAN_RESULT" != "true:success:success" ]; then
+          echo "::error::Advisory validation failed: dry_run=$DRY_RUN_OUTPUT, mode=$MODE_RESULT, scans=$SCAN_RESULT."
           exit 1
         fi
-        case "$SCAN_REQUIRED:$SCAN_RESULT" in
-          false:skipped)
-            echo "Cargo.toml and deny.toml are unchanged; the full matrix is not required."
-            ;;
-          true:success)
-            echo "Both latest and minimum-direct advisory scans passed."
-            ;;
-          *)
-            echo "::error::Advisory matrix did not pass: required=$SCAN_REQUIRED, result=$SCAN_RESULT."
-            exit 1
-            ;;
-        esac
+        echo "Both latest and minimum-direct advisory scans passed."
 
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-      if: needs.changes.outputs.scan_required == 'true'
+      id: checkout
+      if: always() && !cancelled() && needs.mode.outputs.dry_run == 'true'
       with:
-        ref: ${{ github.event.pull_request.head.sha }}
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
         persist-credentials: false
 
     - name: Setup Python (pinned via .python-version)
-      if: needs.changes.outputs.scan_required == 'true'
+      id: python
+      if: always() && !cancelled() && steps.checkout.outcome == 'success'
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
     - name: Download scan reports
-      if: needs.changes.outputs.scan_required == 'true'
+      if: always() && !cancelled() && steps.checkout.outcome == 'success'
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         pattern: dependency-advisories-*
         path: ${{ runner.temp }}/advisory-reports
 
     - name: Require removal of unused advisory ignores
-      if: needs.changes.outputs.scan_required == 'true'
+      if: steps.python.outcome == 'success'
       run: |
         python3 - <<'PY'
         import os
@@ -258,3 +264,17 @@ jobs:
         validate_ignored_advisories(Path(os.environ["RUNNER_TEMP"]) / "advisory-reports")
         print("No advisory ignore is unused by both dependency resolutions.")
         PY
+
+    - name: Generate the advisory report without publishing issues
+      if: always() && !cancelled() && steps.python.outcome == 'success'
+      env:
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        SCAN_RESULT: ${{ needs.scan.result }}
+      run: |
+        python3 .github/scripts/report_advisories.py \
+          --reports "$RUNNER_TEMP/advisory-reports" \
+          --repository "$GITHUB_REPOSITORY" \
+          --run-url "$RUN_URL" \
+          --scan-result "$SCAN_RESULT" \
+          --summary "$GITHUB_STEP_SUMMARY" \
+          --dry-run "$DRY_RUN"

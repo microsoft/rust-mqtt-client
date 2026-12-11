@@ -1,0 +1,105 @@
+name: 'Infrastructure validation'
+
+on:
+  workflow_call:
+    inputs:
+      lint_paths:
+        description: JSON array of existing automation files to validate; empty selects all
+        type: string
+        default: ''
+  workflow_dispatch:
+  push:
+    branches: [main, 'release/**']
+    paths:
+      - '.github/workflows/*.yaml'
+      - '.github/workflows/*.yml'
+      - '.github/requirements-lint.txt'
+      - '.azure_pipelines/release.yml'
+      - 'scripts/**/*.sh'
+      - '.github/scripts/**'
+      - 'tests/interop/fixtures/**'
+      - '.github/workflows/*.md'
+      - '.github/aw/actions-lock.json'
+      - '.python-version'
+      - 'Makefile'
+
+concurrency:
+  group: infrastructure-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Infrastructure checks and tests
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 10
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Setup Python (pinned via .python-version)
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+
+    - name: Test infrastructure scripts
+      run: make test-infra
+
+    - name: Install actionlint
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tools="$RUNNER_TEMP/actionlint-v1.7.12"
+        mkdir -p "$tools"
+        gh release download v1.7.12 --repo rhysd/actionlint \
+          --pattern actionlint_1.7.12_linux_amd64.tar.gz --dir "$tools"
+        (cd "$tools" && printf '%s\n' \
+          '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz' |
+          sha256sum --check)
+        tar -xzf "$tools/actionlint_1.7.12_linux_amd64.tar.gz" -C "$tools"
+        echo "$tools" >> "$GITHUB_PATH"
+    - name: Install ShellCheck
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tools="$RUNNER_TEMP/shellcheck-v0.12.0"
+        mkdir -p "$tools"
+        gh release download v0.12.0 --repo koalaman/shellcheck \
+          --pattern shellcheck-v0.12.0.linux.x86_64.tar.xz --dir "$tools"
+        (cd "$tools" && printf '%s\n' \
+          '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck-v0.12.0.linux.x86_64.tar.xz' |
+          sha256sum --check)
+        tar -xf "$tools/shellcheck-v0.12.0.linux.x86_64.tar.xz" -C "$tools"
+        echo "$tools/shellcheck-v0.12.0" >> "$GITHUB_PATH"
+    - name: Install the Azure YAML validator
+      run: python3 -m pip install --disable-pip-version-check -r .github/requirements-lint.txt
+    - name: Check infrastructure
+      env:
+        LINT_PATHS: ${{ inputs.lint_paths }}
+      run: make check-infra
+
+    - name: Verify generated agentic workflows
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        compiler_version=v1.2.2
+        compiler="$RUNNER_TEMP/gh-aw-$compiler_version"
+        mkdir -p "$compiler"
+        gh release download "$compiler_version" --repo github/gh-aw \
+          --pattern linux-amd64 --dir "$compiler"
+        gh release verify-asset "$compiler_version" "$compiler/linux-amd64" \
+          --repo github/gh-aw
+        chmod u+x "$compiler/linux-amd64"
+        for artifact in .github/workflows/advisory-risk-review.lock.yml \
+          .github/workflows/release-preparation.lock.yml .github/aw/actions-lock.json; do
+          git cat-file -e "HEAD:$artifact"
+        done
+        "$compiler/linux-amd64" compile advisory-risk-review release-preparation \
+          --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14 \
+          --no-check-update
+        git diff --exit-code HEAD -- .github/workflows/*.lock.yml .github/aw/actions-lock.json

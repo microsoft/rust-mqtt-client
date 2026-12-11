@@ -1,316 +1,281 @@
-# PR gate: the blocking, pre-merge checks. Runs on every pull request and push.
-#
-# Guiding principles (kept consistent with `nightly.yaml`):
-#
-#   1. Gate vs. nightly. This workflow tests only what a *code change* can
-#      break -- checks that are deterministic with respect to our own source.
-#      A failure here should always be actionable by the PR author. Anything
-#      that can go red because the *outside world moved* (new compiler
-#      releases, freshly published advisories, dependency drift on unpinned
-#      transitive versions) lives in `nightly.yaml` or `advisories.yaml`, so it never blocks
-#      an unrelated PR. Concretely: MSRV + stable are gated; beta/nightly
-#      toolchains are not. `advisories.yaml` gates advisory-DB scans only for
-#      PRs changing Cargo.toml or deny.toml.
-#
-#   2. Static analysis vs. running tests. All static analysis (rustfmt, clippy,
-#      cargo-deny, cargo-machete -- via `make check`) runs on the SINGLE pinned
-#      toolchain from rust-toolchain.toml. Lint/format output is
-#      toolchain-specific, so pinning keeps it reproducible and prevents a
-#      newer compiler's freshly-added lints from failing unrelated PRs. Running
-#      the tests, by contrast, must validate every version we promise to
-#      support, so `make test` runs across a matrix of toolchains (and
-#      dependency resolutions).
-
 name: 'PR'
 
 on:
-  workflow_dispatch:
   pull_request:
-  # Scoped to the default branch on purpose: `pull_request` already validates
-  # every feature branch, so an unrestricted `push` would run each PR twice
-  # (once per event). Keeping `push` on `main` validates the post-merge result.
+  # Retain post-merge checking without giving the reusable workflows duplicate triggers.
   push:
-    branches: [main]
+    branches: [main, 'release/**']
 
-# Only allow one run per branch at a time; cancel superseded runs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: pr-checks-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  # Static analysis on the pinned dev toolchain (rust-toolchain.toml). Lint
-  # results are toolchain-specific, so fmt/clippy run here only -- never across
-  # the test matrix, where a newer stable could fail on freshly-added lints.
-  check:
-    name: Check (pinned toolchain)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 10
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Setup Python (pinned via .python-version)
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version-file: .python-version
-
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        # Swatinem/rust-cache (below) handles caching, including target/,
-        # which this action's built-in cache does not.
-        cache: false
-        # Disable action-level warning-denial. In v2, build-warnings defaults
-        # to deny on Cargo 1.97+ independently of rustflags. Only pinned-toolchain
-        # Clippy (`make check`) should deny warnings.
-        rustflags: ''
-        build-warnings: ''
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        shared-key: check
-
-    # Install cargo subcommands AFTER the cache restore: Swatinem/rust-cache
-    # caches ~/.cargo/bin, so a warm cache makes this a no-op.
-    - name: Install cargo tooling
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-      with:
-        tool: cargo-machete,cargo-deny
-
-    - name: Check
-      run: make -j check
-
-  # Local files and heading anchors are deterministic; external URLs are
-  # checked separately by the nightly workflow.
-  links:
-    name: Documentation links (local)
+  changes:
+    name: Select required checks
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
-
+    cache-mode: none
+    outputs:
+      static: ${{ steps.select.outputs.static }}
+      build: ${{ steps.select.outputs.build }}
+      interop: ${{ steps.select.outputs.interop }}
+      infrastructure: ${{ steps.select.outputs.infrastructure }}
+      lint_paths: ${{ steps.select.outputs.lint_paths }}
+      links: ${{ steps.select.outputs.links }}
+      canary: ${{ steps.select.outputs.canary }}
+      advisories: ${{ steps.select.outputs.advisories }}
+      advisory_review: ${{ steps.select.outputs.advisory_review }}
+      release_preparation: ${{ steps.select.outputs.release_preparation }}
+      fork_authorization: ${{ steps.select.outputs.fork_authorization }}
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Check local Markdown links
-      uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
       with:
-        args: --offline --include-fragments --no-progress '**/*.md'
-        fail: true
+        ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.event.repository.default_branch || github.sha }}
+        fetch-depth: 0
+        persist-credentials: false
 
-  # Compile-guard for the fuzz targets. The `fuzz/` crate is a detached
-  # workspace (its own `[workspace]`), so nothing else in this gate builds it --
-  # yet its targets reach into internal APIs exposed by the `__fuzzing` feature,
-  # so an ordinary refactor can silently break them.
-  # This job just keeps the harness compiling. It only *builds* (`cargo check`)
-  # -- actually running the fuzzer is non-deterministic and runs as part of the
-  # dedicated fuzzing workflow (fuzz.yaml) not the gate. `cargo check`
-  # doesn't link the libFuzzer runtime, so it runs fine on the pinned
-  # stable toolchain like the rest of this gate.
-  fuzz:
-    name: Fuzz targets compile (pinned toolchain)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 10
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # No global warning-denial: the fuzz crate isn't held to the library's
-        # warning-denial policy (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # `fuzz/` is a separate workspace with its own target/, so point the
-        # cache at it explicitly and key it apart from the library builds.
-        workspaces: fuzz
-        shared-key: fuzz
-
-    - name: Check fuzz targets
-      run: cargo check --manifest-path fuzz/Cargo.toml
-
-  # Full test suite across the supported toolchains (the MSRV declared in
-  # Cargo.toml's `rust-version` and the latest stable) crossed with the
-  # dependency resolution (latest compatible vs. our declared minimums).
-  # `beta`/`nightly` toolchains are exercised separately by the scheduled
-  # `nightly.yaml` workflow.
-  #
-  # The `deps` axis:
-  # - `latest`  : newest compatible versions -- what we develop against.
-  # - `minimal` : our DIRECT dependencies resolved to the lowest version each
-  #   constraint permits (`-Z direct-minimal-versions`; transitive deps resolve
-  #   normally, avoiding the third-party under-declaration noise of full
-  #   `-Z minimal-versions`). Verifies the lower bounds we promise consumers
-  #   actually build/test. A failure means we used an API newer than a declared
-  #   floor -- a deterministic, code-caused regression -- so it belongs in the
-  #   gate. Endpoints only: versions between min and latest are assumed
-  #   compatible by SemVer and handled reactively if a dep violates it.
-  #
-  # The full 2x2 matters: MSRV+minimal is the strictest corner for old deps,
-  # while stable+minimal catches the (rarer) case of an old dependency version
-  # that fails to compile on a newer compiler.
-  test:
-    name: Test (rust ${{ matrix.rust }}, ${{ matrix.deps }} deps)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 10
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # Keep "1.88" in sync with `rust-version` in Cargo.toml when bumping MSRV.
-        rust: ["1.88", "stable"]
-        deps: ["latest", "minimal"]
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
-
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # No global warning-denial on the toolchain matrix (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
-
-    # Nightly is needed only to run the unstable `-Z direct-minimal-versions`
-    # resolver (minimal legs only); it never compiles our code -- the build and
-    # test run on the matrix toolchain below.
-    - name: Install nightly Rust (for the minimal-versions resolver)
-      if: matrix.deps == 'minimal'
-      run: rustup toolchain install nightly --profile minimal
-
-    - name: Install Rust ${{ matrix.rust }}
-      run: rustup toolchain install ${{ matrix.rust }} --profile minimal
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # `deps` is part of the key: latest and minimal builds produce
-        # incompatible target/ artifacts and must not share a cache.
-        shared-key: test-${{ matrix.rust }}-${{ matrix.deps }}
-
-    - name: Resolve direct dependencies to their minimum versions
-      if: matrix.deps == 'minimal'
-      run: cargo +nightly generate-lockfile -Z direct-minimal-versions
-
-    # RUSTUP_TOOLCHAIN selects the matrix toolchain for the build/test without
-    # deleting the rust-toolchain.toml pin. On minimal legs it runs against the
-    # lockfile produced by the resolver step above.
-    - name: Test
+    - name: Fetch a fork revision without executing its policy code
+      if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
       env:
-        RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
-      run: make -j test
-
-
-  # The gate's only test against a real MQTT server. Every other test in the gate uses
-  # the in-process `Test` transport, which hands `Packet` values down a channel and
-  # never opens a socket -- so this job is the only thing here that exercises
-  # `src/io/`, the framing, and a real CONNECT/DISCONNECT over TCP. Without it, a
-  # PR could break the ability to talk to any server and the gate wouldn't notice.
-  #
-  # Deliberately mosquitto ONLY. It starts in seconds from a small, pinned,
-  # stable image, so a failure here means the PR broke the client -- the gate's
-  # bar of being actionable by the author. The rest of the server matrix
-  # (EMQX, HiveMQ, AIO MQ) runs on a schedule in `network.yaml`, because
-  # cross-implementation differences can go red for reasons that have nothing to
-  # do with the PR.
-  network-mosquitto:
-    name: Network (mosquitto)
-    runs-on: 'ubuntu-24.04'
-    timeout-minutes: 15
-
-    steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+        test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_HEAD"
+        git fetch --no-tags origin "$GITHUB_SHA"
 
     - name: Setup Python (pinned via .python-version)
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # No global warning-denial here either (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
-
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # The `__network` feature builds a target the other jobs don't, so keep
-        # its target/ separate from theirs.
-        shared-key: network
-
-    - name: Start fixtures
-      run: tests/network/fixtures/up.sh mosquitto
-
-    - name: Test
+    - name: Select PR validation workflows
+      id: select
       env:
-        MQTT_SERVER: mosquitto
-      run: cargo test --features __network,websockets --test network
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        TRUSTED_PR: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      run: |
+        python3 .github/scripts/pr_checks.py select \
+          --event "$EVENT_NAME" \
+          --base "$BASE_SHA" \
+          --head "$HEAD_SHA" \
+          --trusted-pr "$TRUSTED_PR" \
+          --output "$GITHUB_OUTPUT" \
+          --lint-output "$GITHUB_OUTPUT" \
+          --lint-revision "$GITHUB_SHA"
 
-    - name: Stop fixtures
-      if: always()
-      run: tests/network/fixtures/down.sh mosquitto
+  static:
+    name: Static Checks
+    needs: changes
+    if: needs.changes.outputs.static == 'true'
+    uses: ./.github/workflows/static-checks.yaml
 
+  build:
+    name: Build
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    # Allow the callee's operational notifier; its Rust jobs stay read-only.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/standard-build-test.yaml
+    with:
+      dry_run: true
 
-  # Coverage on the pinned toolchain. Separate from `test` because LLVM
-  # instrumentation produces a different target/ (cache-incompatible) and
-  # slows the build; measuring on one canonical toolchain keeps the trend
-  # consistent across PRs.
-  coverage:
-    name: Coverage (pinned toolchain)
+  interop:
+    name: Interop
+    needs: changes
+    if: needs.changes.outputs.interop == 'true'
+    # The callee's scheduled/manual notifier needs this allowance; its test jobs remain read-only.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/interop.yaml
+    with:
+      dry_run: ${{ github.event_name != 'push' }}
+
+  infrastructure:
+    name: Infrastructure validation
+    needs: changes
+    if: needs.changes.outputs.infrastructure == 'true'
+    uses: ./.github/workflows/infrastructure.yaml
+    with:
+      lint_paths: ${{ needs.changes.outputs.lint_paths }}
+
+  links:
+    name: Internal links
+    needs: changes
+    if: needs.changes.outputs.links == 'true'
+    uses: ./.github/workflows/internal-links.yaml
+
+  canary_self:
+    name: Canary Build self-validation
+    needs: changes
+    if: needs.changes.outputs.canary == 'true'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/canary-build-test.yaml
+    with:
+      dry_run: true
+
+  advisories:
+    name: Dependency advisory validation
+    needs: changes
+    if: needs.changes.outputs.advisories == 'true'
+    # Publishing jobs are skipped on PRs but the reusable workflow declares their permissions.
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    uses: ./.github/workflows/advisories.yaml
+    with:
+      dry_run: true
+
+  advisory_review_self:
+    name: Advisory risk review dry run
+    needs: changes
+    if: needs.changes.outputs.advisory_review == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+      pull-requests: write
+      copilot-requests: write
+    uses: ./.github/workflows/advisory-risk-review.lock.yml
+    with:
+      dry_run: true
+      # gh-aw hashes inputs, not workflow identity, to namespace artifacts.
+      artifact_namespace: advisory-risk-review
+
+  release_preparation_self:
+    name: Release preparation dry run
+    needs: changes
+    if: needs.changes.outputs.release_preparation == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+      copilot-requests: write
+    uses: ./.github/workflows/release-preparation.lock.yml
+    with:
+      dry_run: true
+      artifact_namespace: release-preparation
+
+  fork_authorization_self:
+    name: Fork authorization self-validation
+    needs: changes
+    if: needs.changes.outputs.fork_authorization == 'true'
+    uses: ./.github/workflows/fork-validation.yaml
+    with:
+      dry_run: true
+      pull_request: ${{ format('{0}', github.event.pull_request.number) }}
+      head_sha: ${{ github.event.pull_request.head.sha }}
+    permissions:
+      contents: write
+      actions: write
+      checks: read
+      statuses: write
+      pull-requests: read
+      issues: write
+
+  required:
+    name: Required PR checks
+    needs: [changes, static, build, interop, infrastructure, links, canary_self, advisories, advisory_review_self, release_preparation_self, fork_authorization_self]
+    if: always()
     runs-on: 'ubuntu-24.04'
-    timeout-minutes: 20
-
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
+      pull-requests: read
+      issues: read
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.event.repository.default_branch || github.sha }}
+        persist-credentials: false
 
     - name: Setup Python (pinned via .python-version)
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      with:
-        cache: false
-        # Warning-denial belongs to pinned-toolchain Clippy (see the `check` job).
-        rustflags: ''
-        build-warnings: ''
+    - name: Verify successful approved AI validation for this exact fork snapshot
+      if: >-
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name != github.repository &&
+        (needs.changes.outputs.advisory_review == 'true' || needs.changes.outputs.release_preparation == 'true')
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        python3 -B .github/scripts/fork_validation.py evidence \
+          --repository "$GITHUB_REPOSITORY" --number "$PR_NUMBER" \
+          --head "$HEAD_SHA" --base "$BASE_SHA" \
+          --output "$RUNNER_TEMP/authorized-ai.json"
 
-    - name: Cache cargo build artifacts
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        # Distinct from the `test` keys: instrumented builds must not share
-        # target/ with them.
-        shared-key: coverage
-
-    - name: Install cargo tooling
-      uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-      with:
-        tool: cargo-llvm-cov
-
-    - name: Coverage
-      # Network tests are needed to cover I/O stack that is currently bypassed by the integration test injection pattern
-      run: make network-coverage BROKER=mosquitto
-
-    - name: Upload coverage report
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: coverage-report
-        path: target/llvm-cov/html
-        if-no-files-found: error
-        retention-days: 10
+    - name: Require every selected workflow at base ${{ github.event.pull_request.base.sha || github.event.before }}
+      env:
+        SELECTION_RESULT: ${{ needs.changes.result }}
+        STATIC_REQUIRED: ${{ needs.changes.outputs.static }}
+        BUILD_REQUIRED: ${{ needs.changes.outputs.build }}
+        INTEROP_REQUIRED: ${{ needs.changes.outputs.interop }}
+        STATIC_RESULT: ${{ needs.static.result }}
+        BUILD_RESULT: ${{ needs.build.result }}
+        INTEROP_RESULT: ${{ needs.interop.result }}
+        INFRASTRUCTURE_REQUIRED: ${{ needs.changes.outputs.infrastructure }}
+        INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
+        LINKS_REQUIRED: ${{ needs.changes.outputs.links }}
+        LINKS_RESULT: ${{ needs.links.result }}
+        CANARY_REQUIRED: ${{ needs.changes.outputs.canary }}
+        CANARY_RESULT: ${{ needs.canary_self.result }}
+        ADVISORIES_REQUIRED: ${{ needs.changes.outputs.advisories }}
+        ADVISORIES_RESULT: ${{ needs.advisories.result }}
+        ADVISORY_REVIEW_REQUIRED: ${{ needs.changes.outputs.advisory_review }}
+        ADVISORY_REVIEW_RESULT: ${{ needs.advisory_review_self.result }}
+        RELEASE_PREPARATION_REQUIRED: ${{ needs.changes.outputs.release_preparation }}
+        RELEASE_PREPARATION_RESULT: ${{ needs.release_preparation_self.result }}
+        FORK_AUTHORIZATION_REQUIRED: ${{ needs.changes.outputs.fork_authorization }}
+        FORK_AUTHORIZATION_RESULT: ${{ needs.fork_authorization_self.result }}
+        EXTERNAL_AI_REQUIRED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (needs.changes.outputs.advisory_review == 'true' || needs.changes.outputs.release_preparation == 'true') }}
+      run: |
+        authorization=()
+        if [ "$EXTERNAL_AI_REQUIRED" = true ]; then
+          authorization=(--authorized-checks "$RUNNER_TEMP/authorized-ai.json")
+        fi
+        python3 .github/scripts/pr_checks.py verify \
+          --selection-result "$SELECTION_RESULT" \
+          --static "$STATIC_REQUIRED" \
+          --build "$BUILD_REQUIRED" \
+          --interop "$INTEROP_REQUIRED" \
+          --static-result "$STATIC_RESULT" \
+          --build-result "$BUILD_RESULT" \
+          --interop-result "$INTEROP_RESULT" \
+          --infrastructure "$INFRASTRUCTURE_REQUIRED" \
+          --infrastructure-result "$INFRASTRUCTURE_RESULT" \
+          --links "$LINKS_REQUIRED" \
+          --links-result "$LINKS_RESULT" \
+          --canary "$CANARY_REQUIRED" \
+          --canary-result "$CANARY_RESULT" \
+          --advisories "$ADVISORIES_REQUIRED" \
+          --advisories-result "$ADVISORIES_RESULT" \
+          --advisory-review "$ADVISORY_REVIEW_REQUIRED" \
+          --advisory-review-result "$ADVISORY_REVIEW_RESULT" \
+          --release-preparation "$RELEASE_PREPARATION_REQUIRED" \
+          --release-preparation-result "$RELEASE_PREPARATION_RESULT" \
+          --fork-authorization "$FORK_AUTHORIZATION_REQUIRED" \
+          --fork-authorization-result "$FORK_AUTHORIZATION_RESULT" \
+          "${authorization[@]}"

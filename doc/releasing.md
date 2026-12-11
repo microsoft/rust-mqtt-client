@@ -1,10 +1,13 @@
-# Release tags and notes
+# Release preparation and crate publication
 
-The [Release metadata workflow](../.github/workflows/release.md) automatically
+The [Release preparation workflow](../.github/workflows/release-preparation.md) automatically
 creates a `v<version>` tag and a **draft GitHub release with generated release
 notes** when `[package].version` increases in [Cargo.toml](../Cargo.toml) on `main`
 or `release/*`. Merge a version-bump PR through the normal review process; no
 special label or release button is required.
+The branch restriction is also enforced for reusable calls: callers outside
+these production pushes must request `dry_run: true`; publishing-mode calls
+fail before any write.
 
 The tag points to the exact commit that introduced the version, even if the
 branch has advanced by the time the workflow runs. Multiple version bumps in a
@@ -39,10 +42,56 @@ the requested tags and bullet shape and creates the draft only after the agent
 and threat detection succeed. It never edits an existing release: maintainer
 edits and publication cannot race with an automated body update.
 AI summaries still need maintainer review for accuracy before publication.
-When no release notes are queued, AI activation and generation are skipped;
-preparation and the final status check still run.
+When no release notes are queued, AI generation and draft writing are skipped;
+preparation and the final status check still run. The write-capable tag job
+selects the production queue so existing drafts are visible on retries, even
+though dry-run planning remains read-only.
+Activation depends only on read-only preflight. The agent waits for the relevant
+mode's preparation, then stages its authoritative queue in Git metadata so the
+framework's later PR checkout cannot replace it. A skipped production job is
+never in activation's dependency ancestry.
 
-The workflow only prepares release metadata. It does **not** merge PRs, run the
+## PR self-validation
+
+[PR](development.md#pr-validation-routing) selects a **dry run** when
+release preparation or its inputs change. Dry-run planning and preview
+validation have read-only repository permissions. The production tag
+and draft-release jobs run only for production pushes, never for PRs.
+Both the workflow and the Python entry point enforce dry-run mode on PRs.
+
+Dry runs compare GitHub's test merge with its actual first parent, including
+the synthesized base used by native PR stacks, and validate a version bump when
+one exists. A workflow-only change
+instead uses the most recent real version-bump commit in the checked-out
+first-parent history as an explicit test sample. Unusable historical candidates,
+including missing manifests and conflicting tag targets, are reported and
+skipped; invalid versions or tag conflicts in the PR's own range still fail.
+Unrelated Git or API failures remain fatal. Existing releases can be
+redrafted as previews, but their tags, notes, and visibility are never changed.
+Published historical samples use the latest release published before that
+sample, never a later publication as their comparison baseline.
+If no real sample is available, validation fails rather than silently skipping
+the agent. The selected revisions are passed to final validation unchanged.
+
+The agent still generates real notes and threat detection must succeed. The
+preview job validates the same note format and tag targets as production and
+saves its result in a `release-preparation-preview` artifact with the invocation's
+artifact prefix. The final check
+requires this preview to succeed and both production write jobs to be skipped.
+Authenticated AI validation runs automatically for same-repository PRs.
+Fork PRs can use [maintainer-authorized snapshot validation](development.md#authorizing-a-fork-snapshot)
+to run the same non-publishing AI checks in the upstream repository.
+Every native stack member is validated, not only the top PR. The authored
+prompt is embedded into the generated lock so validation uses the proposed
+instructions rather than the activation job's base checkout. Prompt edits
+therefore require regeneration as well as configuration edits; a full stale
+check rejects body-only edits without a matching regenerated lock.
+
+Release preparation responds to reviewed version bumps; it does not change the
+crate version itself. It is separate from **crate publication**, performed by
+the Azure Pipelines ESRP pipeline.
+
+The workflow only prepares tags and draft notes. It does **not** merge PRs, run the
 [ESRP pipeline](../.azure_pipelines/release.yml), publish to crates.io, or publish
 the GitHub release page. Crate publication and review/publication of the draft
 release remain manual. Release-pipeline and multi-branch publication changes are
@@ -62,7 +111,7 @@ separate work.
   automation identity; do not allow existing release tags to be moved.
 - Enable the organization's Copilot CLI billing policy, as for the existing
   advisory risk review workflow. No separate model-provider secret is needed.
-- The [agentic workflow source](../.github/workflows/release.md) is compiled with
+- The [agentic workflow source](../.github/workflows/release-preparation.md) is compiled with
   gh-aw v1.2.2 and the same pinned setup action as advisory risk reviews. Use the
   regeneration command at the top of that source after changing its prompt or
   configuration; do not edit the generated lock workflow manually.
@@ -86,7 +135,7 @@ separate work.
   status check still runs when the agent, detector, or writer fails or is skipped.
 
 Release tooling uses the shared [Python 3.12 pin](../.python-version), selected
-explicitly in both release jobs. See [Development tooling](development.md) for
+explicitly in the release-tooling jobs. See [Development tooling](development.md) for
 local setup. Its offline tests run with the existing CI script tests:
 
 ```bash

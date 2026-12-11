@@ -3,38 +3,53 @@
 # gh aw compile advisory-risk-review --action-mode action --action-tag 53d0749e19424a918acd82b4d140264ce48f2f14
 name: Dependency advisory risk review
 on:
-  workflow_run:
-    workflows: ["Dependency advisories"]
-    branches: [main]
-    types: [completed]
+  workflow_call:
+    inputs:
+      artifact_namespace:
+        description: Unique namespace for this agentic invocation's artifacts
+        required: true
+        type: string
+      dry_run:
+        description: Validate the assessment without changing issues
+        required: true
+        type: boolean
   issues:
     types: [labeled]
   workflow_dispatch:
     inputs:
       issue_number:
-        description: Optional queued dependency issue to assess
+        description: Optional issue number for a pending review or test assessment
         required: false
         type: string
+      dry_run:
+        description: 'Dry run: validate the review workflow using a saved scan report without changing issues'
+        required: false
+        default: false
+        type: boolean
   roles: all
   status-comment: false
+  stale-check: full
+env:
+  # PRs never publish. Manual runs use the option; other triggers publish.
+  DRY_RUN: &dry-run ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
 if: &trusted-trigger >-
-  (github.event_name == 'workflow_run' &&
-   github.event.workflow_run.event != 'pull_request' &&
-   github.event.workflow_run.head_repository.full_name == github.repository &&
-   github.event.workflow_run.head_branch == github.event.repository.default_branch &&
-   github.event.workflow_run.conclusion != 'cancelled') ||
+  (github.event_name == 'pull_request' &&
+   github.event.pull_request.head.repo.full_name == github.repository) ||
   (github.event_name == 'issues' && github.event.label.name == 'copilot-risk-review') ||
-  (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
+  github.event_name == 'workflow_dispatch' || inputs.dry_run == true
 concurrency:
-  group: dependency-advisory-risk-review-${{ github.repository }}
+  group: dependency-advisory-risk-review-${{ github.repository }}-${{ github.event.pull_request.number || (inputs.dry_run == true && format('dry-run-{0}', github.ref)) || 'production' }}
   job-discriminator: ${{ github.run_id }}
   cancel-in-progress: false
+  queue: max
 permissions:
   contents: read
   issues: read
   # Requires the organization's Copilot CLI billing policy to be enabled.
   copilot-requests: write
 engine: copilot
+# Embed the proposed prompt instead of loading the PR base's author file at runtime.
+inlined-imports: true
 timeout-minutes: 20
 max-ai-credits: 200
 checkout:
@@ -49,6 +64,8 @@ tools:
     read-only: true
   bash: ["cat", "find", "grep", "rg", "sed", "git show", "git ls-tree", "git grep", "git log"]
 safe-outputs:
+  # "Staged" is the framework's test mode: save assessments instead of posting comments.
+  staged: *dry-run
   create-issue: false
   report-incomplete: false
   report-missing-tool: false
@@ -57,6 +74,7 @@ safe-outputs:
   report-failed-jobs: false
   threat-detection:
     report-as-issue: false
+    continue-on-error: ${{ env.DRY_RUN == 'false' }}
   data:
     advisory_key: string
     fingerprint: string
@@ -66,7 +84,10 @@ safe-outputs:
     target: "*"
     max: 5
     replace-older-comments: true
-    required-labels: [dependency-advisory, copilot-risk-review]
+    required-labels:
+      - dependency-advisory
+      # Test reviews can use already-reviewed issues; normal reviews require the pending-review label.
+      - ${{ env.DRY_RUN == 'true' && 'dependency-advisory' || 'copilot-risk-review' }}
 jobs:
   prepare:
     if: *trusted-trigger
@@ -84,13 +105,21 @@ jobs:
       has_more_reviews: ${{ steps.queue.outputs.has_more_reviews }}
       queue: ${{ steps.queue.outputs.queue }}
     steps:
+      - name: Validate publishing mode
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$DRY_RUN" = "false" ] && [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Publishing runs must use the default branch. Enable dry run to validate a different branch or tag."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Python (pinned via .python-version)
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
       - id: queue
-        name: Select unreviewed dependency findings
+        name: Select scan findings to assess
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ inputs.issue_number || github.event.issue.number || '' }}
@@ -98,7 +127,8 @@ jobs:
           python3 .github/scripts/review_advisories.py prepare \
             --repository "$GITHUB_REPOSITORY" \
             --output "$GITHUB_OUTPUT" \
-            --issue-number "$ISSUE_NUMBER"
+            --issue-number "$ISSUE_NUMBER" \
+            --dry-run "$DRY_RUN"
   agent:
     needs: [prepare]
     if: needs.prepare.outputs.has_reviews == 'true'
@@ -120,12 +150,52 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - name: Mark only published assessments as complete
+      - name: Download test comment processing results
+        if: env.DRY_RUN == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.agent.outputs.artifact_prefix }}safe-outputs-items
+          path: ${{ runner.temp }}/advisory-preview
+      - name: Download the generated test assessment
+        if: env.DRY_RUN == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.agent.outputs.artifact_prefix }}agent-output-fallback
+          path: ${{ runner.temp }}/advisory-preview
+      - name: Clear pending-review labels or verify test results
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.DRY_RUN == 'false' && github.token || '' }}
           REVIEW_QUEUE: ${{ needs.prepare.outputs.queue }}
           REVIEW_CONTINUATION_REF: ${{ needs.prepare.outputs.has_more_reviews == 'true' && github.event.repository.default_branch || '' }}
-        run: python3 .github/scripts/review_advisories.py finalize --repository "$GITHUB_REPOSITORY"
+          STAGED_OUTCOMES: ${{ runner.temp }}/advisory-preview/safe-output-outcomes.jsonl
+          AGENT_OUTPUT: ${{ runner.temp }}/advisory-preview/agent_output.json
+        run: |
+          python3 .github/scripts/review_advisories.py finalize \
+            --repository "$GITHUB_REPOSITORY" \
+            --dry-run "$DRY_RUN" \
+            --staged-outcomes "$STAGED_OUTCOMES" \
+            --agent-output "$AGENT_OUTPUT"
+  verify:
+    needs: [prepare, agent, detection, safe_outputs, finalize]
+    detection-gate: status-only
+    if: always() && (github.event_name == 'pull_request' || inputs.dry_run == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require a complete unposted risk assessment
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          HAS_REVIEWS: ${{ needs.prepare.outputs.has_reviews }}
+          AGENT_RESULT: ${{ needs.agent.result }}
+          DETECTION_RESULT: ${{ needs.detection.result }}
+          OUTPUT_RESULT: ${{ needs.safe_outputs.result }}
+          FINALIZE_RESULT: ${{ needs.finalize.result }}
+        run: |
+          if [ "$PREPARE_RESULT:$HAS_REVIEWS:$AGENT_RESULT:$DETECTION_RESULT:$OUTPUT_RESULT:$FINALIZE_RESULT" != "success:true:success:success:success:success" ]; then
+            echo "::error::Advisory risk review dry run did not generate and verify an unposted assessment."
+            exit 1
+          fi
 ---
 
 # Dependency advisory risk assessment
@@ -157,7 +227,7 @@ Do not change files, push commits, open PRs, create issues, change labels, add
 exceptions, close issues, or disclose newly discovered non-public vulnerabilities.
 Respect the repository security reporting policy.
 
-Post one comment per queued issue with the heading **Automated Copilot risk assessment**:
+Create one assessment per queued issue with the heading **Automated Copilot risk assessment**:
 
 - Applicability: likely affected, likely not affected, or uncertain.
 - Evidence: precise source paths/lines at the scanned revision and upstream references.
@@ -165,8 +235,10 @@ Post one comment per queued issue with the heading **Automated Copilot risk asse
 - Suggested action and a specific reason; an exception does not require an assessment link.
 - Confidence and limitations. Clearly identify this as advisory AI analysis, not a maintainer decision.
 
-Use the comment safe output. Include its `data` object with the exact `advisory_key`,
-`fingerprint`, and `source_revision` from that queued entry. Existing comments from
-this workflow are replaced rather than duplicated. Do not write to any unqueued
-issue, infer missing metadata, or suggest an automatic dependency-floor bump merely
-to satisfy a scanner. Leave exception and remediation decisions to maintainers.
+Use the comment safe output. Normal runs post comments; dry-run test runs
+save them with the Actions run without posting or editing issue comments.
+Include its `data` object with the exact `advisory_key`, `fingerprint`, and
+`source_revision` from that queued entry. Existing comments from this workflow
+are replaced rather than duplicated. Do not write to any unqueued issue, infer
+missing metadata, or suggest an automatic dependency-floor bump merely to satisfy
+a scanner. Leave exception and remediation decisions to maintainers.

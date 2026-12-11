@@ -1,16 +1,21 @@
 #!/bin/bash
 
-cargo install \
-    --version '^0.8' \
+set -euo pipefail
+
+# Build standalone tools with stable Rust, not the library's pinned MSRV toolchain.
+rustup toolchain install stable --profile minimal
+
+cargo +stable install \
+    --version '0.10.1' \
     --locked \
     cargo-machete
 
-cargo install \
-    --version '^0.6' \
+cargo +stable install \
+    --version '0.9.2' \
     --locked \
     cargo-llvm-cov
 
-cargo install \
-    --version '^0.18' \
+cargo +stable install \
+    --version '0.22.2' \
     --locked \
     cargo-deny

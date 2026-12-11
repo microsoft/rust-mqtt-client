@@ -15,20 +15,25 @@ known issues.
 
 ## Dependency coverage
 
-The [PR test matrix](../.github/workflows/pr.yaml) checks two resolutions on both
+The [PR test matrix](../.github/workflows/standard-build-test.yaml) checks two resolutions on both
 the minimum supported Rust version (MSRV) and the current stable compiler:
 
 - **Latest compatible:** the newest versions allowed by our requirements.
 - **Minimum direct:** our direct dependencies at the lowest versions their
-  requirements permit, using Cargo's `-Z direct-minimal-versions` resolver.
+  requirements permit, using a pinned auxiliary nightly Cargo toolchain for
+  `-Z direct-minimal-versions`. Tests still use the selected supported compiler.
   Transitive dependencies resolve normally. This checks our own lower-bound
   promises without requiring every third-party crate to declare accurate minimums
   throughout the entire graph.
 
+The [PR coordinator](../.github/workflows/pr.yaml) selects this matrix when its
+source or build inputs change; advisory scans are selected separately.
+
 The [Dependency advisories workflow](../.github/workflows/advisories.yaml) scans
 both resolutions with cargo-deny against RustSec. It runs on a schedule because
 advisory data can change even when our code does not. It also validates PRs that
-change [Cargo.toml](../Cargo.toml) or [deny.toml](../deny.toml).
+change [Cargo.toml](../Cargo.toml), [deny.toml](../deny.toml), or the scan's
+workflow, toolchain, reporting script, or Cargo configuration.
 
 These are two useful samples, not exhaustive coverage of every permitted version,
 feature, target, or consumer dependency graph. We rely on SemVer compatibility for
@@ -37,23 +42,25 @@ should also audit their final resolved dependencies.
 
 ## Pull-request advisory validation
 
-Every PR receives a **Dependency advisory validation** check. The workflow compares
-the PR's merge base and head using Git. Any change to the root `Cargo.toml` or
-`deny.toml` requires the full latest/minimum-direct matrix, including comments,
-formatting, additions, and deletions. There is no TOML parsing or section filtering.
-Other PRs do not run the advisory matrix. Unavailable Git revisions or failed
-change detection fail validation rather than silently skipping it.
+PRs changing the root `Cargo.toml`, `Cargo.lock`, `.cargo/` configuration, or
+`deny.toml` run the full latest/minimum-direct matrix and receive a
+**Dependency advisory validation** check, including changes to comments,
+formatting, additions, and deletions. Changes to the advisory workflow, pinned
+Rust/Python toolchains, or reporting script also run the matrix.
+The [PR coordinator](development.md#pr-validation-routing) selects these PRs;
+there is no TOML parsing or section filtering. Other PRs skip advisory validation
+unless they change the coordinator itself, which validates every route.
 
 The matrix scans the exact PR head using the same pinned tool and resolution
-commands as scheduled runs. PR runs only validate and retain artifacts: they do
-not publish issues, change review labels, or start Copilot assessments.
-PR workflow completions are excluded from the automatic risk-review handoff.
-Scheduled and manually dispatched runs still scan both resolutions and report
-findings as before.
+commands as scheduled runs. PR runs use `dry_run: true` to validate and
+retain artifacts without updating issues or starting normal Copilot assessments.
+Manual runs can select the same **Dry run** option (default `false`) and always
+scan both resolutions. Dry runs write the report to the Actions summary; findings
+and scan failures still fail validation. Only publishing runs start the normal
+risk review, and publishing is restricted to the default branch.
 
-The final check always runs on PRs. When neither input file changed, it succeeds
-without running the matrix. Otherwise, detection and both matrix legs must
-succeed. Each scan verifies its report with the existing completeness checks
+The final check requires both matrix legs to succeed.
+Each scan verifies its report with the existing completeness checks
 before uploading artifacts. The final check also reads both reports and rejects
 any advisory ignore that cargo-deny reports as unused in **both** resolutions,
 listing the advisory IDs to remove from [deny.toml](../deny.toml). An ignore needed
@@ -65,13 +72,6 @@ Before closing an advisory through a remediation or exception PR, link a passing
 run at its latest head; ordinary PR tests or a local latest-only scan are not a
 substitute. The scan verifies the proposed policy or dependency change, not the
 correctness of the maintainer's applicability judgment.
-
-After merging this workflow, configure **Dependency advisory validation** as a
-required status check for `main` in the repository ruleset or branch-protection
-settings. Repository code creates the check; it does not change those settings.
-Do not path-filter the entire workflow: unrelated PRs need the successful
-not-applicable check rather than a missing required status. Existing approval
-policies for workflows on Copilot-authored PRs still apply.
 
 ## Relationship to GitHub security tooling
 
@@ -115,9 +115,11 @@ pass the unused-ignore check described above.
 
 Unhandled findings fail the advisory workflow and open or update tracking issues.
 Scanner failures are reported separately as infrastructure problems.
-[Nightly](../.github/workflows/nightly.yaml) remains responsible for its actual
-test and documentation-link failures; a newly published advisory must not obscure
-those failures or turn unrelated PR checks red. Advisory triage is separate from
+[Standard Build](../.github/workflows/standard-build-test.yaml) owns supported compiler/dependency test
+failures, [Canary Build](../.github/workflows/canary-build-test.yaml) owns prerelease compiler
+compatibility, and External links owns scheduled URL availability. A newly
+published advisory must not obscure those failures or turn unrelated PR checks
+red. Advisory triage is separate from
 tests, not optional remediation for applicable vulnerabilities.
 
 ## Automated assessments
@@ -126,11 +128,21 @@ The [automated Copilot assessment](../.github/workflows/advisory-risk-review.md)
 provides evidence and recommendations in an issue comment. It does not decide
 exceptions, change dependencies, or replace maintainer review.
 
+Same-repository PRs selected by the coordinator for review-workflow, action-pin
+cache, advisory-script, or Python-pin changes use a test review (`dry_run: true`).
+Manual runs can select the same option and use `issue_number` to choose a report.
+Test reviews generate and verify a new AI assessment from one complete saved scan
+report, including a closed or already reviewed finding. They consume AI credits
+and save results with the Actions run, but do not update comments or labels or
+start another batch. Automatic sample selection logs and skips malformed saved
+reports; explicit selections and publishing runs still reject them. Publishing
+reviews must use the default branch.
+
 - The initial issue description contains the full advisory report and space for
   maintainer reasoning. Copilot adds a separate analysis comment; the scanner does
   not add a comment duplicating the initial report or rewrite existing descriptions.
 - A materially changed finding adds a follow-up scan comment and reapplies the
-  `copilot-risk-review` label. Workflow completion starts the follow-up review,
+  `copilot-risk-review` label. The scan's publishing job starts the follow-up review,
   because labels applied with `GITHUB_TOKEN` do not themselves trigger Actions.
 - Use the queued report URL: the initial issue description, or the latest follow-up
   when the findings have changed. Inspect library source at that report's scanned

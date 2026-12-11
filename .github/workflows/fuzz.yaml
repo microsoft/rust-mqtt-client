@@ -1,12 +1,12 @@
 # Fuzz: scheduled, non-blocking, coverage-guided fuzzing of the untrusted-input
 # decoders. Deliberately its OWN workflow rather than part of `pr.yaml` or
-# `nightly.yaml`, because fuzzing is a third category that fits neither:
+# `canary-build-test.yaml`, because fuzzing is a third category that fits neither:
 #
 #   - The PR gate owns DETERMINISTIC, code-caused checks. Fuzzing is
 #     non-deterministic and open-ended (no "pass" state), so it can't gate a PR.
 #     The gate only *compile-checks* the fuzz targets (the `fuzz` job there).
-#   - `nightly.yaml` owns things that go red because the *outside world moved*
-#     (new compilers, dependency drift); `advisories.yaml` owns RustSec triage. A fuzz
+#   - `standard-build-test.yaml` and `canary-build-test.yaml` track compiler/dependency drift;
+#     `advisories.yaml` owns RustSec triage. A fuzz
 #     crash is the opposite: a bug in OUR decoder, i.e. CODE-caused. It's
 #     scheduled-not-gated only because it's non-deterministic and expensive.
 #
@@ -19,7 +19,7 @@ name: 'Fuzz'
 
 on:
   schedule:
-    # 12:00 UTC (05:00 PT) daily -- staggered an hour after `nightly.yaml` so the
+    # 12:00 UTC (05:00 PT) daily -- staggered an hour after `canary-build-test.yaml` so the
     # two scheduled workloads don't pile onto the same runner minute.
     - cron: '0 12 * * *'
   workflow_dispatch:
@@ -127,7 +127,9 @@ jobs:
   notify:
     name: Report crash
     needs: [fuzz]
-    if: failure()
+    if: >-
+      failure() &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     permissions:
@@ -138,9 +140,14 @@ jobs:
     - name: Open or update tracking issue
       env:
         GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -euo pipefail
+        if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          echo "::error::Shared failure reports require the exact default-branch ref."
+          exit 1
+        fi
         title="Fuzzing found a crash"
         body="A scheduled fuzzing run failed, which usually means a target found a crashing input. The minimized reproducer is attached to the run as a \`fuzz-crash-*\` artifact. Run: ${RUN_URL}"
         number="$(

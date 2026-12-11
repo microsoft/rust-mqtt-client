@@ -1,0 +1,297 @@
+# Interop: scheduled live tests against the full matrix of real MQTT brokers.
+#
+# Guiding principles (kept consistent with `static-checks.yaml`, `canary-build-test.yaml`, `fuzz.yaml`):
+#
+#   1. Gate vs. scheduled. The PR coordinator selects all brokers for relevant source,
+#      test, and interop-input changes. Scheduled and manual runs also exercise the
+#      full matrix. A red scheduled run often means the outside
+#      world moved, so -- like `canary-build-test.yaml` -- a `notify` job files the failure
+#      since no author is watching. PRs changing this workflow or its inputs also
+#      run the matrix to validate those updates.
+#
+#   2. Broker matrix. The test suite is server-agnostic -- it connects to whatever
+#      MQTT_HOST/MQTT_PORT point at -- so each matrix entry only swaps which
+#      broker gets provisioned. Every broker directory exposes `up.sh`/`down.sh`,
+#      which is what lets brokers with completely different runtimes share one
+#      job: Mosquitto is a container, while AIO MQ is a Helm chart that needs a
+#      k3d cluster. `kubernetes: true` just asks for that extra tooling.
+#
+#   3. Containerized vs. hosted brokers. Everything here runs from a local
+#      container. A HOSTED broker (e.g. Azure Event Grid) needs credentials, which
+#      GitHub withholds from fork pull requests. Such entries must not run on PRs
+#      and belong behind an `environment:` gate.
+
+name: 'Interop'
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        required: true
+        type: boolean
+  schedule:
+    # 13:00 UTC (06:00 PT) daily -- staggered an hour after `fuzz.yaml` so the
+    # scheduled workloads don't pile onto the same runner minute.
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run validation without posting failure issues
+        default: false
+        type: boolean
+
+# One run per PR or branch at a time.
+concurrency:
+  group: interop-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  interop:
+    name: Test (${{ matrix.broker }})
+    runs-on: 'ubuntu-24.04'
+    # Setup is capped at 13 minutes for Kubernetes, 9 for Compose. Session
+    # deadlines leave time for log upload and runner post actions.
+    timeout-minutes: ${{ matrix.kubernetes && 45 || 35 }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - broker: mosquitto
+          - broker: emqx
+          - broker: hivemq-ce
+          - broker: aio-mq
+            kubernetes: true
+          # TEMPORARY (remove by 2027-03 with the feature): AIO MQ before 1.6.2 omits the
+          # Authentication Method, which only `__allow_omitted_auth_method` accepts.
+          - broker: aio-mq-1.6.1
+            kubernetes: true
+            features: __allow_omitted_auth_method
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      timeout-minutes: 2
+
+    - name: Setup Python (pinned via .python-version)
+      timeout-minutes: 2
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+
+    # kubectl ships with the runner image; helm is pinned and k3d isn't present at all.
+    - name: Install Helm
+      if: matrix.kubernetes
+      timeout-minutes: 2
+      uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      with:
+        version: 'v4.3.2'
+
+    - name: Install k3d
+      if: matrix.kubernetes
+      timeout-minutes: 2
+      run: |
+        curl -fsSL -o /usr/local/bin/k3d \
+          https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
+        chmod +x /usr/local/bin/k3d
+        k3d version
+
+    - name: Setup Rust (pinned via rust-toolchain.toml)
+      timeout-minutes: 3
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        # Swatinem/rust-cache (below) handles caching, including target/.
+        cache: false
+        # Disable action-level warning-denial; only pinned-toolchain Clippy
+        # (`make check-source`) should deny warnings (see static-checks.yaml).
+        rustflags: ''
+        build-warnings: ''
+
+    - name: Cache cargo build artifacts
+      timeout-minutes: 2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: interop
+
+    - name: Test
+      id: session
+      timeout-minutes: ${{ matrix.kubernetes && 24 || 17 }}
+      env:
+        BROKER: ${{ matrix.broker }}
+        FEATURES: ${{ matrix.features }}
+        INTEROP_START_TIMEOUT: ${{ matrix.kubernetes && '720s' || '300s' }}
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
+      # The runner signals the step PID; Make does not relay PID-directed SIGINT.
+      # Carry that PID through Make so its surviving recipe also detects entrypoint death.
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
+          make interop-test INTEROP_OWNER_PID="$$"
+
+    - name: Fixture lifecycle failure
+      if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
+      run: |
+        echo "::error::Fixture lifecycle failed; see session.json and phase logs."
+        exit 1
+
+    - name: Emergency fixture teardown
+      id: emergency
+      if: >-
+        always() &&
+        (steps.session.outcome == 'failure' || steps.session.outcome == 'cancelled') &&
+        steps.session.outputs.infrastructure_failed == ''
+      timeout-minutes: 5
+      env:
+        BROKER: ${{ matrix.broker }}
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
+      run: |
+        exec python3 tests/interop/fixtures/run_interop.py --mode cleanup \
+          --broker "$BROKER" --log-dir "$INTEROP_LOG_DIR" --parent-pid "$PPID"
+
+    - name: Upload fixture logs
+      if: >-
+        always() &&
+        (steps.session.outputs.infrastructure_failed != '' || steps.emergency.outputs.logs_ready == 'true')
+      timeout-minutes: 1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fixture-logs-${{ matrix.broker }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/fixture-logs/
+        if-no-files-found: error
+        retention-days: 10
+
+  # Coverage stays on the pinned toolchain and includes the live interop suite.
+  coverage:
+    name: Coverage (pinned toolchain)
+    runs-on: 'ubuntu-24.04'
+    # The session enforces the coverage workload deadline and reserves cleanup time.
+    timeout-minutes: 43
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      timeout-minutes: 2
+
+    - name: Setup Python (pinned via .python-version)
+      timeout-minutes: 2
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+
+    - name: Setup Rust (pinned via rust-toolchain.toml)
+      timeout-minutes: 3
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        cache: false
+        # Warning-denial belongs to pinned-toolchain Clippy (see the `check` job).
+        rustflags: ''
+        build-warnings: ''
+
+    - name: Cache cargo build artifacts
+      timeout-minutes: 2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        # Distinct from the `test` keys: instrumented builds must not share
+        # target/ with them.
+        shared-key: coverage
+
+    - name: Install cargo tooling
+      timeout-minutes: 3
+      uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      with:
+        tool: cargo-llvm-cov@0.9.2
+
+    - name: Coverage
+      id: session
+      timeout-minutes: 22
+      env:
+        BROKER: mosquitto
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
+      run: |
+        exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
+          make interop-coverage INTEROP_OWNER_PID="$$"
+
+    - name: Fixture lifecycle failure
+      if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
+      run: |
+        echo "::error::Fixture lifecycle failed; see session.json and phase logs."
+        exit 1
+
+    - name: Emergency fixture teardown
+      id: emergency
+      if: >-
+        always() &&
+        (steps.session.outcome == 'failure' || steps.session.outcome == 'cancelled') &&
+        steps.session.outputs.infrastructure_failed == ''
+      timeout-minutes: 5
+      env:
+        INTEROP_LOG_DIR: ${{ runner.temp }}/fixture-logs
+      run: |
+        exec python3 tests/interop/fixtures/run_interop.py --mode cleanup \
+          --broker mosquitto --log-dir "$INTEROP_LOG_DIR" --parent-pid "$PPID"
+
+    - name: Upload coverage fixture logs
+      if: >-
+        always() &&
+        (steps.session.outputs.infrastructure_failed != '' || steps.emergency.outputs.logs_ready == 'true')
+      timeout-minutes: 1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fixture-logs-coverage-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/fixture-logs/
+        if-no-files-found: error
+        retention-days: 10
+
+    - name: Upload coverage report
+      timeout-minutes: 1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-report
+        path: target/llvm-cov/html
+        if-no-files-found: error
+        retention-days: 10
+
+  # Scheduled and manual default-branch runs have no PR to turn red and no author
+  # watching, so surface failures by opening (or updating) a tracking issue.
+  notify:
+    name: Report Interop failure
+    needs: [interop, coverage]
+    if: >-
+      failure() && github.event_name != 'pull_request' && inputs.dry_run != true &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    concurrency:
+      group: failure-report-interop-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version-file: .python-version
+    - name: Open or update tracking issue
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+          echo "::error::Shared failure reports require the exact default-branch ref."
+          exit 1
+        fi
+        python3 -B .github/scripts/report_workflow_failure.py \
+          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+          --identity workflow:interop --reporter-job "Report Interop failure" \
+          --title "Interop workflow failed" --issue-type Bug \
+          --label ci-failure --label workflow:interop --check-step Test --check-step Coverage
