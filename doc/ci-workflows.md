@@ -145,13 +145,17 @@ failure, or verified success.
   canonical selection/proof identities.
 
 Each workflow needs a [validation route](development.md#pr-validation-routing),
-not necessarily a dedicated self-test. **Workflow and script lint** checks
-workflow YAML and standalone Python and Bash files. **Workflow component tests**
-exercise helpers and individual steps with controlled inputs. For example, they
-can simulate a conflicting release tag. The **Generated workflow drift check**
-recompiles the agentic workflows and compares the files to Git. Neither replaces
-the Release preparation dry run, which must generate and validate real preview
-notes without publishing them.
+not necessarily a dedicated self-test. **Workflow and script lint** reports
+GitHub workflows, Bash scripts, Python files and Azure release YAML in separate
+steps of one job. A lint finding fails the job without hiding findings from
+other selected steps.
+
+**Workflow component tests** exercise helpers and individual steps with
+controlled inputs. For example, they can simulate a conflicting release tag.
+The **Generated workflow drift check** downloads and verifies the compiler
+before a separate step regenerates the workflows and compares them to Git.
+Neither replaces the Release preparation dry run, which must generate and
+validate real preview notes without publishing them.
 
 **Fixture lifecycle tests** exercise startup, cancellation, diagnostics and
 teardown without live brokers. **Interop** tests the client against real brokers.

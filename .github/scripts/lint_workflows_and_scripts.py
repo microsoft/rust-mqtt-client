@@ -11,11 +11,6 @@ import sys
 from pr_checks import lint_tool
 
 
-def run(arguments, root):
-    print("+ " + " ".join(arguments), flush=True)
-    subprocess.run(arguments, cwd=root, check=True)
-
-
 def supported_github_field(diagnostic, root):
     path = root / diagnostic["filepath"]
     if not path.resolve().is_relative_to(root.resolve()):
@@ -41,12 +36,11 @@ def supported_github_field(diagnostic, root):
     )
 
 
-def lint(root, paths, *, list_tools=False):
+def group_paths(root, paths):
     if not isinstance(paths, list) or any(not isinstance(path, str) for path in paths):
         raise ValueError("Validation paths must be a JSON array of strings")
-    paths = sorted(set(paths))
     by_tool = {}
-    for path in paths:
+    for path in sorted(set(paths)):
         candidate = root / path
         tool = lint_tool(path)
         if (
@@ -56,13 +50,19 @@ def lint(root, paths, *, list_tools=False):
         ):
             raise ValueError(f"Unsupported validation path: {path}")
         by_tool.setdefault(tool, []).append(path)
-    if list_tools:
-        tools = set(by_tool)
-        if "actionlint" in tools:
-            tools.add("shellcheck")  # actionlint also checks inline shell steps.
-        for tool in sorted(tools):
-            print(f"{tool}=true")
-        return
+    return by_tool
+
+
+def lint(root, paths):
+    by_tool = group_paths(root, paths)
+    failures = []
+
+    def run(arguments):
+        print("+ " + " ".join(arguments), flush=True)
+        result = subprocess.run(arguments, cwd=root, check=False)
+        if result.returncode:
+            failures.append(f"{arguments[0]} exited with status {result.returncode}")
+
     if workflows := by_tool.get("actionlint"):
         result = subprocess.run(
             ["actionlint", "-pyflakes=", "-format", "{{json .}}", "--", *workflows],
@@ -86,23 +86,25 @@ def lint(root, paths, *, list_tools=False):
                     file=sys.stderr,
                 )
         if rejected:
-            raise ValueError("GitHub workflow validation failed")
+            failures.append("GitHub workflow validation failed")
     if scripts := by_tool.get("shellcheck"):
         for script in scripts:
-            run(["bash", "-n", "--", script], root)
-        run(["shellcheck", "--external-sources", "--source-path=SCRIPTDIR", "--", *scripts], root)
+            run(["bash", "-n", "--", script])
+        run(["shellcheck", "--external-sources", "--source-path=SCRIPTDIR", "--", *scripts])
     if python_files := by_tool.get("ruff"):
         version = (root / ".python-version").read_text().strip().replace(".", "")
         run([
             "ruff", "check", "--isolated", "--no-cache", "--no-fix", "--select", "E4,E7,E9,F",
             "--target-version", f"py{version}", "--", *python_files,
-        ], root)
+        ])
     if azure := by_tool.get("yamllint"):
         run([
             "yamllint", "--strict", "--config-data",
             "{rules: {key-duplicates: enable}}", "--", *azure,
-        ], root)
-    print(f"Linted {len(paths)} workflow and script files.")
+        ])
+    if failures:
+        raise ValueError("; ".join(failures))
+    print(f"Linted {sum(map(len, by_tool.values()))} workflow and script files.")
 
 
 def main():
@@ -110,7 +112,7 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--all", action="store_true")
     inputs.add_argument("--paths-json")
-    parser.add_argument("--list-tools", action="store_true", help="Emit required tool flags for CI setup.")
+    parser.add_argument("--group-by-tool", action="store_true", help="Emit JSON paths for each applicable CI step.")
     args = parser.parse_args()
     try:
         if args.all:
@@ -121,7 +123,11 @@ def main():
             paths = [path for path in tracked if lint_tool(path)]
         else:
             paths = json.loads(args.paths_json)
-        lint(Path.cwd(), paths, list_tools=args.list_tools)
+        if args.group_by_tool:
+            for tool, files in group_paths(Path.cwd(), paths).items():
+                print(f"{tool}={json.dumps(files)}")
+        else:
+            lint(Path.cwd(), paths)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"Workflow and script lint failed: {error}", file=sys.stderr)
         return 1

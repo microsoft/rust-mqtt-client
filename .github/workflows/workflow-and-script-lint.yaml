@@ -21,8 +21,6 @@ jobs:
     name: Lint selected files
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
-    env:
-      LINT_PATHS: ${{ inputs.lint_paths }}
 
     steps:
     - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
@@ -34,15 +32,21 @@ jobs:
       with:
         python-version-file: .python-version
 
-    - name: Identify tools for scoped lint
-      id: tools
-      if: env.LINT_PATHS != ''
+    - name: Group selected files by linter
+      id: files
+      env:
+        LINT_PATHS: ${{ inputs.lint_paths }}
       run: |
+        scope=(--all)
+        if [ -n "$LINT_PATHS" ]; then
+          scope=(--paths-json "$LINT_PATHS")
+        fi
         python3 -B .github/scripts/lint_workflows_and_scripts.py \
-          --paths-json "$LINT_PATHS" --list-tools >> "$GITHUB_OUTPUT"
+          "${scope[@]}" --group-by-tool >> "$GITHUB_OUTPUT"
 
     - name: Install actionlint
-      if: env.LINT_PATHS == '' || steps.tools.outputs.actionlint == 'true'
+      id: actionlint
+      if: steps.files.outputs.actionlint != ''
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -55,8 +59,13 @@ jobs:
           sha256sum --check)
         tar -xzf "$tools/actionlint_1.7.12_linux_amd64.tar.gz" -C "$tools"
         echo "$tools" >> "$GITHUB_PATH"
+
+    # actionlint uses ShellCheck for inline shell steps even without standalone scripts.
     - name: Install ShellCheck
-      if: env.LINT_PATHS == '' || steps.tools.outputs.shellcheck == 'true'
+      id: shellcheck
+      if: >-
+        !cancelled() && steps.files.outcome == 'success' &&
+        (steps.files.outputs.actionlint != '' || steps.files.outputs.shellcheck != '')
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -69,8 +78,35 @@ jobs:
           sha256sum --check)
         tar -xf "$tools/shellcheck-v0.12.0.linux.x86_64.tar.xz" -C "$tools"
         echo "$tools/shellcheck-v0.12.0" >> "$GITHUB_PATH"
+
     - name: Install Ruff and yamllint
-      if: env.LINT_PATHS == '' || steps.tools.outputs.ruff == 'true' || steps.tools.outputs.yamllint == 'true'
+      id: python_linters
+      if: >-
+        !cancelled() && steps.files.outcome == 'success' &&
+        (steps.files.outputs.ruff != '' || steps.files.outputs.yamllint != '')
       run: python3 -m pip install --disable-pip-version-check -r .github/requirements-lint.txt
-    - name: Lint workflows and scripts
+
+    # Report independent findings even when an earlier lint step failed.
+    - name: Lint GitHub workflows
+      if: ${{ !cancelled() && steps.actionlint.outcome == 'success' && steps.shellcheck.outcome == 'success' }}
+      env:
+        LINT_PATHS: ${{ steps.files.outputs.actionlint }}
+      run: make lint-workflows-and-scripts
+
+    - name: Lint Bash scripts
+      if: ${{ !cancelled() && steps.shellcheck.outcome == 'success' && steps.files.outputs.shellcheck != '' }}
+      env:
+        LINT_PATHS: ${{ steps.files.outputs.shellcheck }}
+      run: make lint-workflows-and-scripts
+
+    - name: Lint Python files
+      if: ${{ !cancelled() && steps.python_linters.outcome == 'success' && steps.files.outputs.ruff != '' }}
+      env:
+        LINT_PATHS: ${{ steps.files.outputs.ruff }}
+      run: make lint-workflows-and-scripts
+
+    - name: Lint Azure release pipeline
+      if: ${{ !cancelled() && steps.python_linters.outcome == 'success' && steps.files.outputs.yamllint != '' }}
+      env:
+        LINT_PATHS: ${{ steps.files.outputs.yamllint }}
       run: make lint-workflows-and-scripts

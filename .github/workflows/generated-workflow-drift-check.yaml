@@ -22,7 +22,8 @@ jobs:
       with:
         persist-credentials: false
 
-    - name: Verify the compiler and check for drift
+    - name: Download and verify gh-aw
+      id: compiler
       env:
         GH_TOKEN: ${{ github.token }}
       shell: bash
@@ -35,4 +36,9 @@ jobs:
         gh release verify-asset "$compiler_version" "$compiler/linux-amd64" \
           --repo github/gh-aw
         chmod u+x "$compiler/linux-amd64"
-        make check-generated-workflow-drift GH_AW="$compiler/linux-amd64"
+        printf 'path=%s\n' "$compiler/linux-amd64" >> "$GITHUB_OUTPUT"
+
+    - name: Regenerate workflows and compare with HEAD
+      env:
+        GH_AW: ${{ steps.compiler.outputs.path }}
+      run: make check-generated-workflow-drift
