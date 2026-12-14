@@ -50,12 +50,12 @@ class ForkValidationTests(unittest.TestCase):
         self.jobs = [
             {"id": index, "name": name, "conclusion": "success"}
             for index, name in enumerate((
-                "Validate maintainer authorization", "Approved AI validation",
-                *(name for names in approval.AI_JOBS.values() for name in names),
+                "Validate maintainer authorization", "Verify results",
+                *(f"{CHECKS[check]} / {phase}" for check, phases in approval.AI_JOBS.items() for phase in phases),
             ), 1)
         ]
         self.jobs += [
-            {"id": 40 + index, "name": f"Release preparation dry run / {name}", "conclusion": "skipped"}
+            {"id": 40 + index, "name": f"Release preparation / {name}", "conclusion": "skipped"}
             for index, name in enumerate(("tags", "write_release_notes"))
         ]
         self.sources = [{
@@ -373,7 +373,7 @@ class ForkValidationTests(unittest.TestCase):
         for job in (item for item in self.jobs if item["conclusion"] == "success"):
             with self.subTest(name=job["name"]):
                 job["conclusion"] = "skipped"
-                with self.assertRaisesRegex(ValueError, "successfully execute"):
+                with self.assertRaisesRegex(approval.AuthorizationError, "expected success, got skipped"):
                     approval.evidence(REPOSITORY, 17, HEAD, BASE)
                 job["conclusion"] = "success"
         self.assertEqual(self.mutations, [])
@@ -382,9 +382,22 @@ class ForkValidationTests(unittest.TestCase):
         for name in ("tags", "write_release_notes"):
             job = next(item for item in self.jobs if item["name"].endswith(f" / {name}"))
             job["conclusion"] = "success"
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "production release job"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                approval.AuthorizationError, "expected skipped, got success",
+            ):
                 approval.verify_run(REPOSITORY, self.run)
             job["conclusion"] = "skipped"
+        self.assertEqual(self.mutations, [])
+
+    def test_skipped_writer_must_be_unique_and_belong_to_the_release_caller(self):
+        writer = next(job for job in self.jobs if job["name"].endswith(" / tags"))
+        self.jobs.remove(writer)
+        self.jobs.append({**writer, "id": 98, "name": "Unrelated workflow / tags"})
+        with self.assertRaisesRegex(approval.AuthorizationError, "tags.*found 0"):
+            approval.verify_run(REPOSITORY, self.run)
+        self.jobs.extend([writer, {**writer, "id": 99}])
+        with self.assertRaisesRegex(approval.AuthorizationError, "tags.*found 2"):
+            approval.verify_run(REPOSITORY, self.run)
         self.assertEqual(self.mutations, [])
 
     def test_replaying_a_comment_cannot_authorize_a_different_base(self):
@@ -448,7 +461,7 @@ class ForkValidationTests(unittest.TestCase):
         self.assertEqual(self.mutations, [])
 
     def test_completion_retries_only_the_failed_original_gate_after_proven_success(self):
-        self.source_jobs.append({"id": 304, "name": "Static Checks", "conclusion": "failure"})
+        self.source_jobs.append({"id": 304, "name": "Source static checks", "conclusion": "failure"})
         approval.complete(REPOSITORY, 101)
         self.assertEqual([endpoint for endpoint, _, _ in self.mutations], [
             f"statuses/{HEAD}", "actions/jobs/303/rerun", "issues/17/comments",
@@ -664,7 +677,7 @@ class ForkValidationTests(unittest.TestCase):
         self.assertIn(f"/ok-to-test {HEAD}", text)
         self.assertIn("Advisory risk review, Release preparation", text)
         self.assertIn("skipped by design, not optional", text)
-        self.assertIn("::error title=AI self-tests need maintainer /ok-to-test::", self.stdout.getvalue())
+        self.assertIn("::error title=AI checks need maintainer /ok-to-test::", self.stdout.getvalue())
         self.assertEqual(self.mutations, [])
 
     def test_verified_ai_results_get_a_passing_summary_without_replacing_ordinary_checks(self):
@@ -674,7 +687,7 @@ class ForkValidationTests(unittest.TestCase):
                 result = approval.evidence(REPOSITORY, 17, HEAD, BASE)
             text = summary.read_text()
         self.assertEqual(set(result), {"run_id", "checks"})
-        self.assertIn("AI self-tests validated", text)
+        self.assertIn("AI checks passed", text)
         self.assertIn("every ordinary selected validator must still pass", text)
         self.assertIn(f"https://github.com/{REPOSITORY}/actions/runs/101", text)
         self.assertNotIn("::error", self.stdout.getvalue())
@@ -693,9 +706,9 @@ class ForkValidationTests(unittest.TestCase):
     def test_gate_distinguishes_waiting_failed_and_unpublished_success_without_accepting_status(self):
         self.results[0]["state"] = "pending"
         for status, conclusion, expected in (
-            ("in_progress", None, "Authorized; awaiting AI self-test results"),
-            ("completed", "failure", "Approved AI self-tests failed"),
-            ("completed", "success", "AI self-tests finished; verifying results"),
+            ("in_progress", None, "Authorized; awaiting AI check results"),
+            ("completed", "failure", "Approved AI checks failed"),
+            ("completed", "success", "AI checks finished; verifying results"),
         ):
             with self.subTest(status=status, conclusion=conclusion), tempfile.TemporaryDirectory() as directory:
                 self.run.update(status=status, conclusion=conclusion)
@@ -727,7 +740,7 @@ class ForkValidationTests(unittest.TestCase):
                  patch.object(approval, "api", side_effect=RuntimeError("GitHub down\n::notice::unsafe <script>")):
                 with self.assertRaisesRegex(RuntimeError, "GitHub down"):
                     approval.evidence(REPOSITORY, 17, HEAD, BASE)
-            self.assertIn("Cannot check AI self-test authorization", summary.read_text())
+            self.assertIn("Cannot verify AI authorization", summary.read_text())
             self.assertIn("&lt;script&gt;", summary.read_text())
             self.assertIn("%0A::notice::unsafe", self.stdout.getvalue())
             self.assertNotIn("\n::notice::unsafe", self.stdout.getvalue())

@@ -43,8 +43,8 @@ should also audit their final resolved dependencies.
 ## Pull-request advisory validation
 
 PRs changing the root `Cargo.toml`, `Cargo.lock`, `.cargo/` configuration, or
-`deny.toml` run the full latest/minimum-direct matrix and receive a
-**Dependency advisory validation** check, including changes to comments,
+`deny.toml` run the **Dependency advisories** check for both latest compatible
+and minimum direct dependencies, including changes to comments,
 formatting, additions, and deletions. Changes to the advisory workflow, pinned
 Rust/Python toolchains, or reporting script also run the matrix.
 The [PR coordinator](development.md#pr-validation-routing) selects these PRs;
@@ -59,7 +59,7 @@ scan both resolutions. Dry runs write the report to the Actions summary; finding
 and scan failures still fail validation. Only publishing runs start the normal
 risk review, and publishing is restricted to the default branch.
 
-The final check requires both matrix legs to succeed.
+**Verify scans and preview report** requires both matrix legs to succeed.
 Each scan verifies its report with the existing completeness checks
 before uploading artifacts. The final check also reads both reports and rejects
 any advisory ignore that cargo-deny reports as unused in **both** resolutions,
@@ -77,8 +77,8 @@ correctness of the maintainer's applicability judgment.
 
 GitHub supports Cargo and [imports RustSec into its advisory database](https://docs.github.com/en/code-security/concepts/vulnerability-reporting-and-management/github-advisory-database).
 Dependabot alerts use GitHub-reviewed advisories and the dependencies identified
-for the repository. They do not automatically exercise our latest/minimum-direct
-resolution matrix.
+for the repository. They do not automatically exercise both the latest compatible
+and minimum direct dependency resolutions.
 
 The dedicated scan complements those alerts: Cargo produces the dependency graphs
 we intend to check, and cargo-deny reads RustSec directly rather than depending on
@@ -115,8 +115,8 @@ pass the unused-ignore check described above.
 
 Unhandled findings fail the advisory workflow and open or update tracking issues.
 Scanner failures are reported separately as infrastructure problems.
-[Standard Build](../.github/workflows/standard-build-test.yaml) owns supported compiler/dependency test
-failures, [Canary Build](../.github/workflows/canary-build-test.yaml) owns prerelease compiler
+[Standard build](../.github/workflows/standard-build-test.yaml) owns supported compiler/dependency test
+failures, [Canary build](../.github/workflows/canary-build-test.yaml) owns prerelease compiler
 compatibility, and External links owns scheduled URL availability. A newly
 published advisory must not obscure those failures or turn unrelated PR checks
 red. Advisory triage is separate from

@@ -1,7 +1,7 @@
 # Pinned static checks and the fuzz compile guard for the PR gate.
 # Build/test workflows own tests and package verification across compilers.
 
-name: 'Static Checks'
+name: 'Source static checks'
 
 on:
   workflow_call:
@@ -23,14 +23,15 @@ jobs:
   # results are toolchain-specific, so fmt/clippy run here only -- never across
   # the test matrix, where a newer stable could fail on freshly-added lints.
   check:
-    name: Check (pinned toolchain)
+    name: Lint source and dependencies
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out repository
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         # Swatinem/rust-cache (below) handles caching, including target/,
@@ -42,19 +43,19 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    - name: Cache cargo build artifacts
+    - name: Cache Cargo build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: check
 
     # Install cargo subcommands AFTER the cache restore: Swatinem/rust-cache
     # caches ~/.cargo/bin, so a warm cache makes this a no-op.
-    - name: Install cargo tooling
+    - name: Install cargo-machete and cargo-deny
       uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
       with:
         tool: cargo-machete@0.10.1,cargo-deny@0.22.2
 
-    - name: Check
+    - name: Check source and dependencies
       run: make -j check-source
 
   # Compile-guard for the fuzz targets. The `fuzz/` crate is a detached
@@ -67,14 +68,15 @@ jobs:
   # doesn't link the libFuzzer runtime, so it runs fine on the pinned
   # stable toolchain like the rest of this gate.
   fuzz:
-    name: Fuzz targets compile (pinned toolchain)
+    name: Compile fuzz targets
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out repository
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: false
@@ -83,7 +85,7 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    - name: Cache cargo build artifacts
+    - name: Cache Cargo build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         # `fuzz/` is a separate workspace with its own target/, so point the

@@ -105,7 +105,7 @@ jobs:
       has_more_reviews: ${{ steps.queue.outputs.has_more_reviews }}
       queue: ${{ steps.queue.outputs.queue }}
     steps:
-      - name: Validate publishing mode
+      - name: Require default branch for publishing
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -113,8 +113,9 @@ jobs:
             echo "::error::Publishing runs must use the default branch. Enable dry run to validate a different branch or tag."
             exit 1
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup Python (pinned via .python-version)
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
@@ -145,24 +146,25 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup Python (pinned via .python-version)
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - name: Download test comment processing results
+      - name: Download staged comment results
         if: env.DRY_RUN == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.agent.outputs.artifact_prefix }}safe-outputs-items
           path: ${{ runner.temp }}/advisory-preview
-      - name: Download the generated test assessment
+      - name: Download assessment preview
         if: env.DRY_RUN == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.agent.outputs.artifact_prefix }}agent-output-fallback
           path: ${{ runner.temp }}/advisory-preview
-      - name: Clear pending-review labels or verify test results
+      - name: Clear pending-review labels or verify the preview
         env:
           GH_TOKEN: ${{ env.DRY_RUN == 'false' && github.token || '' }}
           REVIEW_QUEUE: ${{ needs.prepare.outputs.queue }}

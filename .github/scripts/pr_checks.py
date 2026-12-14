@@ -17,20 +17,21 @@ ROUTING_INPUTS = {
     ".github/workflows/approved-fork-ai-validation.yaml",
 }
 AI_CHECKS = {"advisory_review", "release_preparation"}
+# These subjects also prefix the native job names checked by fork authorization.
 CHECKS = {
-    "static": "Static Checks",
+    "static": "Source static checks",
     "build": "Build",
     "interop": "Interop",
-    "workflow_lint": "Workflow and script lint",
-    "workflow_components": "Workflow component tests",
-    "fixture_lifecycle": "Fixture lifecycle tests",
-    "generated_workflow_drift": "Generated workflow drift check",
+    "workflow_lint": "Workflow and script static checks",
+    "workflow_components": "Workflow components",
+    "fixture_lifecycle": "Fixture lifecycle",
+    "generated_workflow_drift": "Generated workflows",
     "links": "Internal links",
-    "canary": "Canary Build self-validation",
+    "canary": "Canary build",
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
     "release_preparation": "Release preparation",
-    "fork_authorization": "Fork authorization self-validation",
+    "fork_authorization": "Fork authorization",
 }
 BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version", "Makefile"}
 PACKAGE_INPUTS = {".gitignore", ".gitattributes"}
@@ -222,7 +223,7 @@ def select_plan(paths, event, trusted_pr, *, tested_paths=None, tracked=None):
         selected = {check: enabled and check in PUSH_CHECKS for check, enabled in selected.items()}
     elif not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
         print(
-            "Fork PR: authenticated AI self-validation is required but cannot run with "
+            "Fork PR: required AI checks cannot run with "
             "the fork token. Required PR checks will fail until a maintainer obtains "
             "successful same-repository validation; reduced coverage is not sufficient."
         )
@@ -311,10 +312,12 @@ def main():
                     output.write(f"{check}={str(enabled).lower()}\n")
                 output.write("lint_paths=" + (json.dumps(lint_paths) if lint_paths is not None else "") + "\n")
             labels = [CHECKS[check] for check, enabled in selected.items() if enabled]
-            print(f"Selected workflows: {', '.join(labels) or 'none'}.")
+            print(f"Selected checks: {', '.join(labels) or 'none'}.")
             if os.environ.get("GITHUB_STEP_SUMMARY"):
                 with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-                    summary.write("## Selected PR validation\n\n")
+                    summary.write("## Selected checks\n\n")
+                    if args.event == "pull_request":
+                        summary.write("Pull request checks do not open issues or publish repository changes.\n\n")
                     summary.write("\n".join(f"- {label}" for label in labels) or "None.")
                     summary.write("\n")
                     if (
@@ -322,7 +325,7 @@ def main():
                         and (selected["advisory_review"] or selected["release_preparation"])
                     ):
                         summary.write(
-                            "\nFork PR: required authenticated AI dry runs cannot use the fork "
+                            "\nFork PR: required AI checks cannot use the fork "
                             "token. **Required PR checks will fail** until successful "
                             "maintainer-authorized same-repository validation is available. "
                             "Other PR checks do not satisfy the gate. GitHub's normal workflow approval "
@@ -345,9 +348,7 @@ def main():
                     raise ValueError("Authorized validation evidence has an invalid shape")
                 authorized = proof["checks"]
             verify_checks(args.selection_result, selected, results, authorized_checks=authorized)
-            print("All selected PR validation workflows passed.")
-            if all(selected[check] == "false" for check in ("static", "build", "interop")):
-                print("No static, build, or interop inputs changed; no build or broker was required.")
+            print("All selected checks passed.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
         if isinstance(detail, bytes):

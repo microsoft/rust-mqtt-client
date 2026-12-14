@@ -35,13 +35,14 @@ jobs:
       release_preparation: ${{ steps.select.outputs.release_preparation }}
       fork_authorization: ${{ steps.select.outputs.fork_authorization }}
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out validation policy
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
         ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.event.repository.default_branch || github.sha }}
         fetch-depth: 0
         persist-credentials: false
 
-    - name: Fetch a fork revision without executing its policy code
+    - name: Fetch fork head and test merge without checking them out
       if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
       env:
         PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -51,12 +52,12 @@ jobs:
         test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_HEAD"
         git fetch --no-tags origin "$GITHUB_SHA"
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Select PR validation workflows
+    - name: Determine affected workflows
       id: select
       env:
         EVENT_NAME: ${{ github.event_name }}
@@ -73,7 +74,7 @@ jobs:
           --tested-revision "$GITHUB_SHA"
 
   static:
-    name: Static Checks
+    name: Source static checks
     needs: changes
     if: needs.changes.outputs.static == 'true'
     uses: ./.github/workflows/static-checks.yaml
@@ -105,7 +106,7 @@ jobs:
       dry_run: ${{ github.event_name != 'push' }}
 
   workflow_lint:
-    name: Workflow and script lint
+    name: Workflow and script static checks
     needs: changes
     if: needs.changes.outputs.workflow_lint == 'true'
     uses: ./.github/workflows/workflow-and-script-lint.yaml
@@ -113,19 +114,19 @@ jobs:
       lint_paths: ${{ needs.changes.outputs.lint_paths }}
 
   workflow_components:
-    name: Workflow component tests
+    name: Workflow components
     needs: changes
     if: needs.changes.outputs.workflow_components == 'true'
     uses: ./.github/workflows/workflow-component-tests.yaml
 
   fixture_lifecycle:
-    name: Fixture lifecycle tests
+    name: Fixture lifecycle
     needs: changes
     if: needs.changes.outputs.fixture_lifecycle == 'true'
     uses: ./.github/workflows/fixture-lifecycle-tests.yaml
 
   generated_workflow_drift:
-    name: Generated workflow drift check
+    name: Generated workflows
     needs: changes
     if: needs.changes.outputs.generated_workflow_drift == 'true'
     uses: ./.github/workflows/generated-workflow-drift-check.yaml
@@ -137,7 +138,7 @@ jobs:
     uses: ./.github/workflows/internal-links.yaml
 
   canary_self:
-    name: Canary Build self-validation
+    name: Canary build
     needs: changes
     if: needs.changes.outputs.canary == 'true'
     permissions:
@@ -149,7 +150,7 @@ jobs:
       dry_run: true
 
   advisories:
-    name: Dependency advisory validation
+    name: Dependency advisories
     needs: changes
     if: needs.changes.outputs.advisories == 'true'
     # Publishing jobs are skipped on PRs but the reusable workflow declares their permissions.
@@ -162,7 +163,7 @@ jobs:
       dry_run: true
 
   advisory_review_self:
-    name: Advisory risk review dry run
+    name: Advisory risk review
     needs: changes
     if: needs.changes.outputs.advisory_review == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -178,7 +179,7 @@ jobs:
       artifact_namespace: advisory-risk-review
 
   release_preparation_self:
-    name: Release preparation dry run
+    name: Release preparation
     needs: changes
     if: needs.changes.outputs.release_preparation == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -192,7 +193,7 @@ jobs:
       artifact_namespace: release-preparation
 
   fork_authorization_self:
-    name: Fork authorization self-validation
+    name: Fork authorization
     needs: changes
     if: needs.changes.outputs.fork_authorization == 'true'
     uses: ./.github/workflows/fork-validation.yaml
@@ -225,17 +226,18 @@ jobs:
       pull-requests: read
       issues: read
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out validation policy
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
         ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.event.repository.default_branch || github.sha }}
         persist-credentials: false
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Verify successful approved AI validation for this exact fork snapshot
+    - name: Verify approved AI results for this fork snapshot
       if: >-
         github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name != github.repository &&

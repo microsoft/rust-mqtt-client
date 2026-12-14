@@ -47,7 +47,7 @@ jobs:
       dry_run: ${{ steps.mode.outputs.dry_run }}
 
     steps:
-    - name: Validate publishing mode
+    - name: Require default branch for publishing
       id: mode
       env:
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -59,6 +59,7 @@ jobs:
         echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
 
   scan:
+    name: Scan (${{ matrix.deps == 'latest' && 'latest compatible' || 'minimum direct' }} deps)
     needs: mode
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 10
@@ -75,17 +76,18 @@ jobs:
         mkdir -p "$REPORT_DIR"
         printf 'REPORT_DIR=%s\n' "$REPORT_DIR" >> "$GITHUB_ENV"
 
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: ${{ github.event_name == 'pull_request' && 'Check out PR head' || 'Check out repository' }}
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
         persist-credentials: false
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: false
@@ -146,7 +148,7 @@ jobs:
         retention-days: 14
 
   report:
-    name: Report dependency findings
+    name: Publish findings
     needs: [mode, scan]
     if: always() && !cancelled() && needs.mode.outputs.dry_run == 'false'
     runs-on: 'ubuntu-24.04'
@@ -163,12 +165,13 @@ jobs:
       issues: write
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out repository
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       id: checkout
       with:
         persist-credentials: false
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       id: python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
@@ -207,7 +210,7 @@ jobs:
           -f dry_run="$DRY_RUN"
 
   validation:
-    name: Dependency advisory validation
+    name: Verify scans and preview report
     needs: [mode, scan]
     # An unavailable mode must fail read-only validation, not skip a PR check.
     if: always() && needs.mode.outputs.dry_run != 'false'
@@ -217,7 +220,7 @@ jobs:
       contents: read
 
     steps:
-    - name: Require the applicable matrix result
+    - name: Require both dependency scans to pass
       env:
         DRY_RUN_OUTPUT: ${{ needs.mode.outputs.dry_run }}
         MODE_RESULT: ${{ needs.mode.result }}
@@ -227,16 +230,17 @@ jobs:
           echo "::error::Advisory validation failed: dry_run=$DRY_RUN_OUTPUT, mode=$MODE_RESULT, scans=$SCAN_RESULT."
           exit 1
         fi
-        echo "Both latest and minimum-direct advisory scans passed."
+        echo "Both latest compatible and minimum direct dependency scans passed."
 
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: ${{ github.event_name == 'pull_request' && 'Check out PR head' || 'Check out repository' }}
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       id: checkout
       if: always() && !cancelled() && needs.mode.outputs.dry_run == 'true'
       with:
         ref: ${{ github.event.pull_request.head.sha || github.sha }}
         persist-credentials: false
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       id: python
       if: always() && !cancelled() && steps.checkout.outcome == 'success'
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -265,7 +269,7 @@ jobs:
         print("No advisory ignore is unused by both dependency resolutions.")
         PY
 
-    - name: Generate the advisory report without publishing issues
+    - name: Generate the advisory report preview
       if: always() && !cancelled() && steps.python.outcome == 'success'
       env:
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

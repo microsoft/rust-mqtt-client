@@ -129,7 +129,7 @@ def main():
         else:
             lint(Path.cwd(), paths)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
-        print(f"Workflow and script lint failed: {error}", file=sys.stderr)
+        print(f"Lint failed: {error}", file=sys.stderr)
         return 1
     return 0
 

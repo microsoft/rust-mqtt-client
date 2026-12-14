@@ -17,17 +17,19 @@ jobs:
     outputs:
       # Retried notification jobs must use the attempt that actually ran the producer.
       report_artifact: external-links-${{ github.run_attempt }}
-    name: External links
+    name: Check URLs
     if: github.event_name == 'schedule'
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out repository
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
         persist-credentials: false
 
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
@@ -52,7 +54,7 @@ jobs:
         retention-days: 14
 
   notify:
-    name: Report external-link failure
+    name: Report external link failures
     needs: links
     if: failure() && github.event_name == 'schedule'
     runs-on: 'ubuntu-24.04'
@@ -63,10 +65,12 @@ jobs:
       issues: write
 
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
     - name: Download failure evidence
@@ -93,7 +97,7 @@ jobs:
         fi
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-          --identity workflow:external-links --reporter-job "Report external-link failure" \
+          --identity workflow:external-links --reporter-job "Report external link failures" \
           --title "External links workflow failed" --issue-type Bug \
           --label ci-failure --label workflow:external-links \
           --check-step "Check external Markdown URLs" \

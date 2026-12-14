@@ -1,7 +1,7 @@
 # Daily forward-compatibility tests on beta/nightly Rust.
-# Standard Build owns current compatibility; this workflow reports early warnings.
+# Standard build owns current compatibility; this workflow reports early warnings.
 
-name: 'Canary Build'
+name: 'Canary build'
 
 on:
   workflow_call:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run the full matrix without posting failure issues
+        description: 'Dry run: test beta and nightly Rust without posting failure issues'
         default: false
         type: boolean
 
@@ -32,7 +32,7 @@ env:
 
 jobs:
   test:
-    name: Test (rust ${{ matrix.rust }})
+    name: Test (Rust ${{ matrix.rust }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -41,9 +41,10 @@ jobs:
         rust: ["beta", "nightly"]
 
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: false
@@ -53,7 +54,7 @@ jobs:
     - name: Install Rust ${{ matrix.rust }}
       run: rustup toolchain install ${{ matrix.rust }} --profile minimal
 
-    - name: Cache cargo build artifacts
+    - name: Cache Cargo build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: canary-test-${{ matrix.rust }}
@@ -66,7 +67,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/canary-diagnostics"
         rustc -Vv | tee "$RUNNER_TEMP/canary-diagnostics/rustc.txt"
 
-    - name: Test
+    - name: Run Rust tests
       timeout-minutes: 15
       shell: bash
       env:
@@ -99,7 +100,7 @@ jobs:
         retention-days: 14
 
   notify:
-    name: Report Canary Build failures (rust ${{ matrix.rust }})
+    name: Report canary build failures (Rust ${{ matrix.rust }})
     needs: test
     if: >-
       failure() && !cancelled() && github.event_name != 'pull_request' && inputs.dry_run != true &&
@@ -122,10 +123,12 @@ jobs:
       queue: max
 
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
     - name: Open or update tracking issue
@@ -143,9 +146,9 @@ jobs:
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
           --identity "workflow:canary:$CANARY_CHANNEL" \
-          --title "Canary Build: $CANARY_CHANNEL" --issue-type Bug \
-          --reporter-job "Report Canary Build failures (rust $CANARY_CHANNEL)" \
-          --job "Test (rust $CANARY_CHANNEL)" \
+          --title "Canary build: $CANARY_CHANNEL" --issue-type Bug \
+          --reporter-job "Report canary build failures (Rust $CANARY_CHANNEL)" \
+          --job "Test (Rust $CANARY_CHANNEL)" \
           --label ci-failure --label workflow:canary --label "priority:$PRIORITY" \
-          --check-step Test --check-step "Verify crate packages" \
+          --check-step "Run Rust tests" --check-step "Verify crate packages" \
           --separate-infrastructure

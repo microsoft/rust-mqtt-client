@@ -236,7 +236,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
         ref = "refs/heads/main"
         self.assertNotEqual(
             self.execution_group("standard-build-test.yaml", "PR", "push", ref, dry_run=True),
-            self.execution_group("standard-build-test.yaml", "Standard Build", "workflow_dispatch", ref, dry_run=True),
+            self.execution_group("standard-build-test.yaml", "Standard build", "workflow_dispatch", ref, dry_run=True),
         )
         self.assertNotEqual(
             self.execution_group("pr.yaml", "PR", "push", ref),
@@ -370,7 +370,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 compiler = steps["Record compiler"]
                 self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", compiler)
                 self.assertIn(f'rustc -Vv | tee "{directory}/rustc.txt"', compiler)
-                for step, log in (("Test", "test-output.txt"), ("Verify crate packages", "package-output.txt")):
+                for step, log in (
+                    ("Run Rust tests", "test-output.txt"),
+                    ("Verify crate packages", "package-output.txt"),
+                ):
                     self.assertIn("shell: bash", steps[step])
                     self.assertIn(f'2>&1 | tee "{directory}/{log}"', steps[step])
                 self.assertIn(
@@ -801,7 +804,14 @@ class PRRevisionTests(unittest.TestCase):
         result = self.select("pull_request", self.initial, head)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_selected({"links"})
+
+    def test_canary_validation_does_not_report_that_no_build_was_required(self):
+        head = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary build\n")
+        result = self.select("pull_request", self.initial, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
         selected = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(selected["canary"], "true")
+        self.assertEqual(selected["build"], "false")
         arguments = [
             sys.executable, "-B", str(SCRIPT), "verify", "--selection-result", "success",
         ]
@@ -817,10 +827,10 @@ class PRRevisionTests(unittest.TestCase):
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("no build or broker was required", result.stdout)
+        self.assertNotIn("no build or broker was required", result.stdout)
 
     def test_standard_build_workflow_selects_itself_including_for_forks(self):
-        head = self.commit(".github/workflows/standard-build-test.yaml", "name: Standard Build\n")
+        head = self.commit(".github/workflows/standard-build-test.yaml", "name: Standard build\n")
         for trusted_pr in (True, False):
             with self.subTest(trusted_pr=trusted_pr):
                 result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
@@ -841,7 +851,7 @@ class PRRevisionTests(unittest.TestCase):
         self.assert_selected({"static", "build", "interop", "links"})
 
     def test_deleted_workflow_still_selects_its_self_validation(self):
-        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary build\n")
         (self.repository / ".github/workflows/canary-build-test.yaml").unlink()
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
@@ -880,7 +890,7 @@ class PRRevisionTests(unittest.TestCase):
                 )
 
     def test_renamed_workflow_requires_a_route_for_its_new_name(self):
-        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary build\n")
         self.git("mv", ".github/workflows/canary-build-test.yaml", ".github/workflows/renamed.yaml")
         head = self.commit("README.md", "Rename a workflow.\n")
         result = self.select("pull_request", base, head)

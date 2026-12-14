@@ -115,7 +115,7 @@ class ReleasePreparationTests(unittest.TestCase):
         first = self.commit_version("0.1.2")
         tip = self.commit_version("0.1.3")
         workflow = Path(__file__).resolve().parents[1] / "workflows/release-preparation.md"
-        step = workflow.read_text().split("      - name: Plan dry-run notes", 1)[1]
+        step = workflow.read_text().split("\n  prepare:\n", 1)[1].split("        id: releases\n", 1)[1]
         script = textwrap.dedent(
             step.split("        run: |\n", 1)[1].split("\n  tags:", 1)[0],
         )
