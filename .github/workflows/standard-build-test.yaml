@@ -18,7 +18,7 @@ on:
         type: boolean
 
 concurrency:
-  group: standard-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+  group: standard-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:

@@ -6,8 +6,9 @@ on:
   push:
     branches: [main, 'release/**']
 
+# Each push covers only its own range. Isolate it here and in every push validator.
 concurrency:
-  group: pr-checks-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: pr-checks-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:

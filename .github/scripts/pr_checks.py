@@ -114,6 +114,10 @@ def workflow_definition(path):
     return file.parent == Path(".github/workflows") and file.suffix in {".yaml", ".yml", ".md"}
 
 
+def is_fixture_test(path):
+    return path.parent == FIXTURES and path.match("test_*.py")
+
+
 def lint_tool(path):
     if path.endswith(".py"):
         return "ruff"
@@ -193,8 +197,7 @@ def select_plan(paths, event, trusted_pr, *, tested_paths=None, tracked=None):
             selected["static"] = True
         if source_input:
             selected["build"] = True
-        fixture_test = Path(path).parent == FIXTURES and Path(path).match("test_*.py")
-        if build_input or (path.startswith(("src/", "tests/")) and not fixture_test):
+        if build_input or (path.startswith(("src/", "tests/")) and not is_fixture_test(Path(path))):
             selected["interop"] = True
         for check, inputs in PR_INPUTS.items():
             if path in inputs:
@@ -209,8 +212,13 @@ def select_plan(paths, event, trusted_pr, *, tested_paths=None, tracked=None):
     for path in tested_paths:
         if workflow_definition(path) or (path.startswith(".github/scripts/") and path.endswith(".py")):
             selected["workflow_components"] = True
-        if Path(path).is_relative_to(FIXTURES) and path.endswith((".py", ".sh")):
-            selected["fixture_lifecycle"] = True
+        file = Path(path)
+        if file.is_relative_to(FIXTURES):
+            # The target can move a test-only edit into the live fixture runtime.
+            if not is_fixture_test(file):
+                selected["interop"] = True
+            if path.endswith((".py", ".sh")):
+                selected["fixture_lifecycle"] = True
 
     # A change to the lint rules or runner requires full lint (None); [] means no work.
     lint_paths = None

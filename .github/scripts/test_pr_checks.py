@@ -185,6 +185,12 @@ class PRSelectionTests(unittest.TestCase):
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
+    PUSH_WORKFLOWS = (
+        "static-checks.yaml", "standard-build-test.yaml", "interop.yaml",
+        "workflow-and-script-lint.yaml", "workflow-component-tests.yaml",
+        "fixture-lifecycle-tests.yaml", "generated-workflow-drift-check.yaml",
+    )
+
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
 
@@ -196,7 +202,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 branches = re.search(r"(?m)^    branches: \[(.+)\]$", push).group(1)
                 self.assertCountEqual(shlex.split(branches.replace(",", " ")), ["main", "release/**"])
 
-    def execution_group(self, name, caller, event, ref, number=None, dry_run=False):
+    def execution_group(self, name, caller, event, ref, number=None, dry_run=False, run_id=1):
         group = re.search(r"(?m)^  group: (.+)$", self.workflow(name)).group(1)
         validation = event == "pull_request" or dry_run
         values = {
@@ -204,6 +210,8 @@ class WorkflowBoundaryTests(unittest.TestCase):
             "github.workflow": caller,
             "github.event_name": event,
             "github.event.pull_request.number || github.ref": str(number or ref),
+            "github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref":
+                str(run_id if event == "push" else number or ref),
             "github.event_name == 'pull_request' || inputs.dry_run == true": str(validation).lower(),
             "(github.event_name == 'pull_request' || inputs.dry_run == true) && format('dry-run-{0}-{1}-', github.workflow, github.event_name) || ''":
                 f"dry-run-{caller}-{event}-" if validation else "",
@@ -214,10 +222,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
         approved = "refs/heads/ci-approved/pr-42/head/base/comment"
         groups = []
         for name in (
-            "static-checks.yaml", "standard-build-test.yaml", "canary-build-test.yaml",
-            "interop.yaml", "workflow-and-script-lint.yaml", "workflow-component-tests.yaml",
-            "fixture-lifecycle-tests.yaml", "generated-workflow-drift-check.yaml",
-            "internal-links.yaml", "advisories.yaml",
+            *self.PUSH_WORKFLOWS, "canary-build-test.yaml", "internal-links.yaml", "advisories.yaml",
         ):
             standalone = re.search(r"(?m)^name: (.+)$", self.workflow(name)).group(1).strip("'\"")
             with self.subTest(workflow=name):
@@ -231,6 +236,20 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 groups.append(called)
         groups.append(self.execution_group("pr.yaml", "PR", "workflow_dispatch", approved))
         self.assertEqual(len(set(groups)), len(groups))
+
+    def test_incremental_pushes_are_isolated_but_updates_to_one_pr_share_a_group(self):
+        for name in ("pr.yaml", *self.PUSH_WORKFLOWS):
+            for ref in ("refs/heads/main", "refs/heads/release/0.1"):
+                with self.subTest(workflow=name, ref=ref):
+                    self.assertNotEqual(
+                        self.execution_group(name, "PR", "push", ref, run_id=101),
+                        self.execution_group(name, "PR", "push", ref, run_id=102),
+                    )
+            with self.subTest(workflow=name, pr=42):
+                self.assertEqual(
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/42/merge", number=42, run_id=101),
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/42/merge", number=42, run_id=102),
+                )
 
     def test_execution_groups_isolate_main_push_manual_modes_and_schedules(self):
         ref = "refs/heads/main"
@@ -672,7 +691,29 @@ class PRRevisionTests(unittest.TestCase):
         self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
         result = self.select("pull_request", base, head, tested_revision=self.git("rev-parse", "HEAD"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"workflow_lint", "fixture_lifecycle", "links"}, ["tests/interop/fixtures/helper.py"])
+        self.assert_selected(
+            {"workflow_lint", "fixture_lifecycle", "interop", "links"}, ["tests/interop/fixtures/helper.py"],
+        )
+
+    def test_target_rename_can_turn_a_fixture_test_into_runtime_code(self):
+        original = "tests/interop/fixtures/test_helper.py"
+        runtime = "tests/interop/fixtures/helper.py"
+        initial = self.commit(original, "def value():\n    return 1\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit(original, "def value():\n    return 2\n")
+        result = self.select("pull_request", initial, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"workflow_lint", "fixture_lifecycle", "links"}, [original])
+
+        self.git("checkout", "--quiet", "main")
+        self.git("mv", original, runtime)
+        base = self.commit("tests/interop/fixtures/run_interop.py", "from helper import value\n")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select(
+            "pull_request", base, head, trusted_pr=False, tested_revision=self.git("rev-parse", "HEAD"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"workflow_lint", "fixture_lifecycle", "interop", "links"}, [runtime])
 
     def test_stacked_merge_uses_its_first_parent_without_expanding_fork_ai_scope(self):
         original = ".github/scripts/helper.py"

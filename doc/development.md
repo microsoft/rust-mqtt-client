@@ -224,10 +224,12 @@ Lint checks only changed files still present in the tested tree. Changes to
 the lint workflow, driver, requirements, Python pin, Makefile or routing policy
 select full lint. Manual lint also checks all eligible tracked files.
 
+Live Interop also checks for runtime fixture paths in the tested merge's diff.
 Editing only `tests/interop/fixtures/test_*.py` selects Python lint and fixture
-lifecycle tests, not live brokers. Runtime fixture scripts also select Interop.
-An Interop workflow or broker configuration edit selects live Interop, not
-fixture lifecycle tests. Other changed paths may still select both.
+lifecycle tests without live brokers, unless a target-side rename moves the
+edit into runtime code. Runtime fixture scripts select both suites. An Interop
+workflow or broker configuration edit selects live Interop, not fixture
+lifecycle tests. Other changed paths may still select both.
 
 [Internal links](../.github/workflows/internal-links.yaml) checks repository
 files and Markdown heading anchors offline on every PR, including forks, because
@@ -451,8 +453,11 @@ another. Failure reporters and per-issue AI reviews retain queued work; shared
 state writers remain serialized across entrypoints.
 On pushes to `main` and `release/**`, the coordinator selects Source static checks,
 Build, Interop and the four workflow and fixture checks from the pushed range.
-An initial branch push selects all seven. Internal links runs independently
-on every push to those branches.
+An initial branch push selects all seven. The coordinator and its seven
+push validators use `github.run_id` to isolate pushes: a later push checks
+only its own range and cannot replace an earlier one. Updates to the same PR
+still supersede older runs because they cover the full PR diff. Internal links
+runs independently on every push to those branches.
 Azure Pipelines crate publication is separate;
 its configured YAML path is unchanged.
 

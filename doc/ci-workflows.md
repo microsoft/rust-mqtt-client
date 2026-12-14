@@ -196,9 +196,9 @@ Sources: [PR coordinator](../.github/workflows/pr.yaml),
 ## 2. Non-PR triggers and execution
 
 Independent schedules, pushes, workflow-owned manual actions, and issue events
-start these workflows. The PR coordinator selects applicable post-merge checks
-from the pushed range. Internal links runs separately on every main or release
-branch push.
+start these workflows. The PR coordinator checks each pushed range independently
+so a later push cannot cancel validation of earlier changes. Internal links
+runs separately on every main or release branch push.
 
 ```mermaid
 ---

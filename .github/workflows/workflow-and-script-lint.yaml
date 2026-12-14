@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: workflow-and-script-lint-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: workflow-and-script-lint-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:

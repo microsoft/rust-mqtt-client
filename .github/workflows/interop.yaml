@@ -41,9 +41,9 @@ on:
         default: false
         type: boolean
 
-# One run per PR or branch at a time.
+# Supersede older PR runs, but keep independent push ranges.
 concurrency:
-  group: interop-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+  group: interop-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
