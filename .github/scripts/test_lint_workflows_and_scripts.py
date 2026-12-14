@@ -12,10 +12,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import lint_automation
+import lint_workflows_and_scripts as linter
 
 
-class AutomationLintTests(unittest.TestCase):
+class WorkflowAndScriptLintTests(unittest.TestCase):
     def test_make_entry_point_forwards_scope_and_preserves_check_failures(self):
         makefile = Path(__file__).parents[2] / "Makefile"
         routed = json.dumps(["scripts/name with spaces$(REFERENCE).sh"])
@@ -44,13 +44,13 @@ class AutomationLintTests(unittest.TestCase):
                 if paths is not None:
                     environment["LINT_PATHS"] = paths
                 result = subprocess.run(
-                    ["make", "--no-print-directory", "-f", str(makefile), "check-automation"],
+                    ["make", "--no-print-directory", "-f", str(makefile), "lint-workflows-and-scripts"],
                     cwd=root, env=environment, capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode == 0, exit_code == 0, result.stderr)
                 self.assertEqual(
                     json.loads(arguments.read_text()),
-                    ["-B", ".github/scripts/lint_automation.py", *expected],
+                    ["-B", ".github/scripts/lint_workflows_and_scripts.py", *expected],
                 )
 
     def test_generated_entry_point_requires_committed_artifacts_and_preserves_failures(self):
@@ -60,7 +60,7 @@ class AutomationLintTests(unittest.TestCase):
             ".github/workflows/release-preparation.lock.yml",
             ".github/aw/actions-lock.json",
         )
-        for mode in ("success", "missing", "uncommitted", "compiler-failure", "stale"):
+        for mode in ("success", "missing", "uncommitted", "compiler-failure", "stale", "deleted-lock"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 environment = {
@@ -96,32 +96,64 @@ class AutomationLintTests(unittest.TestCase):
                     "mode = os.environ['CHECK_MODE']\n"
                     "if mode == 'stale':\n"
                     f"    Path({artifacts[-1]!r}).write_text('Regenerated artifact.\\n')\n"
+                    "if mode == 'deleted-lock':\n"
+                    f"    Path({artifacts[0]!r}).unlink()\n"
                     "sys.exit(7 if mode == 'compiler-failure' else 0)\n"
                 )
                 result = subprocess.run(
-                    ["make", "--no-print-directory", "-f", str(makefile), "check-generated-workflows",
+                    ["make", "--no-print-directory", "-f", str(makefile), "check-generated-workflow-drift",
                      f"GH_AW={sys.executable} {compiler}"],
                     cwd=root, env=environment, capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode == 0, mode == "success", result.stdout + result.stderr)
                 self.assertEqual((root / "compiled").exists(), mode not in {"missing", "uncommitted"})
 
-    def test_only_selected_scripts_are_checked_and_each_gets_a_syntax_check(self):
+    def test_python_only_setup_and_lint_do_not_need_shell_or_yaml_tools(self):
         with tempfile.TemporaryDirectory() as temporary, \
-             patch.object(lint_automation.subprocess, "run") as process, redirect_stdout(io.StringIO()):
+             patch.object(linter.subprocess, "run") as process, redirect_stdout(io.StringIO()) as output:
             root = Path(temporary)
+            (root / ".python-version").write_text("3.12\n")
+            selected = "-test with spaces.py"
+            (root / selected).write_text("print(missing_name)\n")
+            (root / "unselected.py").touch()
+            linter.lint(root, [selected], list_tools=True)
+            self.assertEqual(output.getvalue().splitlines(), ["ruff=true"])
+            process.assert_not_called()
+            process.side_effect = subprocess.CalledProcessError(1, "ruff")
+            with self.assertRaises(subprocess.CalledProcessError):
+                linter.lint(root, [selected])
+            process.assert_called_once()
+            command = process.call_args.args[0]
+            self.assertEqual(command[:2], ["ruff", "check"])
+            self.assertEqual(command[command.index("--") + 1:], [selected])
+
+    def test_workflow_setup_includes_shellcheck_even_without_standalone_scripts(self):
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(io.StringIO()) as output:
+            root = Path(temporary)
+            workflow = ".github/workflows/test.yaml"
+            (root / workflow).parent.mkdir(parents=True)
+            (root / workflow).touch()
+            linter.lint(root, [workflow], list_tools=True)
+            self.assertCountEqual(output.getvalue().splitlines(), ["actionlint=true", "shellcheck=true"])
+
+    def test_mixed_lint_checks_only_selected_scripts_with_their_own_tools(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(linter.subprocess, "run") as process, redirect_stdout(io.StringIO()):
+            root = Path(temporary)
+            (root / ".python-version").write_text("3.12\n")
+            (root / "helper.py").touch()
             helper = ".github/workflows/helper.sh"
             selected = {"first.sh", "second.sh", helper}
             for name in ("first.sh", "second.sh", "unselected.sh", helper):
                 script = root / name
                 script.parent.mkdir(parents=True, exist_ok=True)
                 script.write_text("#!/bin/bash\ntrue\n")
-            lint_automation.lint(root, list(selected))
-            for tool in ("bash", "shellcheck"):
+            linter.lint(root, [*selected, "helper.py"])
+            for tool in ("bash", "shellcheck", "ruff"):
                 commands = [call.args[0] for call in process.call_args_list if call.args[0][0] == tool]
                 self.assertEqual(
-                    {argument for command in commands for argument in command[1:] if argument.endswith(".sh")},
-                    selected,
+                    {path for command in commands for path in command[command.index("--") + 1:]},
+                    {"helper.py"} if tool == "ruff" else selected,
                 )
                 if tool == "bash":
                     self.assertTrue(all("-n" in command for command in commands))
@@ -142,13 +174,13 @@ class AutomationLintTests(unittest.TestCase):
             ):
                 with self.subTest(source=source):
                     file.write_text(source)
-                    self.assertEqual(lint_automation.supported_github_field({
+                    self.assertEqual(linter.supported_github_field({
                         "filepath": "workflow.yaml", "line": 1, "kind": kind, "message": message,
                     }, root), accepted)
 
     def test_other_lint_errors_are_not_hidden_by_a_supported_schema_field(self):
         with tempfile.TemporaryDirectory() as temporary, \
-             patch.object(lint_automation.subprocess, "run") as process, \
+             patch.object(linter.subprocess, "run") as process, \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             root = Path(temporary)
             file = root / ".github/workflows/test.yaml"
@@ -160,19 +192,19 @@ class AutomationLintTests(unittest.TestCase):
                 known, {**known, "kind": "expression", "message": "Bad expression"},
             ]), "")
             with self.assertRaisesRegex(ValueError, "workflow validation failed"):
-                lint_automation.lint(root, [".github/workflows/test.yaml"])
+                linter.lint(root, [".github/workflows/test.yaml"])
 
     def test_missing_diagnostics_and_unsafe_paths_never_pass(self):
         with tempfile.TemporaryDirectory() as temporary, \
-             patch.object(lint_automation.subprocess, "run") as process:
+             patch.object(linter.subprocess, "run") as process:
             root = Path(temporary)
             for paths in (["../outside.sh"], ["/outside.sh"], ["missing.sh"], "not-an-array"):
                 with self.subTest(paths=paths), self.assertRaises(ValueError):
-                    lint_automation.lint(root, paths)
+                    linter.lint(root, paths)
             process.assert_not_called()
             file = root / ".github/workflows/test.yaml"
             file.parent.mkdir(parents=True)
             file.write_text("name: test\n")
             process.return_value = subprocess.CompletedProcess([], 1, "[]", "tool failed")
             with self.assertRaisesRegex(ValueError, "valid diagnostics"):
-                lint_automation.lint(root, [".github/workflows/test.yaml"])
+                linter.lint(root, [".github/workflows/test.yaml"])

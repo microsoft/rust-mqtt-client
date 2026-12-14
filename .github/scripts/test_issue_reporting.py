@@ -368,7 +368,7 @@ class WorkflowFailureTests(unittest.TestCase):
                 return json.dumps([issues])
             if arguments[:3] == ("api", "--method", "POST"):
                 payload = json.loads(body)
-                if f"repos/owner/repository/issues" in arguments:
+                if "repos/owner/repository/issues" in arguments:
                     created = issue(payload["body"])
                     issues.append(created)
                     return json.dumps(created)
@@ -537,7 +537,7 @@ class WorkflowFailureTests(unittest.TestCase):
         def github(*arguments, body=None):
             nonlocal post_attempts
             if arguments[:3] == ("api", "--method", "GET"):
-                data = [events] if f"repos/owner/repository/issues/1/events" in arguments else [[current]]
+                data = [events] if "repos/owner/repository/issues/1/events" in arguments else [[current]]
                 return json.dumps(data)
             if arguments[:2] == ("issue", "reopen"):
                 current["state"] = "open"

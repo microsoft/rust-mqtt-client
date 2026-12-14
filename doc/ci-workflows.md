@@ -15,7 +15,7 @@ Internal links always runs.
 **Standard Build** is displayed as the **Build** check in the PR coordinator,
 and is the same reusable workflow called by the overnight schedule.
 
-Workflow self-validation exercises each workflow and its supporting helpers.
+Workflow self-validation runs the proposed workflow itself in GitHub Actions.
 PR validation is non-publishing, including ordinary Build, Interop, and advisory checks.
 Write-capable callees receive `dry_run: true`; selected checks remain required.
 
@@ -41,7 +41,10 @@ flowchart LR
         STATIC[["Static Checks<br/>pinned checks + fuzz compile"]]
         BUILD[["Standard Build<br/>MSRV / stable; latest / minimum"]]
         INTEROP[["Interop<br/>brokers + coverage"]]
-        INFRA[["Infrastructure validation"]]
+        LINT[["Workflow and script lint"]]
+        COMPONENTS[["Workflow component tests"]]
+        FIXTURES[["Fixture lifecycle tests"]]
+        DRIFT[["Generated workflow drift check"]]
         ADVISORIES[["Dependency advisories"]]
     end
     subgraph SELF["Workflow self-validation"]
@@ -55,7 +58,10 @@ flowchart LR
     SELECT -.->|if selected| STATIC
     SELECT -.->|if selected| BUILD
     SELECT -.->|if selected| INTEROP
-    SELECT -.->|if selected| INFRA
+    SELECT -.->|if selected| LINT
+    SELECT -.->|if selected| COMPONENTS
+    SELECT -.->|if selected| FIXTURES
+    SELECT -.->|if selected| DRIFT
     SELECT -.->|if selected| ADVISORIES
     SELECT -.->|if selected| CANARY
     SELECT -.->|if selected| RISK
@@ -66,7 +72,10 @@ flowchart LR
     STATIC --> GATE
     BUILD --> GATE
     INTEROP --> GATE
-    INFRA --> GATE
+    LINT --> GATE
+    COMPONENTS --> GATE
+    FIXTURES --> GATE
+    DRIFT --> GATE
     ADVISORIES --> GATE
     CANARY --> GATE
     RISK --> GATE
@@ -132,13 +141,20 @@ failure, or verified success.
 - The gate requires every selected validator to succeed and every unselected
   validator to be skipped, with the verified fork-AI evidence exception above.
 - Static Checks owns the fuzz-target compile guard, not a fuzzing run.
-  `_self` caller IDs distinguish automation self-validation without changing
+  `_self` caller IDs distinguish workflow self-validation without changing
   canonical selection/proof identities.
 
-**Infrastructure validation** is currently a catch-all bucket, combining local
-broker-fixture tests, CI workflow tests and YAML/Bash linting, automation-helper
-tests, and generated-workflow consistency checks. These validations share a
-workflow today but are not necessarily related to one another.
+Each workflow needs a [validation route](development.md#pr-validation-routing),
+not necessarily a dedicated self-test. **Workflow and script lint** checks
+workflow YAML and standalone Python and Bash files. **Workflow component tests**
+exercise helpers and individual steps with controlled inputs. For example, they
+can simulate a conflicting release tag. The **Generated workflow drift check**
+recompiles the agentic workflows and compares the files to Git. Neither replaces
+the Release preparation dry run, which must generate and validate real preview
+notes without publishing them.
+
+**Fixture lifecycle tests** exercise startup, cancellation, diagnostics and
+teardown without live brokers. **Interop** tests the client against real brokers.
 
 Sources: [PR coordinator](../.github/workflows/pr.yaml),
 [routing and gate policy](../.github/scripts/pr_checks.py),
@@ -146,7 +162,10 @@ Sources: [PR coordinator](../.github/workflows/pr.yaml),
 [Standard Build](../.github/workflows/standard-build-test.yaml),
 [Canary Build](../.github/workflows/canary-build-test.yaml),
 [Interop](../.github/workflows/interop.yaml),
-[Automation validation](../.github/workflows/automation.yaml),
+[Workflow and script lint](../.github/workflows/workflow-and-script-lint.yaml),
+[Workflow component tests](../.github/workflows/workflow-component-tests.yaml),
+[Fixture lifecycle tests](../.github/workflows/fixture-lifecycle-tests.yaml),
+[Generated workflow drift check](../.github/workflows/generated-workflow-drift-check.yaml),
 [Internal links](../.github/workflows/internal-links.yaml),
 [advisories](../.github/workflows/advisories.yaml),
 [risk review](../.github/workflows/advisory-risk-review.md),
@@ -157,8 +176,9 @@ Sources: [PR coordinator](../.github/workflows/pr.yaml),
 ## 2. Non-PR triggers and execution
 
 Independent schedules, pushes, workflow-owned manual actions, and issue events
-start these workflows. The PR coordinator's push mode selects post-merge
-Static Checks, Standard Build, and Interop validation.
+start these workflows. The PR coordinator selects applicable post-merge checks
+from the pushed range. Internal links runs separately on every main or release
+branch push.
 
 ```mermaid
 ---
@@ -178,8 +198,14 @@ flowchart LR
     ADVISORIES -->|automatic dispatch| RISK[["Dependency advisory<br/>risk review<br/>reads saved scan report"]]
     RISK -->|assessment completed or reused| REVIEWED("Review complete<br/>copilot-risk-review cleared")
 
-    PUSH("Push to main<br/>or release branch") --> COORD[["PR coordinator<br/>main / release push mode<br/>Static / Build / Interop if selected"]]
-    PUSH -->|path-filtered| INFRA[["Infrastructure validation"]]
+    PUSH("Push to main<br/>or release branch") --> COORD[["PR coordinator<br/>push mode"]]
+    COORD -.->|if selected| STATIC[["Static Checks"]]
+    COORD -.->|if selected| STANDARD
+    COORD -.->|if selected| INTEROP
+    COORD -.->|if selected| LINT[["Workflow and script lint"]]
+    COORD -.->|if selected| COMPONENTS[["Workflow component tests"]]
+    COORD -.->|if selected| FIXTURES[["Fixture lifecycle tests"]]
+    COORD -.->|if selected| DRIFT[["Generated workflow drift check"]]
     PUSH --> INTERNAL[["Internal links"]]
 
     PUSH --> PREP[["Release preparation"]]
@@ -202,8 +228,9 @@ The scanner dispatches explicitly because its `GITHUB_TOKEN` label changes
 [do not trigger issue-label workflows](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow).
 
 - Individual manual entrypoints: Static Checks, Standard Build, Canary Build,
-  Interop, Infrastructure, Internal links, dependency advisories, advisory risk
-  review, and Fuzz.
+  Interop, Workflow and script lint, Workflow component tests, Fixture lifecycle
+  tests, Generated workflow drift check, Internal links, dependency advisories,
+  advisory risk review, and Fuzz.
 - Standard Build, Canary Build, Interop, advisories, and risk review support
   manual dry runs. For both build workflows, a dry run runs the full selected
   workload and disables issue publication only.
@@ -231,6 +258,6 @@ Sources: [Standard Build](../.github/workflows/standard-build-test.yaml),
   [shared issue state](../.github/scripts/issue_reporting.py): common publication
   and recurrence handling.
 - [Broker fixtures](../tests/interop/fixtures): provisioning, diagnostics, and
-  fixture regression tests.
+  fixture lifecycle tests.
 - [Development tooling](development.md): detailed validation coverage and
   contributor commands.

@@ -1,0 +1,38 @@
+name: 'Generated workflow drift check'
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: generated-workflow-drift-check-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Regenerate and compare
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 10
+
+    steps:
+    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Verify the compiler and check for drift
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        compiler_version=v1.2.2
+        compiler="$RUNNER_TEMP/gh-aw-$compiler_version"
+        mkdir -p "$compiler"
+        gh release download "$compiler_version" --repo github/gh-aw \
+          --pattern linux-amd64 --dir "$compiler"
+        gh release verify-asset "$compiler_version" "$compiler/linux-amd64" \
+          --repo github/gh-aw
+        chmod u+x "$compiler/linux-amd64"
+        make check-generated-workflow-drift GH_AW="$compiler/linux-amd64"

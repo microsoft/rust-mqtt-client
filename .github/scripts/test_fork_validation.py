@@ -555,6 +555,8 @@ class ForkValidationTests(unittest.TestCase):
 
     def test_approval_dispatch_completion_and_original_gate_share_the_same_snapshot(self):
         self.results = []
+        self.files.append({"filename": "Makefile"})
+        self.pull["changed_files"] = len(self.files)
         approval.authorize(REPOSITORY, self.event)
         dispatch = next(
             payload for endpoint, _, payload in self.mutations if endpoint.endswith("/dispatches")
@@ -570,16 +572,13 @@ class ForkValidationTests(unittest.TestCase):
             check: "success" if selected[check] and check not in approval.AI_JOBS else "skipped"
             for check in CHECKS
         }
-        verify_checks(
-            "success", {check: str(selected[check]).lower() for check in CHECKS},
-            results,
-            authorized_checks=proof["checks"],
-        )
-        with self.assertRaisesRegex(ValueError, "Automation validation did not match"):
-            verify_checks(
-                "success", {check: str(selected[check]).lower() for check in CHECKS},
-                {**results, "automation": "skipped"}, authorized_checks=proof["checks"],
-            )
+        selection = {check: str(selected[check]).lower() for check in CHECKS}
+        verify_checks("success", selection, results, authorized_checks=proof["checks"])
+        for check in ("workflow_lint", "workflow_components", "fixture_lifecycle", "generated_workflow_drift"):
+            with self.subTest(check=check), self.assertRaisesRegex(ValueError, "did not match"):
+                verify_checks(
+                    "success", selection, {**results, check: "skipped"}, authorized_checks=proof["checks"],
+                )
         self.assertTrue(all(
             endpoint.startswith(("git/refs", "actions/workflows/", "actions/jobs/", "issues/", "statuses/"))
             for endpoint, _, _ in self.mutations
