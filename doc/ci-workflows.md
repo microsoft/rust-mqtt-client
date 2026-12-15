@@ -3,10 +3,9 @@
 This guide describes workflow orchestration, triggers, and shared CI components.
 The linked workflow definitions are authoritative.
 
-**Legend:** rounded nodes are inputs or outcomes, double-bordered nodes are
-workflows, and ordinary rectangles are shared components or coordination.
-Solid arrows are calls or control flow; dashed arrows are conditional calls,
-evidence, prerequisites, or dependencies, as labelled.
+**Legend:** rounded nodes are inputs or outcomes, and double-bordered nodes
+are workflows. Dashed arrows from the PR coordinator mean **if selected**.
+The dashed arrow to Azure marks a prerequisite, not a trigger.
 
 ### Naming checks
 
@@ -35,10 +34,9 @@ list: **all pull request checks are non-publishing**. Write-capable workflows
 receive `dry_run: true` and must still pass. Manual runs that offer a choice
 label it **Dry run**.
 
-The overview shows each workflow selected by the PR coordinator, including
-individual workflow self-tests. The second view expands execution and
-authorization only for authenticated AI self-tests; authorization arrows stay
-out of the overview.
+The overview uses the workflow names from the Actions menu, not individual
+jobs or matrix entries. The coordinator combines their results into
+**Required PR checks**. The second diagram shows how fork authorization works.
 
 ```mermaid
 ---
@@ -46,45 +44,45 @@ config:
   layout: dagre
   flowchart:
     wrappingWidth: 240
-    nodeSpacing: 30
+    nodeSpacing: 22
     rankSpacing: 40
 ---
 flowchart LR
-    PR("Pull request") --> SELECT["PR coordinator<br/>Select required checks"]
+    PR("Pull request") --> SELECT[["PR coordinator"]]
 
     subgraph ORDINARY["Ordinary PR validation"]
-        LINKS[["Internal links<br/>Check files and anchors"]]
-        STATIC[["Source static checks<br/>Lint source and dependencies<br/>Compile fuzz targets"]]
-        BUILD[["Build<br/>Test (MSRV / stable)"]]
-        INTEROP[["Interop<br/>Test against brokers<br/>Measure coverage"]]
-        LINT[["Workflow and script static checks<br/>Lint"]]
-        COMPONENTS[["Workflow components / Test"]]
-        FIXTURES[["Fixture lifecycle / Test"]]
-        DRIFT[["Generated workflows<br/>Check for drift"]]
-        ADVISORIES[["Dependency advisories<br/>Scan and preview report"]]
+        LINKS[["Internal links"]]
+        STATIC[["Source static checks"]]
+        BUILD[["Standard build"]]
+        INTEROP[["Interop"]]
+        LINT[["Workflow and script static checks"]]
+        COMPONENTS[["Workflow component tests"]]
+        FIXTURES[["Fixture lifecycle tests"]]
+        DRIFT[["Generated workflow drift check"]]
+        ADVISORIES[["Dependency advisories"]]
     end
     subgraph SELF["Workflow self-validation"]
-        CANARY[["Canary build<br/>Test (beta / nightly)"]]
-        RISK[["Advisory risk review"]]
+        CANARY[["Canary build"]]
+        RISK[["Dependency advisory risk review"]]
         RELEASE[["Release preparation"]]
-        FORKTEST[["Fork authorization<br/>Inspect PR snapshot"]]
+        FORKTEST[["Fork authorization"]]
     end
 
     SELECT -->|always| LINKS
-    SELECT -.->|if selected| STATIC
-    SELECT -.->|if selected| BUILD
-    SELECT -.->|if selected| INTEROP
-    SELECT -.->|if selected| LINT
-    SELECT -.->|if selected| COMPONENTS
-    SELECT -.->|if selected| FIXTURES
-    SELECT -.->|if selected| DRIFT
-    SELECT -.->|if selected| ADVISORIES
-    SELECT -.->|if selected| CANARY
-    SELECT -.->|if selected| RISK
-    SELECT -.->|if selected| RELEASE
-    SELECT -.->|if selected| FORKTEST
+    SELECT -.-> STATIC
+    SELECT -.-> BUILD
+    SELECT -.-> INTEROP
+    SELECT -.-> LINT
+    SELECT -.-> COMPONENTS
+    SELECT -.-> FIXTURES
+    SELECT -.-> DRIFT
+    SELECT -.-> ADVISORIES
+    SELECT -.-> CANARY
+    SELECT -.-> RISK
+    SELECT -.-> RELEASE
+    SELECT -.-> FORKTEST
 
-    LINKS --> GATE{"Required PR checks"}
+    LINKS --> GATE("PR gate result")
     STATIC --> GATE
     BUILD --> GATE
     INTEROP --> GATE
@@ -97,7 +95,6 @@ flowchart LR
     RISK --> GATE
     RELEASE --> GATE
     FORKTEST --> GATE
-    GATE --> RESULT("Pass or fail")
 
     subgraph KEY["Legend"]
         AUTH_KEY[["Authenticated AI<br/>workflow self-test"]]
@@ -112,29 +109,29 @@ flowchart LR
 
 ### AI execution and fork authorization
 
-Both entrypoints run the same selected AI workflows and proposed prompts.
-Same-repository PRs call them automatically. Fork PRs skip those original calls
-and need a maintainer-approved run at the exact approved PR merge.
+Same-repository PRs run the selected AI workflows automatically. Fork PRs
+need maintainer approval for the exact test merge. **Fork authorization**
+appears twice below: it starts the approved run and later verifies its results.
 
 ```mermaid
 ---
 config:
   layout: dagre
   flowchart:
-    wrappingWidth: 240
+    wrappingWidth: 320
     nodeSpacing: 30
     rankSpacing: 40
 ---
 flowchart TB
     SAME("Same-repo<br/>PR head") ---->|automatic| AI
-    FORK("Forked repo<br/>PR head") -->|if authorized by maintainer| AUTHORIZE[["Fork authorization<br/>Dispatch approved run"]]
-    AUTHORIZE --> APPROVED[["Approved fork<br/>AI validation"]]
+    FORK("Forked repo<br/>PR head") -->|if authorized by maintainer| AUTHORIZE[["Fork authorization"]]
+    AUTHORIZE --> APPROVED[["Approved fork AI validation"]]
     APPROVED --> AI
 
-    AI["Selected AI workflow dry runs<ul><li>Advisory risk review</li><li>Release preparation</li></ul>"]
-    AI -->|same-repo results| GATE{"Required PR checks"}
-    AI -->|approved-fork results| VERIFY[["Fork authorization<br/>Verify results and retry gate"]]
-    VERIFY -->|verified head/base/run evidence| GATE
+    AI["Selected AI workflow dry runs<ul><li>Dependency advisory risk review</li><li>Release preparation</li></ul>"]
+    AI -->|same-repo results| GATE("PR gate result")
+    AI -->|approved-fork results| VERIFY[["Fork authorization"]]
+    VERIFY -->|verified results| GATE
 
     classDef authenticated stroke-width:3px,stroke-dasharray:6 3
     class AI authenticated
@@ -204,35 +201,38 @@ runs separately on every main or release branch push.
 ---
 config:
   layout: dagre
+  flowchart:
+    wrappingWidth: 240
+    nodeSpacing: 26
+    rankSpacing: 32
 ---
 flowchart LR
-    %% Longer trigger links keep entrypoints in the same column.
-    SCHEDULE("Independent daily schedules") --> STANDARD[["Standard build<br/>MSRV / stable"]]
-    SCHEDULE --> CANARY[["Canary build<br/>beta / nightly"]]
-    SCHEDULE --> INTEROP[["Interop"]]
+    SCHEDULE("Daily schedules") --> ADVISORIES[["Dependency advisories"]]
     SCHEDULE --> EXTERNAL[["External links"]]
     SCHEDULE --> FUZZ[["Fuzz"]]
-    SCHEDULE --> ADVISORIES[["Dependency advisories<br/>scan + save findings<br/>mark review pending"]]
+    SCHEDULE --> CANARY[["Canary build"]]
+    SCHEDULE --> STANDARD[["Standard build"]]
+    SCHEDULE --> INTEROP[["Interop"]]
 
-    QUEUE("Maintainer adds / re-adds<br/>copilot-risk-review<br/>to an existing advisory issue") --->|label event; no new scan| RISK
-    ADVISORIES -->|automatic dispatch| RISK[["Dependency advisory<br/>risk review<br/>reads saved scan report"]]
-    RISK -->|assessment completed or reused| REVIEWED("Review complete<br/>copilot-risk-review cleared")
+    QUEUE("Maintainer applies<br/>copilot-risk-review") --->|label event| RISK
+    ADVISORIES -->|automatic dispatch| RISK[["Dependency advisory risk review"]]
+    RISK --> REVIEWED("Review complete")
 
-    PUSH("Push to main<br/>or release branch") --> COORD[["PR coordinator<br/>push mode"]]
-    COORD -.->|if selected| STATIC[["Source static checks"]]
-    COORD -.->|if selected| STANDARD
-    COORD -.->|if selected| INTEROP
-    COORD -.->|if selected| LINT[["Workflow and script static checks"]]
-    COORD -.->|if selected| COMPONENTS[["Workflow component tests"]]
-    COORD -.->|if selected| FIXTURES[["Fixture lifecycle tests"]]
-    COORD -.->|if selected| DRIFT[["Generated workflow drift check"]]
+    PUSH("Push to main<br/>or release branch") --> COORD[["PR coordinator"]]
+    COORD -.-> STATIC[["Source static checks"]]
+    COORD -.-> STANDARD
+    COORD -.-> INTEROP
+    COORD -.-> LINT[["Workflow and script static checks"]]
+    COORD -.-> COMPONENTS[["Workflow component tests"]]
+    COORD -.-> FIXTURES[["Fixture lifecycle tests"]]
+    COORD -.-> DRIFT[["Generated workflow drift check"]]
     PUSH --> INTERNAL[["Internal links"]]
 
     PUSH --> PREP[["Release preparation"]]
     PREP -->|if version increases| METADATA["Version tag + draft release"]
-    AZUREMANUAL("Manual Azure run") ----> AZURE[["Package<br/>Build and verify crate"]]
-    METADATA -.->|tag prerequisite; no dispatch| AZURE
-    AZURE -->|guards pass; publish enabled| CRATES("Release<br/>Publish to crates.io via ESRP")
+    AZUREMANUAL("Manual Azure run") ----> AZURE[["Azure publication"]]
+    METADATA -.->|tag required| AZURE
+    AZURE -->|if publishing enabled| CRATES("Published to crates.io")
 ```
 
 The advisory review paths are:
