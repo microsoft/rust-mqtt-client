@@ -37,13 +37,13 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run validation without posting failure issues
+        description: 'Dry run: test all brokers without posting failure issues'
         default: false
         type: boolean
 
-# One run per PR or branch at a time.
+# Supersede older PR runs, but keep independent push ranges.
 concurrency:
-  group: interop-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+  group: interop-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -76,10 +76,11 @@ jobs:
             features: __allow_omitted_auth_method
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out repository
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       timeout-minutes: 2
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       timeout-minutes: 2
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
@@ -102,7 +103,7 @@ jobs:
         chmod +x /usr/local/bin/k3d
         k3d version
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       timeout-minutes: 3
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
@@ -113,13 +114,13 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    - name: Cache cargo build artifacts
+    - name: Cache Cargo build artifacts
       timeout-minutes: 2
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: interop
 
-    - name: Test
+    - name: Run live tests
       id: session
       timeout-minutes: ${{ matrix.kubernetes && 24 || 17 }}
       env:
@@ -133,13 +134,13 @@ jobs:
         exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
           make interop-test INTEROP_OWNER_PID="$$"
 
-    - name: Fixture lifecycle failure
+    - name: Report fixture lifecycle failure
       if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
       run: |
         echo "::error::Fixture lifecycle failed; see session.json and phase logs."
         exit 1
 
-    - name: Emergency fixture teardown
+    - name: Clean up interrupted fixture session
       id: emergency
       if: >-
         always() &&
@@ -167,22 +168,23 @@ jobs:
 
   # Coverage stays on the pinned toolchain and includes the live interop suite.
   coverage:
-    name: Coverage (pinned toolchain)
+    name: Measure coverage (pinned Rust)
     runs-on: 'ubuntu-24.04'
     # The session enforces the coverage workload deadline and reserves cleanup time.
     timeout-minutes: 43
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out repository
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       timeout-minutes: 2
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       timeout-minutes: 2
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       timeout-minutes: 3
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
@@ -191,7 +193,7 @@ jobs:
         rustflags: ''
         build-warnings: ''
 
-    - name: Cache cargo build artifacts
+    - name: Cache Cargo build artifacts
       timeout-minutes: 2
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
@@ -199,13 +201,13 @@ jobs:
         # target/ with them.
         shared-key: coverage
 
-    - name: Install cargo tooling
+    - name: Install cargo-llvm-cov
       timeout-minutes: 3
       uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
       with:
         tool: cargo-llvm-cov@0.9.2
 
-    - name: Coverage
+    - name: Collect test coverage
       id: session
       timeout-minutes: 22
       env:
@@ -215,13 +217,13 @@ jobs:
         exec python3 tests/interop/fixtures/run_command.py --parent-pid "$PPID" --kill-after 150s -- \
           make interop-coverage INTEROP_OWNER_PID="$$"
 
-    - name: Fixture lifecycle failure
+    - name: Report fixture lifecycle failure
       if: failure() && steps.session.outcome == 'failure' && steps.session.outputs.infrastructure_failed != 'false'
       run: |
         echo "::error::Fixture lifecycle failed; see session.json and phase logs."
         exit 1
 
-    - name: Emergency fixture teardown
+    - name: Clean up interrupted fixture session
       id: emergency
       if: >-
         always() &&
@@ -258,7 +260,7 @@ jobs:
   # Scheduled and manual default-branch runs have no PR to turn red and no author
   # watching, so surface failures by opening (or updating) a tracking issue.
   notify:
-    name: Report Interop failure
+    name: Report interop failures
     needs: [interop, coverage]
     if: >-
       failure() && github.event_name != 'pull_request' && inputs.dry_run != true &&
@@ -275,10 +277,12 @@ jobs:
       queue: max
 
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
     - name: Open or update tracking issue
@@ -292,6 +296,6 @@ jobs:
         fi
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-          --identity workflow:interop --reporter-job "Report Interop failure" \
+          --identity workflow:interop --reporter-job "Report interop failures" \
           --title "Interop workflow failed" --issue-type Bug \
-          --label ci-failure --label workflow:interop --check-step Test --check-step Coverage
+          --label ci-failure --label workflow:interop --check-step "Run live tests" --check-step "Collect test coverage"

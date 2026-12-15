@@ -1,5 +1,5 @@
 # Daily health of the toolchains and dependency versions we support.
-name: 'Standard Build'
+name: 'Standard build'
 
 on:
   workflow_call:
@@ -13,12 +13,12 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run the standard build matrix without posting failure issues
+        description: 'Dry run: test supported Rust versions without posting failure issues'
         default: false
         type: boolean
 
 concurrency:
-  group: standard-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+  group: standard-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   cancel-in-progress: true
 
 permissions:
@@ -30,7 +30,7 @@ env:
 
 jobs:
   test:
-    name: Test (rust ${{ matrix.rust }}, ${{ matrix.deps }} deps)
+    name: Test (Rust ${{ matrix.rust }}, ${{ matrix.deps == 'latest' && 'latest compatible' || 'minimum direct' }} deps)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -41,9 +41,10 @@ jobs:
         deps: ["latest", "minimal"]
 
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: false
@@ -57,7 +58,7 @@ jobs:
     - name: Install Rust ${{ matrix.rust }}
       run: rustup toolchain install ${{ matrix.rust }} --profile minimal
 
-    - name: Cache cargo build artifacts
+    - name: Cache Cargo build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         shared-key: test-${{ matrix.rust }}-${{ matrix.deps }}
@@ -70,11 +71,11 @@ jobs:
         mkdir -p "$RUNNER_TEMP/standard-diagnostics"
         rustc -Vv | tee "$RUNNER_TEMP/standard-diagnostics/rustc.txt"
 
-    - name: Resolve direct dependencies to their minimum versions
+    - name: Resolve minimum direct dependencies
       if: matrix.deps == 'minimal'
       run: cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions
 
-    - name: Test
+    - name: Run Rust tests
       timeout-minutes: 15
       shell: bash
       env:
@@ -108,7 +109,7 @@ jobs:
         retention-days: 14
 
   notify:
-    name: Report Standard Build failures
+    name: Report standard build failures
     needs: test
     if: >-
       failure() && !cancelled() && github.event_name != 'pull_request' && inputs.dry_run != true &&
@@ -125,10 +126,12 @@ jobs:
       queue: max
 
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
     - name: Open or update tracking issue
@@ -143,7 +146,7 @@ jobs:
         fi
         python3 -B .github/scripts/report_workflow_failure.py \
           --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
-          --identity workflow:standard --reporter-job "Report Standard Build failures" \
-          --title "Standard Build failed" --issue-type Bug \
+          --identity workflow:standard --reporter-job "Report standard build failures" \
+          --title "Standard build failed" --issue-type Bug \
           --label ci-failure --label workflow:standard --label priority:high \
-          --check-step Test --check-step "Verify crate packages"
+          --check-step "Run Rust tests" --check-step "Verify crate packages"

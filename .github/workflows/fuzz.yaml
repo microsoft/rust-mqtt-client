@@ -44,7 +44,7 @@ jobs:
   # (each on its own runner), so wall time stays ~60 min rather than 3x. Adjust
   # `max_total_time` to invest more or less once the targets prove their signal.
   fuzz:
-    name: Fuzz (${{ matrix.target }})
+    name: Run target (${{ matrix.target }})
     runs-on: 'ubuntu-24.04'
     # 60 min fuzzing + instrumented build + tool install, with margin.
     timeout-minutes: 75
@@ -55,9 +55,10 @@ jobs:
         target: ["packet_decode", "packet_roundtrip", "topics"]
 
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out repository
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
 
-    - name: Setup Rust (pinned via rust-toolchain.toml)
+    - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         cache: false
@@ -79,7 +80,7 @@ jobs:
         rustup toolchain install nightly --profile minimal
         rustup target add x86_64-unknown-linux-gnu --toolchain nightly
 
-    - name: Cache cargo build artifacts
+    - name: Cache Cargo build artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         # `fuzz/` is its own workspace; the instrumented build is cache-
@@ -90,7 +91,7 @@ jobs:
     # Persist the corpus across runs: restore the prior corpus, extend it this
     # run, save it back. This is what makes fuzzing compound over time rather
     # than starting cold each run.
-    - name: Restore/persist fuzz corpus
+    - name: Restore and save fuzz corpus
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: fuzz/corpus/${{ matrix.target }}
@@ -106,7 +107,7 @@ jobs:
     # `--target x86_64-unknown-linux-gnu` pins the glibc target so the ASan-
     # instrumented build never falls back to a static-libc musl target (see the
     # nightly-install step for the failure modes that would cause).
-    - name: Fuzz
+    - name: Run cargo-fuzz
       run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=3600
 
     # On a crash, cargo-fuzz writes a minimized reproducer under

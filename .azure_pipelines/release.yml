@@ -51,10 +51,10 @@ extends:
 
     stages:
       - stage: Build
-        displayName: Package crate
+        displayName: Package
         jobs:
           - job: Package
-            displayName: Package ms-mqtt-client
+            displayName: Build and verify crate
             timeoutInMinutes: 30
             templateContext:
               outputs:
@@ -63,6 +63,7 @@ extends:
                   artifactName: ms-mqtt-client-crate
             steps:
               - checkout: self
+                displayName: Check out repository
                 clean: true
                 fetchDepth: 0
                 fetchTags: true
@@ -130,15 +131,15 @@ extends:
                   cp "${crate_files[0]}" "$release_dir/"
                   tar -tzf "$release_dir/$(basename "${crate_files[0]}")" >/dev/null
                   ls -la "$release_dir"
-                displayName: Build and verify crate package
+                displayName: Build and inspect the crate archive
 
       - stage: Release
-        displayName: Publish crate
+        displayName: Release
         dependsOn: Build
         condition: and(succeeded(), eq(${{ parameters.dryRun }}, false))
         jobs:
           - job: Publish
-            displayName: Publish ms-mqtt-client to crates.io
+            displayName: Publish to crates.io
             templateContext:
               type: releaseJob
               isProduction: true
@@ -148,7 +149,7 @@ extends:
                   targetPath: $(Pipeline.Workspace)/rust-packages
             steps:
               - task: EsrpRelease@14
-                displayName: Publish to crates.io
+                displayName: Submit crate to ESRP
                 inputs:
                   connectedservicename: $(ESRP_SERVICE_CONNECTION)
                   usemanagedidentity: true

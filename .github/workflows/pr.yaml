@@ -6,8 +6,9 @@ on:
   push:
     branches: [main, 'release/**']
 
+# Each push covers only its own range. Isolate it here and in every push validator.
 concurrency:
-  group: pr-checks-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: pr-checks-${{ github.repository }}-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,8 +24,11 @@ jobs:
       static: ${{ steps.select.outputs.static }}
       build: ${{ steps.select.outputs.build }}
       interop: ${{ steps.select.outputs.interop }}
-      infrastructure: ${{ steps.select.outputs.infrastructure }}
+      workflow_lint: ${{ steps.select.outputs.workflow_lint }}
       lint_paths: ${{ steps.select.outputs.lint_paths }}
+      workflow_components: ${{ steps.select.outputs.workflow_components }}
+      fixture_lifecycle: ${{ steps.select.outputs.fixture_lifecycle }}
+      generated_workflow_drift: ${{ steps.select.outputs.generated_workflow_drift }}
       links: ${{ steps.select.outputs.links }}
       canary: ${{ steps.select.outputs.canary }}
       advisories: ${{ steps.select.outputs.advisories }}
@@ -32,13 +36,14 @@ jobs:
       release_preparation: ${{ steps.select.outputs.release_preparation }}
       fork_authorization: ${{ steps.select.outputs.fork_authorization }}
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out validation policy
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
         ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.event.repository.default_branch || github.sha }}
         fetch-depth: 0
         persist-credentials: false
 
-    - name: Fetch a fork revision without executing its policy code
+    - name: Fetch fork head and test merge without checking them out
       if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
       env:
         PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -48,12 +53,12 @@ jobs:
         test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_HEAD"
         git fetch --no-tags origin "$GITHUB_SHA"
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Select PR validation workflows
+    - name: Determine affected workflows
       id: select
       env:
         EVENT_NAME: ${{ github.event_name }}
@@ -67,11 +72,10 @@ jobs:
           --head "$HEAD_SHA" \
           --trusted-pr "$TRUSTED_PR" \
           --output "$GITHUB_OUTPUT" \
-          --lint-output "$GITHUB_OUTPUT" \
-          --lint-revision "$GITHUB_SHA"
+          --tested-revision "$GITHUB_SHA"
 
   static:
-    name: Static Checks
+    name: Source static checks
     needs: changes
     if: needs.changes.outputs.static == 'true'
     uses: ./.github/workflows/static-checks.yaml
@@ -102,13 +106,31 @@ jobs:
     with:
       dry_run: ${{ github.event_name != 'push' }}
 
-  infrastructure:
-    name: Infrastructure validation
+  workflow_lint:
+    name: Workflow and script static checks
     needs: changes
-    if: needs.changes.outputs.infrastructure == 'true'
-    uses: ./.github/workflows/infrastructure.yaml
+    if: needs.changes.outputs.workflow_lint == 'true'
+    uses: ./.github/workflows/workflow-and-script-lint.yaml
     with:
       lint_paths: ${{ needs.changes.outputs.lint_paths }}
+
+  workflow_components:
+    name: Workflow components
+    needs: changes
+    if: needs.changes.outputs.workflow_components == 'true'
+    uses: ./.github/workflows/workflow-component-tests.yaml
+
+  fixture_lifecycle:
+    name: Fixture lifecycle
+    needs: changes
+    if: needs.changes.outputs.fixture_lifecycle == 'true'
+    uses: ./.github/workflows/fixture-lifecycle-tests.yaml
+
+  generated_workflow_drift:
+    name: Generated workflows
+    needs: changes
+    if: needs.changes.outputs.generated_workflow_drift == 'true'
+    uses: ./.github/workflows/generated-workflow-drift-check.yaml
 
   links:
     name: Internal links
@@ -117,7 +139,7 @@ jobs:
     uses: ./.github/workflows/internal-links.yaml
 
   canary_self:
-    name: Canary Build self-validation
+    name: Canary build
     needs: changes
     if: needs.changes.outputs.canary == 'true'
     permissions:
@@ -129,7 +151,7 @@ jobs:
       dry_run: true
 
   advisories:
-    name: Dependency advisory validation
+    name: Dependency advisories
     needs: changes
     if: needs.changes.outputs.advisories == 'true'
     # Publishing jobs are skipped on PRs but the reusable workflow declares their permissions.
@@ -142,7 +164,7 @@ jobs:
       dry_run: true
 
   advisory_review_self:
-    name: Advisory risk review dry run
+    name: Advisory risk review
     needs: changes
     if: needs.changes.outputs.advisory_review == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -158,7 +180,7 @@ jobs:
       artifact_namespace: advisory-risk-review
 
   release_preparation_self:
-    name: Release preparation dry run
+    name: Release preparation
     needs: changes
     if: needs.changes.outputs.release_preparation == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -172,7 +194,7 @@ jobs:
       artifact_namespace: release-preparation
 
   fork_authorization_self:
-    name: Fork authorization self-validation
+    name: Fork authorization
     needs: changes
     if: needs.changes.outputs.fork_authorization == 'true'
     uses: ./.github/workflows/fork-validation.yaml
@@ -190,7 +212,11 @@ jobs:
 
   required:
     name: Required PR checks
-    needs: [changes, static, build, interop, infrastructure, links, canary_self, advisories, advisory_review_self, release_preparation_self, fork_authorization_self]
+    needs: [
+      changes, static, build, interop, workflow_lint, workflow_components,
+      fixture_lifecycle, generated_workflow_drift, links, canary_self, advisories,
+      advisory_review_self, release_preparation_self, fork_authorization_self,
+    ]
     if: always()
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
@@ -201,17 +227,18 @@ jobs:
       pull-requests: read
       issues: read
     steps:
-    - uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+    - name: Check out validation policy
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
       with:
         ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.event.repository.default_branch || github.sha }}
         persist-credentials: false
 
-    - name: Setup Python (pinned via .python-version)
+    - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
 
-    - name: Verify successful approved AI validation for this exact fork snapshot
+    - name: Verify approved AI results for this fork snapshot
       if: >-
         github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name != github.repository &&
@@ -236,8 +263,14 @@ jobs:
         STATIC_RESULT: ${{ needs.static.result }}
         BUILD_RESULT: ${{ needs.build.result }}
         INTEROP_RESULT: ${{ needs.interop.result }}
-        INFRASTRUCTURE_REQUIRED: ${{ needs.changes.outputs.infrastructure }}
-        INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
+        WORKFLOW_LINT_REQUIRED: ${{ needs.changes.outputs.workflow_lint }}
+        WORKFLOW_LINT_RESULT: ${{ needs.workflow_lint.result }}
+        WORKFLOW_COMPONENTS_REQUIRED: ${{ needs.changes.outputs.workflow_components }}
+        WORKFLOW_COMPONENTS_RESULT: ${{ needs.workflow_components.result }}
+        FIXTURE_LIFECYCLE_REQUIRED: ${{ needs.changes.outputs.fixture_lifecycle }}
+        FIXTURE_LIFECYCLE_RESULT: ${{ needs.fixture_lifecycle.result }}
+        GENERATED_WORKFLOW_DRIFT_REQUIRED: ${{ needs.changes.outputs.generated_workflow_drift }}
+        GENERATED_WORKFLOW_DRIFT_RESULT: ${{ needs.generated_workflow_drift.result }}
         LINKS_REQUIRED: ${{ needs.changes.outputs.links }}
         LINKS_RESULT: ${{ needs.links.result }}
         CANARY_REQUIRED: ${{ needs.changes.outputs.canary }}
@@ -264,8 +297,14 @@ jobs:
           --static-result "$STATIC_RESULT" \
           --build-result "$BUILD_RESULT" \
           --interop-result "$INTEROP_RESULT" \
-          --infrastructure "$INFRASTRUCTURE_REQUIRED" \
-          --infrastructure-result "$INFRASTRUCTURE_RESULT" \
+          --workflow-lint "$WORKFLOW_LINT_REQUIRED" \
+          --workflow-lint-result "$WORKFLOW_LINT_RESULT" \
+          --workflow-components "$WORKFLOW_COMPONENTS_REQUIRED" \
+          --workflow-components-result "$WORKFLOW_COMPONENTS_RESULT" \
+          --fixture-lifecycle "$FIXTURE_LIFECYCLE_REQUIRED" \
+          --fixture-lifecycle-result "$FIXTURE_LIFECYCLE_RESULT" \
+          --generated-workflow-drift "$GENERATED_WORKFLOW_DRIFT_REQUIRED" \
+          --generated-workflow-drift-result "$GENERATED_WORKFLOW_DRIFT_RESULT" \
           --links "$LINKS_REQUIRED" \
           --links-result "$LINKS_RESULT" \
           --canary "$CANARY_REQUIRED" \

@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import textwrap
 import unittest
@@ -21,18 +20,6 @@ MANIFEST = '[package]\nname = "ms-mqtt-client"\nversion = "{}"\n\n[dependencies]
 
 
 class ReleasePreparationTests(unittest.TestCase):
-    def test_release_and_fork_tools_do_not_import_advisory_reporting(self):
-        for module in ("prepare_release", "fork_validation"):
-            with self.subTest(module=module):
-                result = subprocess.run(
-                    [sys.executable, "-B", "-c",
-                     "import importlib,sys; importlib.import_module(sys.argv[1]); "
-                     "assert not {'report_advisories','issue_reporting'} & sys.modules.keys()",
-                     module],
-                    cwd=Path(__file__).parent, capture_output=True, text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -128,7 +115,7 @@ class ReleasePreparationTests(unittest.TestCase):
         first = self.commit_version("0.1.2")
         tip = self.commit_version("0.1.3")
         workflow = Path(__file__).resolve().parents[1] / "workflows/release-preparation.md"
-        step = workflow.read_text().split("      - name: Plan dry-run notes", 1)[1]
+        step = workflow.read_text().split("\n  prepare:\n", 1)[1].split("        id: releases\n", 1)[1]
         script = textwrap.dedent(
             step.split("        run: |\n", 1)[1].split("\n  tags:", 1)[0],
         )

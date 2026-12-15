@@ -28,14 +28,8 @@ BRANCH = re.compile(
     r"ci-approved/pr-([1-9][0-9]*)/([0-9a-f]{40})/([0-9a-f]{40})/([1-9][0-9]*)"
 )
 AI_JOBS = {
-    "advisory_review": [
-        f"Advisory risk review dry run / {job}"
-        for job in ("prepare", "agent", "detection", "safe_outputs", "finalize", "verify")
-    ],
-    "release_preparation": [
-        f"Release preparation dry run / {job}"
-        for job in ("prepare", "agent", "detection", "preview", "verify")
-    ],
+    "advisory_review": ("prepare", "agent", "detection", "safe_outputs", "finalize", "verify"),
+    "release_preparation": ("prepare", "agent", "detection", "preview", "verify"),
 }
 
 
@@ -209,12 +203,12 @@ def authorize(repository, event, dry_run=False):
         raise ValueError("GitHub did not return the dispatched validation run ID")
     run_url = f"https://github.com/{repository}/actions/runs/{dispatched['workflow_run_id']}"
     publish_result_status(
-        repository, pull, "pending", "Authorized; awaiting AI self-test results", run_url,
+        repository, pull, "pending", "Authorized; awaiting AI check results", run_url,
     )
     api(repository, f"issues/{number}/comments", "POST", {
         "body": (
             f"Maintainer-authorized dry-run validation queued for `{head}` against `{base}`.\n"
-            f"[Follow the AI self-tests]({run_url}).\n\n"
+            f"[Follow the AI checks]({run_url}).\n\n"
             "Approval permits validation, not merging or publishing. New commits or a new "
             "base require fresh approval. The required check remains blocked until validation passes."
         ),
@@ -265,21 +259,20 @@ def verify_run(repository, run, require_success=True):
         if run["status"] != "completed" or run["conclusion"] != "success":
             raise AuthorizationError("Maintainer authorization is not enough: validation must finish successfully")
         jobs = items(repository, f"actions/runs/{run['id']}/jobs", key="jobs")
-        names = [
-            "Validate maintainer authorization", "Approved AI validation",
-            *(name for check in required for name in AI_JOBS[check]),
-        ]
-        for name in names:
-            matching = [job for job in jobs if job["name"] == name]
-            if len(matching) != 1 or matching[0]["conclusion"] != "success":
-                raise AuthorizationError(f"Approved validation did not successfully execute {name}")
+        expected = {"Validate maintainer authorization": "success", "Verify results": "success"}
+        for check in required:
+            for phase in AI_JOBS[check]:
+                expected[f"{CHECKS[check]} / {phase}"] = "success"
         if "release_preparation" in required:
-            for name in ("tags", "write_release_notes"):
-                matching = [
-                    job for job in jobs if job["name"] == f"Release preparation dry run / {name}"
-                ]
-                if len(matching) != 1 or matching[0]["conclusion"] != "skipped":
-                    raise AuthorizationError("Approved validation unexpectedly executed a production release job")
+            for phase in ("tags", "write_release_notes"):
+                expected[f"{CHECKS['release_preparation']} / {phase}"] = "skipped"
+        for name, conclusion in expected.items():
+            matching = [job for job in jobs if job["name"] == name]
+            if len(matching) != 1:
+                raise AuthorizationError(f"Expected one approved validation job named {name!r}; found {len(matching)}")
+            actual = matching[0]["conclusion"]
+            if actual != conclusion:
+                raise AuthorizationError(f"Approved validation job {name!r}: expected {conclusion}, got {actual}")
     return pull, required
 
 
@@ -357,7 +350,7 @@ def publish_result_status(repository, pull, state, description, target_url):
 def authorization_blocker(repository, pull, default_url=None):
     number, head, base = pull["number"], pull["head"]["sha"], pull["base"]["sha"]
     missing = ValidationBlocker(
-        "pending", "AI self-tests need maintainer /ok-to-test",
+        "pending", "AI checks need maintainer /ok-to-test",
         (
             "Required AI validation has no successful maintainer-authorized run for this head and base. "
             f"A maintainer must post /ok-to-test {head} on PR #{number}."
@@ -382,14 +375,14 @@ def authorization_blocker(repository, pull, default_url=None):
         if run["status"] == "completed":
             if run["conclusion"] != "success":
                 return ValidationBlocker(
-                    "failure", "Approved AI self-tests failed",
+                    "failure", "Approved AI checks failed",
                     f"AI validation must finish successfully; this run concluded {run['conclusion']}.",
                     "Inspect the failed run. Retry it if appropriate, or push a fix and authorize the new snapshot.",
                     target_url,
                 )
             verify_snapshot_run(repository, run, number, head, base)
             return ValidationBlocker(
-                "pending", "AI self-tests finished; verifying results",
+                "pending", "AI checks finished; verifying results",
                 "The approved run succeeded but its protected completion has not published verified evidence yet.",
                 "Wait for protected result verification and the automatic required-gate retry.",
                 target_url,
@@ -402,12 +395,12 @@ def authorization_blocker(repository, pull, default_url=None):
         )
     except AuthorizationError as error:
         return ValidationBlocker(
-            "failure", "AI self-test results could not be verified", str(error),
+            "failure", "AI check results could not be verified", str(error),
             "Inspect the linked run and protected controller. A status label alone cannot satisfy the gate.",
             target_url,
         )
     return ValidationBlocker(
-        "pending", "Authorized; awaiting AI self-test results",
+        "pending", "Authorized; awaiting AI check results",
         "This snapshot is authorized, but its AI validation has not finished successfully.",
         "Follow the approved run. No additional approval is needed unless the PR head or base changes.",
         target_url,
@@ -427,7 +420,7 @@ def report_gate_blocker(blocker, head, base, checks):
     labels = ", ".join(CHECKS[check] for check in checks) or "See the selected PR validators"
     write_gate_summary(
         f"## {blocker.description}\n\n"
-        f"**Required AI tests:** {labels}\n\n"
+        f"**Required AI checks:** {labels}\n\n"
         f"**PR head:** `{head}`  \n**PR base:** `{base}`\n\n"
         f"<pre>{escape(blocker.details)}</pre>\n\n{blocker.action}\n\n"
         f"[Inspect validation]({blocker.target_url}).\n\n"
@@ -449,7 +442,7 @@ def evidence(repository, number, head, base):
         if result is not None:
             labels = ", ".join(CHECKS[check] for check in result["checks"])
             write_gate_summary(
-                f"## AI self-tests validated\n\n{labels} passed for head `{head}` and base `{base}`.\n\n"
+                f"## AI checks passed\n\n{labels} passed for head `{head}` and base `{base}`.\n\n"
                 f"[Approved validation run](https://github.com/{repository}/actions/runs/{result['run_id']}). "
                 "The skipped AI jobs in this fork run are satisfied only by this verified evidence; "
                 "every ordinary selected validator must still pass.\n"
@@ -466,13 +459,13 @@ def evidence(repository, number, head, base):
         )
     except AuthorizationError as error:
         blocker = ValidationBlocker(
-            "failure", "AI self-test results could not be verified", str(error),
+            "failure", "AI check results could not be verified", str(error),
             "Inspect the protected controller and validation results before retrying.",
             f"https://github.com/{repository}/pull/{number}",
         )
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         blocker = ValidationBlocker(
-            "failure", "Cannot check AI self-test authorization", str(error),
+            "failure", "Cannot verify AI authorization", str(error),
             "Resolve the metadata/API or tooling error; another approval is not a substitute.",
             f"https://github.com/{repository}/pull/{number}",
         )
@@ -615,7 +608,7 @@ def complete(repository, run_id, dry_run=False):
     if run["conclusion"] != "success":
         if not dry_run:
             _, changed = publish_result_status(
-                repository, pull, "failure", "Approved AI self-tests failed", target_url,
+                repository, pull, "failure", "Approved AI checks failed", target_url,
             )
             if changed:
                 api(repository, f"issues/{number}/comments", "POST", {
@@ -631,14 +624,14 @@ def complete(repository, run_id, dry_run=False):
     except AuthorizationError:
         if not dry_run:
             publish_result_status(
-                repository, pull, "failure", "AI self-test results could not be verified", target_url,
+                repository, pull, "failure", "AI check results could not be verified", target_url,
             )
         raise
     published_at = datetime.now(timezone.utc)
     changed = False
     if not dry_run:
         result, changed = publish_result_status(
-            repository, pull, "success", "AI self-tests validated for this head/base", target_url,
+            repository, pull, "success", "AI checks passed for this head and base", target_url,
         )
         published_at = datetime.fromisoformat(result["created_at"])
     retried = 0

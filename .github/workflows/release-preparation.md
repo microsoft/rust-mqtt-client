@@ -91,12 +91,13 @@ safe-outputs:
           required: true
           type: string
       steps:
-        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        - name: Check out release history
+          uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
           with:
             ref: ${{ github.sha }}
             fetch-depth: 0
             persist-credentials: false
-        - name: Setup Python (pinned via .python-version)
+        - name: Set up Python
           uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
           with:
             python-version-file: .python-version
@@ -121,16 +122,17 @@ jobs:
       after: ${{ steps.releases.outputs.after }}
       dry_run: ${{ steps.releases.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out release history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Setup Python (pinned via .python-version)
+      - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - name: Plan dry-run notes or preserve production push boundaries
+      - name: Determine release range and plan notes
         id: releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -169,16 +171,17 @@ jobs:
       has_notes: ${{ steps.releases.outputs.has_notes }}
       queue: ${{ steps.releases.outputs.queue }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out release history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Setup Python (pinned via .python-version)
+      - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - name: Create version tags and queue only missing production notes
+      - name: Create version tags and queue missing release notes
         id: releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -210,12 +213,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out release history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Setup Python (pinned via .python-version)
+      - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
@@ -237,7 +241,7 @@ jobs:
           python3 -B .github/scripts/prepare_release.py finalize \
             --repository "$GITHUB_REPOSITORY" --before "$BEFORE_SHA" --after "$AFTER_SHA" \
             --dry-run true | tee "$RUNNER_TEMP/release-preparation-preview/notes.txt"
-      - name: Upload validated dry-run notes
+      - name: Upload validated release preview
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ needs.agent.outputs.artifact_prefix }}release-preparation-preview

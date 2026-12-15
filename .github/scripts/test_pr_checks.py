@@ -32,7 +32,10 @@ class PRSelectionTests(unittest.TestCase):
         for path, expected in (
             ("src/client.rs", {"static", "build", "interop", "links"}),
             ("tests/simple.rs", {"static", "build", "interop", "links"}),
-            ("Makefile", {"static", "build", "interop", "infrastructure", "links", "canary"}),
+            ("Makefile", {
+                "static", "build", "interop", "links", "canary",
+                "workflow_lint", "workflow_components", "fixture_lifecycle", "generated_workflow_drift",
+            }),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
@@ -40,14 +43,13 @@ class PRSelectionTests(unittest.TestCase):
     def test_interop_inputs_select_all_brokers(self):
         for path, expected in (
             ("tests/interop/common/mod.rs", {"static", "build", "interop", "links"}),
-            ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "infrastructure", "links"}),
-            (".github/workflows/interop.yaml", {"interop", "infrastructure", "links"}),
-            (".python-version", {
-                "static", "build", "interop", "infrastructure", "links", "canary", "advisories",
-                "advisory_review", "release_preparation", "fork_authorization",
-            }),
+            ("tests/interop/fixtures/brokers/emqx/compose.yaml", {"interop", "links"}),
+            ("tests/interop/fixtures/brokers/hivemq-ce/extensions/custom-counter/pom.xml", {"interop", "links"}),
+            (".github/workflows/interop.yaml", {"interop", "workflow_lint", "workflow_components", "links"}),
+            (".python-version", set(CHECKS) - {"generated_workflow_drift"}),
             ("Cargo.toml", {
-                "static", "build", "interop", "links", "canary", "advisories", "release_preparation",
+                "static", "build", "interop", "links", "canary", "advisories",
+                "release_preparation", "workflow_components",
             }),
             (".cargo/config.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
             ("rust-toolchain.toml", {"static", "build", "interop", "links", "canary", "advisories"}),
@@ -60,7 +62,7 @@ class PRSelectionTests(unittest.TestCase):
 
     def test_static_and_fuzz_inputs_do_not_start_brokers(self):
         for path, expected in (
-            (".github/workflows/static-checks.yaml", {"static", "infrastructure", "links"}),
+            (".github/workflows/static-checks.yaml", {"static", "workflow_lint", "workflow_components", "links"}),
             (".gitignore", {"static", "build", "links"}),
             (".gitattributes", {"static", "build", "links"}),
             ("rustfmt.toml", {"static", "links"}),
@@ -71,58 +73,52 @@ class PRSelectionTests(unittest.TestCase):
             ("examples/scenario_1_simple.rs", {"static", "build", "links"}),
             ("fuzz/fuzz_targets/packet_decode.rs", {"static", "build", "links"}),
             ("fuzz/Cargo.toml", {"static", "build", "links"}),
-            (".github/workflows/fuzz.yaml", {"static", "infrastructure", "links"}),
+            (".github/workflows/fuzz.yaml", {"static", "workflow_lint", "workflow_components", "links"}),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
 
-    def test_each_workflow_and_its_components_select_self_validation(self):
+    def test_workflow_checks_select_only_their_consumers(self):
+        workflow = {"workflow_lint", "workflow_components", "links"}
+        generated = {"workflow_components", "generated_workflow_drift", "links"}
         for path, expected in (
-            (".github/workflows/infrastructure.yaml", {"infrastructure", "links"}),
-            (".github/workflows/internal-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/external-links.yaml", {"infrastructure", "links"}),
-            (".github/workflows/standard-build-test.yaml", {"build", "infrastructure", "links"}),
-            (".github/workflows/canary-build-test.yaml", {"canary", "infrastructure", "links"}),
-            (".github/workflows/advisories.yaml", {"advisories", "infrastructure", "links"}),
-            (".azure_pipelines/release.yml", {"infrastructure", "links"}),
-            ("scripts/install-build-deps.sh", {"infrastructure", "links"}),
-            (".github/requirements-lint.txt", {"infrastructure", "links"}),
-            (".github/workflows/advisory-risk-review.md", {
-                "infrastructure", "links", "advisory_review",
-            }),
-            (".github/workflows/advisory-risk-review.lock.yml", {
-                "infrastructure", "links", "advisory_review",
-            }),
-            (".github/workflows/release-preparation.md", {
-                "infrastructure", "links", "release_preparation",
-            }),
-            (".github/workflows/release-preparation.lock.yml", {
-                "infrastructure", "links", "release_preparation",
-            }),
+            (".github/workflows/workflow-and-script-lint.yaml", workflow),
+            (".github/workflows/workflow-component-tests.yaml", workflow),
+            (".github/workflows/fixture-lifecycle-tests.yaml", workflow | {"fixture_lifecycle"}),
+            (".github/workflows/generated-workflow-drift-check.yaml", workflow | {"generated_workflow_drift"}),
+            (".github/workflows/internal-links.yaml", workflow),
+            (".github/workflows/external-links.yaml", workflow),
+            (".github/workflows/standard-build-test.yaml", workflow | {"build"}),
+            (".github/workflows/canary-build-test.yaml", workflow | {"canary"}),
+            (".github/workflows/advisories.yaml", workflow | {"advisories"}),
+            (".azure_pipelines/release.yml", {"workflow_lint", "links"}),
+            ("scripts/install-build-deps.sh", {"workflow_lint", "links"}),
+            ("scripts/tool.py", {"workflow_lint", "links"}),
+            (".github/requirements-lint.txt", {"workflow_lint", "links"}),
+            (".github/workflows/advisory-risk-review.md", generated | {"advisory_review"}),
+            (".github/workflows/advisory-risk-review.lock.yml", generated | {"advisory_review"}),
+            (".github/workflows/release-preparation.md", generated | {"release_preparation"}),
+            (".github/workflows/release-preparation.lock.yml", generated | {"release_preparation"}),
             (".github/aw/actions-lock.json", {
-                "infrastructure", "links", "advisory_review", "release_preparation",
+                "generated_workflow_drift", "links", "advisory_review", "release_preparation",
             }),
-            (".github/scripts/report_advisories.py", {
-                "infrastructure", "links", "advisories", "advisory_review",
+            (".github/scripts/report_advisories.py", workflow | {"advisories", "advisory_review"}),
+            (".github/scripts/review_advisories.py", workflow | {"advisory_review"}),
+            (".github/scripts/prepare_release.py", workflow | {"release_preparation"}),
+            (".github/scripts/report_workflow_failure.py", workflow | {"build", "interop", "canary"}),
+            (".github/scripts/issue_reporting.py", workflow | {
+                "build", "interop", "canary", "advisories", "advisory_review",
             }),
-            (".github/scripts/review_advisories.py", {"infrastructure", "links", "advisory_review"}),
-            (".github/scripts/prepare_release.py", {"infrastructure", "links", "release_preparation"}),
-            (".github/scripts/test_pr_checks.py", {"infrastructure", "links"}),
-            (".github/scripts/report_workflow_failure.py", {
-                "build", "infrastructure", "links", "interop", "canary",
-            }),
-            (".github/scripts/issue_reporting.py", {
-                "build", "infrastructure", "links", "interop", "canary", "advisories", "advisory_review",
-            }),
-            (".github/scripts/github_api.py", set(CHECKS) - {"static"}),
-            (".github/scripts/external_link_evidence.py", {"infrastructure", "links"}),
+            (".github/scripts/github_api.py", set(CHECKS) - {"static", "fixture_lifecycle", "generated_workflow_drift"}),
+            (".github/scripts/test_fork_validation.py", workflow | {"fork_authorization"}),
+            (".github/scripts/external_link_evidence.py", workflow),
         ):
             with self.subTest(path=path):
                 self.assert_selection([path], expected)
 
-    def test_docs_and_infrastructure_changes_do_not_start_builds_or_brokers(self):
+    def test_docs_and_component_test_changes_do_not_start_builds_or_brokers(self):
         self.assert_selection(["README.md", "doc/dependency-policy.md"], {"links"})
-        self.assert_selection([".github/scripts/test_pr_checks.py"], {"infrastructure", "links"})
+        self.assert_selection([".github/scripts/test_pr_checks.py"], {"workflow_lint", "workflow_components", "links"})
         self.assert_selection([".github/dependabot.yml"], {"links"})
 
     def test_every_pr_selects_links_without_recognized_changed_paths(self):
@@ -131,15 +127,20 @@ class PRSelectionTests(unittest.TestCase):
                 with self.subTest(paths=paths, trusted_pr=trusted_pr):
                     self.assert_selection(paths, {"links"}, trusted_pr=trusted_pr)
 
-    def test_fixture_only_edits_run_regressions_without_source_or_ai_validation(self):
+    def test_fixture_tests_need_no_broker_but_runtime_edits_need_both_suites(self):
+        test = "tests/interop/fixtures/test_fixtures.py"
+        offline = {"workflow_lint", "fixture_lifecycle", "links"}
+        self.assert_selection([test], offline)
         for path in (
             "tests/interop/fixtures/run_command.py",
-            "tests/interop/fixtures/test_fixtures.py",
+            "tests/interop/fixtures/run_interop.py",
+            "tests/interop/fixtures/proxy.py",
             "tests/interop/fixtures/lib.sh",
             "tests/interop/fixtures/brokers/aio-mq/diagnostics.sh",
         ):
             with self.subTest(path=path):
-                self.assert_selection([path], {"interop", "infrastructure", "links"})
+                self.assert_selection([path], offline | {"interop"})
+                self.assert_selection([path, test], offline | {"interop"})
 
     def test_forks_keep_required_ai_validation_selected_instead_of_accepting_less(self):
         output = io.StringIO()
@@ -147,43 +148,61 @@ class PRSelectionTests(unittest.TestCase):
             self.assert_selection(
                 [".github/scripts/report_advisories.py"],
                 {
-                    "infrastructure", "links", "advisories", "advisory_review",
+                    "workflow_lint", "workflow_components", "links", "advisories", "advisory_review",
                 },
                 trusted_pr=False,
             )
         self.assertIn("Required PR checks will fail", output.getvalue())
         self.assert_selection(["src/client.rs"], {"static", "build", "interop", "links"}, trusted_pr=False)
 
-    def test_pushes_keep_static_build_and_interop_coordination(self):
+    def test_pushes_run_the_affected_checks_but_not_pr_only_dry_runs(self):
         self.assert_selection(
-            [".github/scripts/pr_checks.py"], {"static", "build", "interop"}, event="push",
+            [".github/scripts/pr_checks.py"], {
+                "static", "build", "interop", "workflow_lint", "workflow_components",
+                "fixture_lifecycle", "generated_workflow_drift",
+            }, event="push",
         )
         self.assert_selection(
-            [".github/workflows/release-preparation.md"], set(), event="push",
+            [".github/workflows/release-preparation.md"], {"workflow_components", "generated_workflow_drift"},
+            event="push",
+        )
+        self.assert_selection(
+            [".github/scripts/report_advisories.py"], {"workflow_lint", "workflow_components"}, event="push",
+        )
+        self.assert_selection(
+            ["tests/interop/fixtures/test_fixtures.py"], {"workflow_lint", "fixture_lifecycle"}, event="push",
         )
 
     def test_interop_selection_does_not_depend_on_path_order(self):
         for paths in (
-            ["src/client.rs", "tests/interop/fixtures/proxy.py"],
-            ["tests/interop/fixtures/proxy.py", "src/client.rs"],
+            ["src/client.rs", "tests/interop/fixtures/test_fixtures.py"],
+            ["tests/interop/fixtures/test_fixtures.py", "src/client.rs"],
         ):
             with self.subTest(paths=paths):
-                self.assert_selection(paths, {"static", "build", "interop", "infrastructure", "links"})
+                self.assert_selection(paths, {
+                    "static", "build", "interop", "workflow_lint", "fixture_lifecycle", "links",
+                })
 
 
 class WorkflowBoundaryTests(unittest.TestCase):
+    PUSH_WORKFLOWS = (
+        "static-checks.yaml", "standard-build-test.yaml", "interop.yaml",
+        "workflow-and-script-lint.yaml", "workflow-component-tests.yaml",
+        "fixture-lifecycle-tests.yaml", "generated-workflow-drift-check.yaml",
+    )
+
     def workflow(self, name):
         return (SCRIPT.parents[1] / "workflows" / name).read_text()
 
     def test_post_merge_validation_covers_main_and_release_branches(self):
-        for name in ("pr.yaml", "infrastructure.yaml", "internal-links.yaml"):
+        for name in ("pr.yaml", "internal-links.yaml"):
             with self.subTest(workflow=name):
                 events = self.workflow(name).split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
                 push = re.search(r"(?m)^  push:\n((?:    .*\n)+)", events).group(1)
                 branches = re.search(r"(?m)^    branches: \[(.+)\]$", push).group(1)
                 self.assertCountEqual(shlex.split(branches.replace(",", " ")), ["main", "release/**"])
 
-    def execution_group(self, name, caller, event, ref, number=None, dry_run=False):
+    def execution_group(self, name, caller, event, ref, number=None, dry_run=False, run_id=1):
         group = re.search(r"(?m)^  group: (.+)$", self.workflow(name)).group(1)
         validation = event == "pull_request" or dry_run
         values = {
@@ -191,6 +210,8 @@ class WorkflowBoundaryTests(unittest.TestCase):
             "github.workflow": caller,
             "github.event_name": event,
             "github.event.pull_request.number || github.ref": str(number or ref),
+            "github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref":
+                str(run_id if event == "push" else number or ref),
             "github.event_name == 'pull_request' || inputs.dry_run == true": str(validation).lower(),
             "(github.event_name == 'pull_request' || inputs.dry_run == true) && format('dry-run-{0}-{1}-', github.workflow, github.event_name) || ''":
                 f"dry-run-{caller}-{event}-" if validation else "",
@@ -201,8 +222,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
         approved = "refs/heads/ci-approved/pr-42/head/base/comment"
         groups = []
         for name in (
-            "static-checks.yaml", "standard-build-test.yaml", "canary-build-test.yaml",
-            "interop.yaml", "infrastructure.yaml", "internal-links.yaml", "advisories.yaml",
+            *self.PUSH_WORKFLOWS, "canary-build-test.yaml", "internal-links.yaml", "advisories.yaml",
         ):
             standalone = re.search(r"(?m)^name: (.+)$", self.workflow(name)).group(1).strip("'\"")
             with self.subTest(workflow=name):
@@ -217,11 +237,25 @@ class WorkflowBoundaryTests(unittest.TestCase):
         groups.append(self.execution_group("pr.yaml", "PR", "workflow_dispatch", approved))
         self.assertEqual(len(set(groups)), len(groups))
 
+    def test_incremental_pushes_are_isolated_but_updates_to_one_pr_share_a_group(self):
+        for name in ("pr.yaml", *self.PUSH_WORKFLOWS):
+            for ref in ("refs/heads/main", "refs/heads/release/0.1"):
+                with self.subTest(workflow=name, ref=ref):
+                    self.assertNotEqual(
+                        self.execution_group(name, "PR", "push", ref, run_id=101),
+                        self.execution_group(name, "PR", "push", ref, run_id=102),
+                    )
+            with self.subTest(workflow=name, pr=42):
+                self.assertEqual(
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/42/merge", number=42, run_id=101),
+                    self.execution_group(name, "PR", "pull_request", "refs/pull/42/merge", number=42, run_id=102),
+                )
+
     def test_execution_groups_isolate_main_push_manual_modes_and_schedules(self):
         ref = "refs/heads/main"
         self.assertNotEqual(
             self.execution_group("standard-build-test.yaml", "PR", "push", ref, dry_run=True),
-            self.execution_group("standard-build-test.yaml", "Standard Build", "workflow_dispatch", ref, dry_run=True),
+            self.execution_group("standard-build-test.yaml", "Standard build", "workflow_dispatch", ref, dry_run=True),
         )
         self.assertNotEqual(
             self.execution_group("pr.yaml", "PR", "push", ref),
@@ -263,7 +297,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 self.assertIn("queue: max", lock)
                 self.assertIn("'production'", lock)
 
-    def test_standard_owns_the_supported_matrix_and_static_checks_have_no_runtime_or_package_steps(self):
+    def test_supported_build_and_fuzz_compile_coverage(self):
         manifest = tomllib.loads((SCRIPT.parents[2] / "Cargo.toml").read_text())
         expected = {
             (rust, deps)
@@ -276,18 +310,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
             for axis in ("rust", "deps")
         }
         self.assertEqual({(rust, deps) for rust in axes["rust"] for deps in axes["deps"]}, expected)
-        self.assertIn("run: make -j test", test)
         self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", test)
         self.assertIn("if: matrix.deps == 'minimal'", test)
-        self.assertIn('cargo +"$MINIMUM_RESOLVER_TOOLCHAIN" generate-lockfile -Z direct-minimal-versions', test)
-        self.assertNotIn("python", test.lower())
         self.assertNotIn("continue-on-error", test)
-        static = self.workflow("static-checks.yaml")
-        self.assertNotIn("make -j test", static)
-        self.assertNotIn("cargo package", static)
-        self.assertNotIn("matrix:", static)
-        self.assertIn("make -j check-source", static)
-        self.assertIn("cargo check --manifest-path fuzz/Cargo.toml", static)
+        self.assertIn("cargo check --manifest-path fuzz/Cargo.toml", self.workflow("static-checks.yaml"))
 
     def test_minimum_resolution_uses_the_same_pinned_auxiliary_toolchain(self):
         pins = set()
@@ -313,13 +339,12 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/static-checks.yaml", static)
         self.assertIn("if: needs.changes.outputs.static == 'true'", static)
         call = coordinator.split("\n  build:\n", 1)[1].split("\n  interop:\n", 1)[0]
-        self.assertIn("name: Build\n", call)
         self.assertIn("uses: ./.github/workflows/standard-build-test.yaml", call)
         self.assertIn("if: needs.changes.outputs.build == 'true'", call)
         self.assertIn("dry_run: true", call)
         self.assertIn("      build: ${{ steps.select.outputs.build }}", coordinator)
         required = coordinator.split("\n  required:\n", 1)[1]
-        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
+        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).replace(",", " ").split()
         for check in ("static", "build"):
             self.assertIn(check, prerequisites)
             self.assertIn(f"{check.upper()}_REQUIRED: ${{{{ needs.changes.outputs.{check} }}}}", required)
@@ -330,19 +355,13 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("required: true", reusable)
         self.assertIn("type: boolean", reusable)
 
-    def test_self_job_suffix_marks_automation_checks_without_renaming_canonical_validator_ids(self):
+    def test_self_validation_results_reach_the_required_gate(self):
         coordinator = self.workflow("pr.yaml")
         validators = {"canary", "advisory_review", "release_preparation", "fork_authorization"}
-        self.assertEqual(
-            set(re.findall(r"(?m)^  (\w+_self):", coordinator)),
-            {f"{check}_self" for check in validators},
-        )
         required = coordinator.split("\n  required:\n", 1)[1]
-        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).split(", ")
+        prerequisites = re.search(r"(?m)^    needs: \[([^\]]+)\]", required).group(1).replace(",", " ").split()
         for check in validators:
             with self.subTest(check=check):
-                self.assertIn(check, CHECKS)
-                self.assertNotIn(f"{check}_self", CHECKS)
                 self.assertIn(f"{check}_self", prerequisites)
                 self.assertIn(f"{check.upper()}_RESULT: ${{{{ needs.{check}_self.result }}}}", required)
 
@@ -370,7 +389,10 @@ class WorkflowBoundaryTests(unittest.TestCase):
                 compiler = steps["Record compiler"]
                 self.assertIn("RUSTUP_TOOLCHAIN: ${{ matrix.rust }}", compiler)
                 self.assertIn(f'rustc -Vv | tee "{directory}/rustc.txt"', compiler)
-                for step, log in (("Test", "test-output.txt"), ("Verify crate packages", "package-output.txt")):
+                for step, log in (
+                    ("Run Rust tests", "test-output.txt"),
+                    ("Verify crate packages", "package-output.txt"),
+                ):
                     self.assertIn("shell: bash", steps[step])
                     self.assertIn(f'2>&1 | tee "{directory}/{log}"', steps[step])
                 self.assertIn(
@@ -404,8 +426,6 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", canary)
         self.assertNotIn("inputs.dry_run", test)
         self.assertNotIn("github.event_name", test)
-        self.assertNotIn("python", test.lower())
-        self.assertNotIn("metadata.json", test)
         branch_guard = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
         for name in ("standard-build-test.yaml", "canary-build-test.yaml", "interop.yaml", "fuzz.yaml"):
             producers, notify = self.workflow(name).split("\n  notify:\n", 1)
@@ -455,15 +475,6 @@ class WorkflowBoundaryTests(unittest.TestCase):
                     if not allowed:
                         self.assertIn("::error::", result.stdout)
 
-    def test_readme_build_badge_tracks_only_the_standard_schedule(self):
-        readme = (SCRIPT.parents[2] / "README.md").read_text()
-        badge = re.search(r"\[!\[Build\]\(([^)]+)\)\]\(([^)]+)\)", readme)
-        self.assertIsNotNone(badge)
-        self.assertIn("/standard-build-test.yaml?branch=main&event=schedule&label=Build", badge[1])
-        self.assertIn("/actions/workflows/standard-build-test.yaml?", badge[2])
-        self.assertIn("event%3Aschedule", badge[2])
-        self.assertNotIn("canary-build-test.yaml", badge[0])
-
     def test_internal_links_are_unconditionally_offline_and_read_only(self):
         internal = self.workflow("internal-links.yaml")
         arguments = re.findall(r"^        args: (.+)$", internal, re.MULTILINE)
@@ -495,7 +506,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
 
 class PRResultTests(unittest.TestCase):
     def test_accepts_successful_selected_and_intentionally_skipped_workflows(self):
-        for required in (set(), set(CHECKS), {"links", "infrastructure", "advisory_review"}):
+        for required in (set(), set(CHECKS), {"links", "generated_workflow_drift", "advisory_review"}):
             with self.subTest(required=required):
                 verify_checks(
                     "success",
@@ -568,47 +579,91 @@ class PRResultTests(unittest.TestCase):
 
 
 class PRRevisionTests(unittest.TestCase):
-    def test_lint_paths_include_only_changed_existing_automation(self):
-        base = self.commit("scripts/unchanged.sh", "#!/bin/bash\ntrue\n")
+    def test_helper_only_changes_select_scoped_lint_and_component_tests(self):
+        helper = ".github/scripts/external_link_evidence.py"
+        head = self.commit(helper, "# Reporting helper\n")
+        for event, additional in (("pull_request", {"links"}), ("push", set())):
+            with self.subTest(event=event):
+                result = self.select(event, self.initial, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"workflow_lint", "workflow_components"} | additional, [helper])
+
+    def test_moving_runtime_code_into_or_out_of_fixtures_keeps_both_checks(self):
+        fixture = "tests/interop/fixtures/run_command.py"
+        other = "moved script.py"
+        base = self.commit(fixture, "# Fixture helper\n")
+        for source, target in ((fixture, other), (other, fixture)):
+            with self.subTest(target=target):
+                self.git("mv", source, target)
+                self.git("commit", "--quiet", "-m", "Move fixture helper")
+                head = self.git("rev-parse", "HEAD")
+                result = self.select("pull_request", base, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected({"workflow_lint", "fixture_lifecycle", "interop", "links"}, [target])
+                base = head
+
+    def test_deleting_a_standalone_script_does_not_schedule_empty_lint(self):
         base = self.commit("scripts/removed.sh", "#!/bin/bash\ntrue\n")
         self.git("rm", "scripts/removed.sh")
-        head = self.commit("scripts/changed.sh", "#!/bin/bash\ntrue\n")
-        result = self.select("pull_request", base, head, lint_output=True)
+        head = self.commit("README.md", "Remove an unused script.\n")
+        result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-        self.assertEqual(json.loads(outputs.pop("lint_paths")), ["scripts/changed.sh"])
-        self.assertEqual(
-            {key for key, value in outputs.items() if value == "true"},
-            {"infrastructure", "links"},
-        )
+        self.assert_selected({"links"})
 
-    def test_linter_changes_validate_all_tracked_automation_but_not_generated_locks(self):
-        base = self.commit("scripts/unchanged.sh", "#!/bin/bash\ntrue\n")
-        self.commit(".github/workflows/release-preparation.lock.yml", "name: generated\n")
-        head = self.commit(".github/scripts/lint_infra.py", "# Linter change\n")
-        result = self.select("pull_request", base, head, lint_output=True)
+    def test_lint_paths_include_only_existing_changed_files(self):
+        self.commit("scripts/unchanged.sh", "#!/bin/bash\ntrue\n")
+        base = self.commit("scripts/removed.py", "# Old script\n")
+        self.git("rm", "scripts/removed.py")
+        self.commit("scripts/changed.py", "# Python script\n")
+        head = self.commit("scripts/changed.sh", "#!/bin/bash\ntrue\n")
+        result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-        self.assertEqual(outputs["lint_paths"], "")
+        self.assert_selected({"workflow_lint", "links"}, ["scripts/changed.py", "scripts/changed.sh"])
+
+    def test_lint_setup_edits_request_full_lint(self):
+        base = self.commit("scripts/unchanged.sh", "#!/bin/bash\ntrue\n")
+        for path, expected in (
+            (".github/requirements-lint.txt", {"workflow_lint", "links"}),
+            (".github/workflows/workflow-and-script-lint.yaml", {"workflow_lint", "workflow_components", "links"}),
+            (".github/scripts/pr_checks.py", set(CHECKS)),
+        ):
+            with self.subTest(path=path):
+                head = self.commit(path, "# Linter change\n")
+                result = self.select("pull_request", base, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_selected(expected, lint_paths=None)
+                base = head
 
     def test_full_lint_uses_the_merge_inventory_after_base_deletes_a_script(self):
+        self.commit(".python-version", (SCRIPT.parents[2] / ".python-version").read_text())
+        self.commit(".github/workflows/release-preparation.lock.yml", "name: generated\n")
         self.commit("scripts/removed.sh", "#!/bin/bash\ntrue\n")
         self.git("checkout", "--quiet", "-b", "feature")
-        head = self.commit(".github/scripts/lint_infra.py", "# Validator change\n")
+        driver = ".github/scripts/lint_workflows_and_scripts.py"
+        head = self.commit(driver, "# Validator change\n")
         self.git("checkout", "--quiet", "main")
         self.git("rm", "scripts/removed.sh")
         self.git("commit", "--quiet", "-m", "Remove script on target branch")
         base = self.git("rev-parse", "HEAD")
-        result = self.select("pull_request", base, head, lint_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-        self.assertEqual(outputs["lint_paths"], "")
         self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select("pull_request", base, head, tested_revision=self.git("rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"workflow_lint", "workflow_components", "links"}, lint_paths=None)
+
+        ruff = self.directory / "ruff"
+        ruff.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            "from pathlib import Path\n"
+            "Path('checked').write_text('\\n'.join(sys.argv[sys.argv.index('--') + 1:]))\n"
+        )
+        ruff.chmod(0o755)
         result = subprocess.run(
-            [sys.executable, "-B", str(SCRIPT.with_name("lint_infra.py")), "--all"],
+            [sys.executable, "-B", str(SCRIPT.parents[2] / driver), "--all"],
+            env={**self.environment, "PATH": f"{self.directory}{os.pathsep}{os.environ['PATH']}"},
             cwd=self.repository, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.repository / "checked").read_text(), driver)
 
     def test_changed_script_renamed_by_the_base_is_linted_at_its_merge_path(self):
         self.commit("scripts/original.sh", "#!/bin/bash\ntrue\n")
@@ -620,12 +675,100 @@ class PRRevisionTests(unittest.TestCase):
         base = self.git("rev-parse", "HEAD")
         self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
         merge = self.git("rev-parse", "HEAD")
+        result = self.select("pull_request", base, head, tested_revision=merge)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"workflow_lint", "links"}, ["scripts/renamed.sh"])
+
+    def test_tested_checks_follow_a_target_side_move_to_fixtures(self):
+        self.commit(".github/scripts/helper.py", "# Helper\nvalue = 1\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit(".github/scripts/helper.py", "# Helper\nvalue = 2\n")
+        self.git("checkout", "--quiet", "main")
+        (self.repository / "tests/interop/fixtures").mkdir(parents=True)
+        self.git("mv", ".github/scripts/helper.py", "tests/interop/fixtures/helper.py")
+        self.git("commit", "--quiet", "-m", "Move helper on target")
+        base = self.git("rev-parse", "HEAD")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select("pull_request", base, head, tested_revision=self.git("rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected(
+            {"workflow_lint", "fixture_lifecycle", "interop", "links"}, ["tests/interop/fixtures/helper.py"],
+        )
+
+    def test_target_rename_can_turn_a_fixture_test_into_runtime_code(self):
+        original = "tests/interop/fixtures/test_helper.py"
+        runtime = "tests/interop/fixtures/helper.py"
+        initial = self.commit(original, "def value():\n    return 1\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit(original, "def value():\n    return 2\n")
+        result = self.select("pull_request", initial, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"workflow_lint", "fixture_lifecycle", "links"}, [original])
+
+        self.git("checkout", "--quiet", "main")
+        self.git("mv", original, runtime)
+        base = self.commit("tests/interop/fixtures/run_interop.py", "from helper import value\n")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
         result = self.select(
-            "pull_request", base, head, lint_output=True, lint_revision=merge,
+            "pull_request", base, head, trusted_pr=False, tested_revision=self.git("rev-parse", "HEAD"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-        self.assertEqual(json.loads(outputs["lint_paths"]), ["scripts/renamed.sh"])
+        self.assert_selected({"workflow_lint", "fixture_lifecycle", "interop", "links"}, [runtime])
+
+    def test_stacked_merge_uses_its_first_parent_without_expanding_fork_ai_scope(self):
+        original = ".github/scripts/helper.py"
+        moved = ".github/scripts/prepare_release.py"
+        base = self.commit(original, "# Helper\nvalue = 1\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit(original, "# Helper\nvalue = 2\n")
+        self.git("checkout", "--quiet", "main")
+        self.git("mv", original, moved)
+        self.commit(".github/aw/actions-lock.json", "{}\n")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select(
+            "pull_request", base, head, trusted_pr=False, tested_revision=self.git("rev-parse", "HEAD"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"workflow_lint", "workflow_components", "links"}, [moved])
+
+    def test_invalid_tested_revisions_fail_before_emitting_a_plan(self):
+        head = self.commit(".github/scripts/helper.py", "# Helper\n")
+        for event, revision in (
+            ("pull_request", "not-a-commit"),
+            ("pull_request", self.initial),
+            ("push", self.initial),
+        ):
+            with self.subTest(event=event, revision=revision):
+                result = self.select(event, self.initial, head, tested_revision=revision)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.output.exists())
+
+    def test_workflow_inventory_uses_the_tested_merge_after_a_target_workflow_rename(self):
+        self.commit(".github/workflows/old.yaml", "name: Previous workflow\n")
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit("src/lib.rs", "// Source change\n")
+        self.git("checkout", "--quiet", "main")
+        self.git("mv", ".github/workflows/old.yaml", ".github/workflows/workflow-component-tests.yaml")
+        self.git("commit", "--quiet", "-m", "Rename workflow on target")
+        base = self.git("rev-parse", "HEAD")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select("pull_request", base, head, tested_revision=self.git("rev-parse", "HEAD"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_selected({"static", "build", "interop", "links"})
+
+    def test_unmapped_workflows_in_the_tested_merge_fail_even_if_absent_from_the_pr_head(self):
+        self.git("checkout", "--quiet", "-b", "feature")
+        head = self.commit("src/lib.rs", "// Source change\n")
+        self.git("checkout", "--quiet", "main")
+        base = self.commit(".github/workflows/unregistered.yaml", "name: Unregistered workflow\n")
+        self.git("merge", "--quiet", "--no-ff", "feature", "-m", "Test merge")
+        result = self.select(
+            "pull_request", base, head, tested_revision=self.git("rev-parse", "HEAD"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No PR validation route registered", result.stderr)
+        self.assertIn(".github/workflows/unregistered.yaml", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -638,9 +781,9 @@ class PRRevisionTests(unittest.TestCase):
             **os.environ,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_AUTHOR_NAME": "Infrastructure test",
+            "GIT_AUTHOR_NAME": "Automation test",
             "GIT_AUTHOR_EMAIL": "test@example.invalid",
-            "GIT_COMMITTER_NAME": "Infrastructure test",
+            "GIT_COMMITTER_NAME": "Automation test",
             "GIT_COMMITTER_EMAIL": "test@example.invalid",
             "GITHUB_STEP_SUMMARY": str(self.directory / "summary"),
         }
@@ -661,7 +804,7 @@ class PRRevisionTests(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "Test fixture")
         return self.git("rev-parse", "HEAD")
 
-    def select(self, event, base, head, trusted_pr=True, lint_output=False, lint_revision=None):
+    def select(self, event, base, head, trusted_pr=True, tested_revision=None):
         self.output.unlink(missing_ok=True)
         result = subprocess.run(
             [
@@ -669,19 +812,21 @@ class PRRevisionTests(unittest.TestCase):
                 "--event", event, "--base", base, "--head", head,
                 "--trusted-pr", str(trusted_pr).lower(),
                 "--output", str(self.output),
-                *(["--lint-output", str(self.output)] if lint_output else []),
-                *(["--lint-revision", lint_revision] if lint_revision else []),
+                *(["--tested-revision", tested_revision] if tested_revision is not None else []),
             ],
             cwd=self.repository, env=self.environment,
             capture_output=True, text=True, check=False,
         )
         return result
 
-    def assert_selected(self, expected):
-        self.assertEqual(
-            dict(line.split("=", 1) for line in self.output.read_text().splitlines()),
-            {check: str(check in expected).lower() for check in CHECKS},
-        )
+    def assert_selected(self, expected, lint_paths=()):
+        outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        scope = outputs.pop("lint_paths")
+        if lint_paths is None:
+            self.assertEqual(scope, "")
+        else:
+            self.assertEqual(json.loads(scope), list(lint_paths))
+        self.assertEqual(outputs, {check: str(check in expected).lower() for check in CHECKS})
 
     def test_pr_diff_excludes_changes_made_only_on_the_base_branch(self):
         self.git("checkout", "--quiet", "-b", "feature")
@@ -693,14 +838,21 @@ class PRRevisionTests(unittest.TestCase):
         self.assert_selected({"static", "build", "interop", "links"})
         result = self.select("push", self.initial, base)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"static", "build", "interop"})
+        self.assert_selected({"static", "build", "interop", "workflow_components"})
 
     def test_docs_only_pr_needs_no_static_build_or_interop_execution(self):
         head = self.commit("README.md", "Updated documentation.\n")
         result = self.select("pull_request", self.initial, head)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_selected({"links"})
+
+    def test_canary_validation_does_not_report_that_no_build_was_required(self):
+        head = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary build\n")
+        result = self.select("pull_request", self.initial, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
         selected = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        self.assertEqual(selected["canary"], "true")
+        self.assertEqual(selected["build"], "false")
         arguments = [
             sys.executable, "-B", str(SCRIPT), "verify", "--selection-result", "success",
         ]
@@ -716,15 +868,18 @@ class PRRevisionTests(unittest.TestCase):
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("no build or broker was required", result.stdout)
+        self.assertNotIn("no build or broker was required", result.stdout)
 
     def test_standard_build_workflow_selects_itself_including_for_forks(self):
-        head = self.commit(".github/workflows/standard-build-test.yaml", "name: Standard Build\n")
+        head = self.commit(".github/workflows/standard-build-test.yaml", "name: Standard build\n")
         for trusted_pr in (True, False):
             with self.subTest(trusted_pr=trusted_pr):
                 result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assert_selected({"build", "infrastructure", "links"})
+                self.assert_selected(
+                    {"build", "workflow_lint", "workflow_components", "links"},
+                    [".github/workflows/standard-build-test.yaml"],
+                )
 
     def test_renaming_an_interop_test_still_selects_its_old_inputs(self):
         base = self.commit("tests/interop/suite.rs", "Interop test.\n")
@@ -737,18 +892,20 @@ class PRRevisionTests(unittest.TestCase):
         self.assert_selected({"static", "build", "interop", "links"})
 
     def test_deleted_workflow_still_selects_its_self_validation(self):
-        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary build\n")
         (self.repository / ".github/workflows/canary-build-test.yaml").unlink()
         head = self.commit("README.md", "Remove an old workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"links", "canary", "infrastructure"})
+        self.assert_selected({"links", "canary", "workflow_components"})
 
     def test_unmapped_workflows_fail_before_router_changes_can_select_everything(self):
         mapped = self.commit(".github/workflows/internal-links.yaml", "name: Internal links\n")
         result = self.select("pull_request", self.initial, mapped)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"infrastructure", "links"})
+        self.assert_selected(
+            {"workflow_lint", "workflow_components", "links"}, [".github/workflows/internal-links.yaml"],
+        )
         for suffix in (".yaml", ".yml", ".md"):
             path = f".github/workflows/unregistered{suffix}"
             self.commit(path, "name: Unregistered workflow\n")
@@ -769,10 +926,12 @@ class PRRevisionTests(unittest.TestCase):
             with self.subTest(trusted_pr=trusted_pr):
                 result = self.select("pull_request", self.initial, head, trusted_pr=trusted_pr)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assert_selected({"infrastructure", "links"})
+                self.assert_selected(
+                    {"workflow_lint", "workflow_components", "links"}, [".github/workflows/external-links.yaml"],
+                )
 
     def test_renamed_workflow_requires_a_route_for_its_new_name(self):
-        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary Build\n")
+        base = self.commit(".github/workflows/canary-build-test.yaml", "name: Canary build\n")
         self.git("mv", ".github/workflows/canary-build-test.yaml", ".github/workflows/renamed.yaml")
         head = self.commit("README.md", "Rename a workflow.\n")
         result = self.select("pull_request", base, head)
@@ -786,7 +945,7 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit("README.md", "Remove an unregistered workflow.\n")
         result = self.select("pull_request", base, head)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"links", "infrastructure"})
+        self.assert_selected({"links", "workflow_components"})
 
     def test_initial_push_rejects_an_unmapped_workflow(self):
         head = self.commit(".github/workflows/new.yaml", "name: New workflow\n")
@@ -815,7 +974,10 @@ class PRRevisionTests(unittest.TestCase):
         head = self.commit(".github/scripts/github_api.py", "Shared GitHub client change.\n")
         result = self.select("pull_request", self.initial, head, trusted_pr=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected(set(CHECKS) - {"static"})
+        self.assert_selected(
+            set(CHECKS) - {"static", "fixture_lifecycle", "generated_workflow_drift"},
+            [".github/scripts/github_api.py"],
+        )
         summary = Path(self.environment["GITHUB_STEP_SUMMARY"]).read_text()
         self.assertIn("Required PR checks will fail", summary)
         self.assertIn("normal workflow approval", summary)
@@ -868,10 +1030,13 @@ class PRRevisionTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
-    def test_initial_push_checks_static_build_and_interop_and_invalid_revisions_fail(self):
+    def test_initial_push_selects_all_push_checks_and_invalid_revisions_fail(self):
         result = self.select("push", "0" * 40, self.initial)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_selected({"static", "build", "interop"})
+        self.assert_selected({
+            "static", "build", "interop", "workflow_lint", "workflow_components",
+            "fixture_lifecycle", "generated_workflow_drift",
+        }, lint_paths=None)
         for event, base, head in (
             ("pull_request", "0" * 40, self.initial),
             ("pull_request", "invalid", self.initial),

@@ -41,14 +41,16 @@ jobs:
       advisory_review: ${{ steps.authorize.outputs.advisory_review }}
       release_preparation: ${{ steps.authorize.outputs.release_preparation }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out validation policy
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ github.event.repository.default_branch }}
         persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: .python-version
-    - name: Verify the exact approved snapshot using protected policy code
+    - name: Verify approval for this PR snapshot
       id: authorize
       env:
         GH_TOKEN: ${{ github.token }}
@@ -58,7 +60,7 @@ jobs:
           --output "$GITHUB_OUTPUT"
 
   advisory_review_self:
-    name: Advisory risk review dry run
+    name: Advisory risk review
     needs: authorization
     if: needs.authorization.outputs.advisory_review == 'true'
     permissions:
@@ -73,7 +75,7 @@ jobs:
       artifact_namespace: advisory-risk-review
 
   release_preparation_self:
-    name: Release preparation dry run
+    name: Release preparation
     needs: authorization
     if: needs.authorization.outputs.release_preparation == 'true'
     permissions:
@@ -87,7 +89,7 @@ jobs:
       artifact_namespace: release-preparation
 
   required:
-    name: Approved AI validation
+    name: Verify results
     needs: [authorization, advisory_review_self, release_preparation_self]
     if: always()
     runs-on: ubuntu-24.04
@@ -112,7 +114,7 @@ jobs:
         esac
 
   completion:
-    name: Request protected completion
+    name: Request result verification
     needs: [authorization, required]
     if: always() && needs.authorization.result == 'success'
     runs-on: ubuntu-24.04
@@ -120,7 +122,7 @@ jobs:
     permissions:
       actions: write
     steps:
-    - name: Dispatch protected completion on the default branch
+    - name: Dispatch verification on the default branch
       env:
         GH_TOKEN: ${{ github.token }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

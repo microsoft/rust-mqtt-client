@@ -3,26 +3,40 @@
 This guide describes workflow orchestration, triggers, and shared CI components.
 The linked workflow definitions are authoritative.
 
-**Legend:** rounded nodes are inputs or outcomes, double-bordered nodes are
-workflows, and ordinary rectangles are shared components or coordination.
-Solid arrows are calls or control flow; dashed arrows are conditional calls,
-evidence, prerequisites, or dependencies, as labelled.
+**Legend:** rounded nodes are inputs or outcomes, and double-bordered nodes
+are workflows. Dashed arrows from the PR coordinator mean **if selected**.
+The dashed arrow to Azure marks a prerequisite, not a trigger.
+
+### Naming checks
+
+Use sentence case and read each check as **workflow / subject / operation
+(variant)**. For example, `PR / Workflow components / Test` calls the
+standalone **Workflow component tests** workflow. The caller names the subject,
+the job names the operation, and parentheses distinguish matrix entries such as
+`Build / Test (Rust stable, minimum direct deps)`. Give each step a specific
+action, such as `Check out validation policy` or `Run helper and contract tests`.
+
+Use the same subjects in the selector summary and approved fork runs. Keep
+job IDs independent of display names. The fork verifier matches exact job
+names, including skipped release writers. Failure reporters need unique job
+names within the run and must match the jobs and steps they report.
 
 ## 1. PR orchestration
 
-The PR coordinator selects sibling validators from changed inputs.
-Internal links always runs.
-**Standard Build** is displayed as the **Build** check in the PR coordinator,
-and is the same reusable workflow called by the overnight schedule.
+The PR coordinator selects checks from changed inputs. Internal links always
+runs. **Build** calls the same **Standard build** workflow as the daily schedule.
+Build and Dependency advisories both cover the latest compatible and minimum
+direct [dependency resolutions](dependency-policy.md#dependency-coverage).
 
-Workflow self-validation exercises each workflow and its supporting helpers.
-PR validation is non-publishing, including ordinary Build, Interop, and advisory checks.
-Write-capable callees receive `dry_run: true`; selected checks remain required.
+Workflow self-validation means running the proposed workflow itself in GitHub
+Actions. A dry run disables publishing. Neither needs a suffix in the PR check
+list: **all pull request checks are non-publishing**. Write-capable workflows
+receive `dry_run: true` and must still pass. Manual runs that offer a choice
+label it **Dry run**.
 
-The overview shows each workflow selected by the PR coordinator, including
-individual workflow self-tests. The second view expands execution and
-authorization only for authenticated AI self-tests; authorization arrows stay
-out of the overview.
+The overview uses the workflow names from the Actions menu, not individual
+jobs or matrix entries. The coordinator combines their results into
+**Required PR checks**. The second diagram shows how fork authorization works.
 
 ```mermaid
 ---
@@ -30,49 +44,57 @@ config:
   layout: dagre
   flowchart:
     wrappingWidth: 240
-    nodeSpacing: 30
+    nodeSpacing: 22
     rankSpacing: 40
 ---
 flowchart LR
-    PR("Pull request") --> SELECT["PR coordinator<br/>Select affected validators"]
+    PR("Pull request") --> SELECT[["PR coordinator"]]
 
     subgraph ORDINARY["Ordinary PR validation"]
-        LINKS[["Internal links<br/>offline"]]
-        STATIC[["Static Checks<br/>pinned checks + fuzz compile"]]
-        BUILD[["Standard Build<br/>MSRV / stable; latest / minimum"]]
-        INTEROP[["Interop<br/>brokers + coverage"]]
-        INFRA[["Infrastructure validation"]]
+        LINKS[["Internal links"]]
+        STATIC[["Source static checks"]]
+        BUILD[["Standard build"]]
+        INTEROP[["Interop"]]
+        LINT[["Workflow and script static checks"]]
+        COMPONENTS[["Workflow component tests"]]
+        FIXTURES[["Fixture lifecycle tests"]]
+        DRIFT[["Generated workflow drift check"]]
         ADVISORIES[["Dependency advisories"]]
     end
     subgraph SELF["Workflow self-validation"]
-        CANARY[["Canary Build<br/>beta / nightly; latest"]]
-        RISK[["Dependency advisory<br/>risk review"]]
+        CANARY[["Canary build"]]
+        RISK[["Dependency advisory risk review"]]
         RELEASE[["Release preparation"]]
         FORKTEST[["Fork authorization"]]
     end
 
-    SELECT -->|always| LINKS[["Internal links<br/>offline"]]
-    SELECT -.->|if selected| STATIC
-    SELECT -.->|if selected| BUILD
-    SELECT -.->|if selected| INTEROP
-    SELECT -.->|if selected| INFRA
-    SELECT -.->|if selected| ADVISORIES
-    SELECT -.->|if selected| CANARY
-    SELECT -.->|if selected| RISK
-    SELECT -.->|if selected| RELEASE
-    SELECT -.->|if selected| FORKTEST
+    SELECT -->|always| LINKS
+    SELECT -.-> STATIC
+    SELECT -.-> BUILD
+    SELECT -.-> INTEROP
+    SELECT -.-> LINT
+    SELECT -.-> COMPONENTS
+    SELECT -.-> FIXTURES
+    SELECT -.-> DRIFT
+    SELECT -.-> ADVISORIES
+    SELECT -.-> CANARY
+    SELECT -.-> RISK
+    SELECT -.-> RELEASE
+    SELECT -.-> FORKTEST
 
-    LINKS --> GATE{"Required PR checks"}
+    LINKS --> GATE("PR gate result")
     STATIC --> GATE
     BUILD --> GATE
     INTEROP --> GATE
-    INFRA --> GATE
+    LINT --> GATE
+    COMPONENTS --> GATE
+    FIXTURES --> GATE
+    DRIFT --> GATE
     ADVISORIES --> GATE
     CANARY --> GATE
     RISK --> GATE
     RELEASE --> GATE
     FORKTEST --> GATE
-    GATE --> RESULT("Pass or fail")
 
     subgraph KEY["Legend"]
         AUTH_KEY[["Authenticated AI<br/>workflow self-test"]]
@@ -87,29 +109,29 @@ flowchart LR
 
 ### AI execution and fork authorization
 
-Both entrypoints run the same selected AI workflows and proposed prompts.
-Same-repository PRs call them automatically. Fork PRs skip those original calls
-and need a maintainer-approved run at the exact approved PR merge.
+Same-repository PRs run the selected AI workflows automatically. Fork PRs
+need maintainer approval for the exact test merge. **Fork authorization**
+appears twice below: it starts the approved run and later verifies its results.
 
 ```mermaid
 ---
 config:
   layout: dagre
   flowchart:
-    wrappingWidth: 240
+    wrappingWidth: 320
     nodeSpacing: 30
     rankSpacing: 40
 ---
 flowchart TB
     SAME("Same-repo<br/>PR head") ---->|automatic| AI
-    FORK("Forked repo<br/>PR head") -->|if authorized by maintainer| AUTHORIZE[["Fork authorization<br/>protected policy"]]
-    AUTHORIZE --> APPROVED[["Approved fork<br/>AI validation"]]
+    FORK("Forked repo<br/>PR head") -->|if authorized by maintainer| AUTHORIZE[["Fork authorization"]]
+    AUTHORIZE --> APPROVED[["Approved fork AI validation"]]
     APPROVED --> AI
 
-    AI["Selected AI workflow dry runs<ul><li>Advisory risk review</li><li>Release preparation</li></ul>"]
-    AI -->|same-repo results| GATE{"Required PR checks"}
-    AI -->|approved-fork results| VERIFY[["Fork completion<br/>protected verification"]]
-    VERIFY -->|verified head/base/run evidence| GATE
+    AI["Selected AI workflow dry runs<ul><li>Dependency advisory risk review</li><li>Release preparation</li></ul>"]
+    AI -->|same-repo results| GATE("PR gate result")
+    AI -->|approved-fork results| VERIFY[["Fork authorization"]]
+    VERIFY -->|verified results| GATE
 
     classDef authenticated stroke-width:3px,stroke-dasharray:6 3
     class AI authenticated
@@ -131,62 +153,86 @@ failure, or verified success.
   it does not make failures informational.
 - The gate requires every selected validator to succeed and every unselected
   validator to be skipped, with the verified fork-AI evidence exception above.
-- Static Checks owns the fuzz-target compile guard, not a fuzzing run.
-  `_self` caller IDs distinguish automation self-validation without changing
+- The Source static checks workflow compiles the fuzz targets without running the fuzzer.
+  `_self` caller IDs distinguish workflow self-validation without changing
   canonical selection/proof identities.
 
-**Infrastructure validation** is currently a catch-all bucket, combining local
-broker-fixture tests, CI workflow tests and YAML/Bash linting, automation-helper
-tests, and generated-workflow consistency checks. These validations share a
-workflow today but are not necessarily related to one another.
+Each workflow needs a [validation route](development.md#pr-validation-routing),
+not necessarily a dedicated self-test. The **Workflow and script static checks**
+workflow checks GitHub workflows, Bash scripts, Python files and Azure release YAML
+in separate steps. A lint finding fails the job without hiding findings from
+other selected steps.
+
+**Workflow component tests** exercise helpers and individual steps with
+controlled inputs. For example, they can simulate a conflicting release tag.
+The **Generated workflow drift check** downloads and verifies the compiler
+before a separate step regenerates the workflows and compares them to Git.
+Neither replaces **Release preparation**, which must generate and validate
+real preview notes without publishing them on a PR.
+
+**Fixture lifecycle tests** exercise startup, cancellation, diagnostics and
+teardown without live brokers. **Interop** tests the client against real brokers.
 
 Sources: [PR coordinator](../.github/workflows/pr.yaml),
 [routing and gate policy](../.github/scripts/pr_checks.py),
-[Static Checks](../.github/workflows/static-checks.yaml),
-[Standard Build](../.github/workflows/standard-build-test.yaml),
-[Canary Build](../.github/workflows/canary-build-test.yaml),
+[Source static checks](../.github/workflows/static-checks.yaml),
+[Standard build](../.github/workflows/standard-build-test.yaml),
+[Canary build](../.github/workflows/canary-build-test.yaml),
 [Interop](../.github/workflows/interop.yaml),
-[Infrastructure](../.github/workflows/infrastructure.yaml),
+[Workflow and script static checks](../.github/workflows/workflow-and-script-lint.yaml),
+[Workflow component tests](../.github/workflows/workflow-component-tests.yaml),
+[Fixture lifecycle tests](../.github/workflows/fixture-lifecycle-tests.yaml),
+[Generated workflow drift check](../.github/workflows/generated-workflow-drift-check.yaml),
 [Internal links](../.github/workflows/internal-links.yaml),
-[advisories](../.github/workflows/advisories.yaml),
-[risk review](../.github/workflows/advisory-risk-review.md),
-[release preparation](../.github/workflows/release-preparation.md),
-[approved fork AI validation](../.github/workflows/approved-fork-ai-validation.yaml),
-[fork authorization](../.github/workflows/fork-validation.yaml).
+[Dependency advisories](../.github/workflows/advisories.yaml),
+[Dependency advisory risk review](../.github/workflows/advisory-risk-review.md),
+[Release preparation](../.github/workflows/release-preparation.md),
+[Approved fork AI validation](../.github/workflows/approved-fork-ai-validation.yaml),
+[Fork authorization](../.github/workflows/fork-validation.yaml).
 
 ## 2. Non-PR triggers and execution
 
 Independent schedules, pushes, workflow-owned manual actions, and issue events
-start these workflows. The PR coordinator's push mode selects post-merge
-Static Checks, Standard Build, and Interop validation.
+start these workflows. The PR coordinator checks each pushed range independently
+so a later push cannot cancel validation of earlier changes. Internal links
+runs separately on every main or release branch push.
 
 ```mermaid
 ---
 config:
   layout: dagre
+  flowchart:
+    wrappingWidth: 240
+    nodeSpacing: 26
+    rankSpacing: 32
 ---
 flowchart LR
-    %% Longer trigger links keep entrypoints in the same column.
-    SCHEDULE("Independent daily schedules") --> STANDARD[["Standard Build<br/>MSRV / stable; latest / minimum"]]
-    SCHEDULE --> CANARY[["Canary Build<br/>beta / nightly; latest"]]
-    SCHEDULE --> INTEROP[["Interop"]]
+    SCHEDULE("Daily schedules") --> ADVISORIES[["Dependency advisories"]]
     SCHEDULE --> EXTERNAL[["External links"]]
     SCHEDULE --> FUZZ[["Fuzz"]]
-    SCHEDULE --> ADVISORIES[["Dependency advisories<br/>scan + save findings<br/>mark review pending"]]
+    SCHEDULE --> CANARY[["Canary build"]]
+    SCHEDULE --> STANDARD[["Standard build"]]
+    SCHEDULE --> INTEROP[["Interop"]]
 
-    QUEUE("Maintainer adds / re-adds<br/>copilot-risk-review<br/>to an existing advisory issue") --->|label event; no new scan| RISK
-    ADVISORIES -->|automatic dispatch| RISK[["Dependency advisory<br/>risk review<br/>reads saved scan report"]]
-    RISK -->|assessment completed or reused| REVIEWED("Review complete<br/>copilot-risk-review cleared")
+    QUEUE("Maintainer applies<br/>copilot-risk-review") --->|label event| RISK
+    ADVISORIES -->|automatic dispatch| RISK[["Dependency advisory risk review"]]
+    RISK --> REVIEWED("Review complete")
 
-    PUSH("Push to main<br/>or release branch") --> COORD[["PR coordinator<br/>main / release push mode<br/>Static / Build / Interop if selected"]]
-    PUSH -->|path-filtered| INFRA[["Infrastructure validation"]]
+    PUSH("Push to main<br/>or release branch") --> COORD[["PR coordinator"]]
+    COORD -.-> STATIC[["Source static checks"]]
+    COORD -.-> STANDARD
+    COORD -.-> INTEROP
+    COORD -.-> LINT[["Workflow and script static checks"]]
+    COORD -.-> COMPONENTS[["Workflow component tests"]]
+    COORD -.-> FIXTURES[["Fixture lifecycle tests"]]
+    COORD -.-> DRIFT[["Generated workflow drift check"]]
     PUSH --> INTERNAL[["Internal links"]]
 
     PUSH --> PREP[["Release preparation"]]
     PREP -->|if version increases| METADATA["Version tag + draft release"]
-    AZUREMANUAL("Manual Azure run") ----> AZURE[["Azure publication<br/>package and verify"]]
-    METADATA -.->|tag prerequisite; no dispatch| AZURE
-    AZURE -->|guards pass; publish enabled| CRATES("crates.io via ESRP")
+    AZUREMANUAL("Manual Azure run") ----> AZURE[["Azure publication"]]
+    METADATA -.->|tag required| AZURE
+    AZURE -->|if publishing enabled| CRATES("Published to crates.io")
 ```
 
 The advisory review paths are:
@@ -201,24 +247,25 @@ or reuses a matching completed assessment, then clears the pending-review label.
 The scanner dispatches explicitly because its `GITHUB_TOKEN` label changes
 [do not trigger issue-label workflows](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow).
 
-- Individual manual entrypoints: Static Checks, Standard Build, Canary Build,
-  Interop, Infrastructure, Internal links, dependency advisories, advisory risk
-  review, and Fuzz.
-- Standard Build, Canary Build, Interop, advisories, and risk review support
-  manual dry runs. For both build workflows, a dry run runs the full selected
-  workload and disables issue publication only.
+- Individual manual entrypoints: Source static checks, Standard build, Canary build,
+  Interop, Workflow and script static checks, Workflow component tests, Fixture
+  lifecycle tests, Generated workflow drift check, Internal links, Dependency
+  advisories, Dependency advisory risk review, and Fuzz.
+- Standard build, Canary build, Interop, Dependency advisories, and Dependency
+  advisory risk review support manual dry runs. Both build workflows still
+  run their full matrix but do not publish issues.
 - External URL availability is schedule-only. Manual and main/release-push Internal
   links checks are offline.
-- Operational Standard Build failures share one high-priority tracking issue.
+- Operational Standard build failures share one high-priority tracking issue.
   Canary reports beta at medium and nightly at low priority, with separate
   check/infrastructure identities. The README Build badge tracks scheduled
-  Standard Build.
+  Standard build.
 - Release preparation creates tags and draft notes; crate publication remains
   a separate manual Azure action, defaulting to packaging-only dry-run mode.
   Fuzz runs as an independent scheduled/manual workflow.
 
-Sources: [Standard Build](../.github/workflows/standard-build-test.yaml),
-[Canary Build](../.github/workflows/canary-build-test.yaml),
+Sources: [Standard build](../.github/workflows/standard-build-test.yaml),
+[Canary build](../.github/workflows/canary-build-test.yaml),
 [PR coordinator](../.github/workflows/pr.yaml),
 [GitHub workflows](../.github/workflows),
 [Azure publication](../.azure_pipelines/release.yml),
@@ -231,6 +278,6 @@ Sources: [Standard Build](../.github/workflows/standard-build-test.yaml),
   [shared issue state](../.github/scripts/issue_reporting.py): common publication
   and recurrence handling.
 - [Broker fixtures](../tests/interop/fixtures): provisioning, diagnostics, and
-  fixture regression tests.
+  fixture lifecycle tests.
 - [Development tooling](development.md): detailed validation coverage and
   contributor commands.

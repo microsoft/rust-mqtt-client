@@ -134,26 +134,27 @@ class WorkflowFailureTests(unittest.TestCase):
 
     def test_job_evidence_is_scoped_to_its_reusable_invocation(self):
         jobs = [
-            {"id": 1, "name": "Static Checks / Check", "status": "completed", "conclusion": "failure",
+            {"id": 1, "name": "Source static checks / Lint source and dependencies",
+             "status": "completed", "conclusion": "failure",
              "steps": [{"name": "Unrelated failure", "conclusion": "failure"}]},
             {"id": 2, "name": "Interop / Test (broker)", "status": "completed",
-             "conclusion": "failure", "steps": [{"name": "Test", "conclusion": "failure"}]},
-            {"id": 3, "name": "Interop / Report Interop failure", "status": "in_progress",
+             "conclusion": "failure", "steps": [{"name": "Run live tests", "conclusion": "failure"}]},
+            {"id": 3, "name": "Interop / Report interop failures", "status": "in_progress",
              "conclusion": None, "steps": []},
         ]
         expected = [{
             "job": "Test (broker)", "conclusion": "failure",
-            "steps": [{"name": "Test", "conclusion": "failure"}],
+            "steps": [{"name": "Run live tests", "conclusion": "failure"}],
         }]
-        self.assertEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+        self.assertEqual(workflow.failed_jobs(jobs, "Report interop failures"), expected)
         changed_metadata = deepcopy(jobs)
         for job in changed_metadata:
             job["id"] += 100
             job["started_at"] = "2026-01-02T00:00:00Z"
             job["run_attempt"] = 2
-        self.assertEqual(workflow.failed_jobs(changed_metadata, "Report Interop failure"), expected)
+        self.assertEqual(workflow.failed_jobs(changed_metadata, "Report interop failures"), expected)
         jobs[1]["steps"][0]["name"] = "Start fixtures"
-        self.assertNotEqual(workflow.failed_jobs(jobs, "Report Interop failure"), expected)
+        self.assertNotEqual(workflow.failed_jobs(jobs, "Report interop failures"), expected)
 
     def test_job_filter_accepts_healthy_jobs_but_rejects_missing_ambiguous_or_incomplete_jobs(self):
         producer = {
@@ -214,7 +215,7 @@ class WorkflowFailureTests(unittest.TestCase):
                     {
                         "id": 2, "name": "Caller / " + producer_name.replace("${{ matrix.rust }}", "nightly"),
                         "status": "completed", "conclusion": conclusion,
-                        "steps": [{"name": "Test", "conclusion": conclusion}],
+                        "steps": [{"name": "Run Rust tests", "conclusion": conclusion}],
                     },
                     {
                         "id": 3, "name": "Caller / " + reporter_name.replace("${{ matrix.rust }}", channel),
@@ -236,7 +237,7 @@ class WorkflowFailureTests(unittest.TestCase):
                 self.assertEqual(len(publisher.call_args_list), len(expected))
                 for report, kind in zip(publisher.call_args_list, expected):
                     self.assertEqual(report.args[1], f"workflow:canary:{channel}:{kind}")
-                    self.assertEqual(report.args[2], f"Canary Build: {channel} {kind} failed")
+                    self.assertEqual(report.args[2], f"Canary build: {channel} {kind} failed")
                     self.assertEqual(set(report.args[3]), {
                         "ci-failure", "workflow:canary", f"priority:{policy[channel]}",
                         *({"infrastructure"} if kind == "infrastructure" else set()),
@@ -250,7 +251,7 @@ class WorkflowFailureTests(unittest.TestCase):
                     self.assertEqual(
                         [step["name"] for step in report.args[5]["failed_checks"][0]["steps"]],
                         ["Preserve diagnostics"] if kind == "infrastructure" else (
-                            ["Verify crate packages"] if channel == "beta" else ["Test"]
+                            ["Verify crate packages"] if channel == "beta" else ["Run Rust tests"]
                         ),
                     )
                 if conclusion == "success":
@@ -368,7 +369,7 @@ class WorkflowFailureTests(unittest.TestCase):
                 return json.dumps([issues])
             if arguments[:3] == ("api", "--method", "POST"):
                 payload = json.loads(body)
-                if f"repos/owner/repository/issues" in arguments:
+                if "repos/owner/repository/issues" in arguments:
                     created = issue(payload["body"])
                     issues.append(created)
                     return json.dumps(created)
@@ -465,18 +466,18 @@ class WorkflowFailureTests(unittest.TestCase):
               for word in command[3:]],
         ]
         failures = [
-            {"id": number, "name": f"Standard Build / Test (rust {rust}, {deps} deps)",
+            {"id": number, "name": f"Build / Test (Rust {rust}, {deps} deps)",
              "status": "completed", "conclusion": "failure",
              "steps": [{"name": step, "conclusion": "failure"}]}
             for number, (rust, deps, step) in enumerate((
-                ("1.88", "latest", "Test"), ("stable", "latest", "Verify crate packages"),
+                ("1.88", "minimum direct", "Run Rust tests"), ("stable", "latest compatible", "Verify crate packages"),
             ), start=1)
         ]
         reporter = {
-            "id": 3, "name": "Standard Build / Report Standard Build failures",
+            "id": 3, "name": "Build / Report standard build failures",
             "status": "in_progress", "conclusion": None, "steps": [],
         }
-        unrelated = {**failures[0], "id": 4, "name": "Canary Build / Test (rust beta)"}
+        unrelated = {**failures[0], "id": 4, "name": "Canary build / Test (Rust beta)"}
         with patch.object(sys, "argv", arguments), \
              patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule", "DRY_RUN": "false"}), \
              patch.object(workflow, "workflow_jobs", return_value=[*failures, reporter, unrelated]), \
@@ -485,12 +486,12 @@ class WorkflowFailureTests(unittest.TestCase):
         publisher.assert_called_once()
         report = publisher.call_args
         self.assertEqual(report.args[1], "workflow:standard")
-        self.assertEqual(report.args[2], "Standard Build failed")
+        self.assertEqual(report.args[2], "Standard build failed")
         self.assertEqual(set(report.args[3]), {"ci-failure", "workflow:standard", "priority:high"})
         self.assertEqual(report.args[4], "Bug")
         self.assertEqual(
             {failure["job"] for failure in report.args[5]["failed_checks"]},
-            {job["name"].removeprefix("Standard Build / ") for job in failures},
+            {job["name"].removeprefix("Build / ") for job in failures},
         )
         for environment in ({"GITHUB_EVENT_NAME": "pull_request"}, {"DRY_RUN": "true"}):
             with self.subTest(environment=environment), patch.object(sys, "argv", arguments), \
@@ -537,7 +538,7 @@ class WorkflowFailureTests(unittest.TestCase):
         def github(*arguments, body=None):
             nonlocal post_attempts
             if arguments[:3] == ("api", "--method", "GET"):
-                data = [events] if f"repos/owner/repository/issues/1/events" in arguments else [[current]]
+                data = [events] if "repos/owner/repository/issues/1/events" in arguments else [[current]]
                 return json.dumps(data)
             if arguments[:2] == ("issue", "reopen"):
                 current["state"] = "open"

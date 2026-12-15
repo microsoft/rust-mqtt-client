@@ -136,8 +136,8 @@ separate work.
 
 Release tooling uses the shared [Python 3.12 pin](../.python-version), selected
 explicitly in the release-tooling jobs. See [Development tooling](development.md) for
-local setup. Its offline tests run with the existing CI script tests:
+local setup. Its offline tests run with the Workflow component tests suite:
 
 ```bash
-uv run --no-project python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+uv run --no-project make test-workflow-components
 ```

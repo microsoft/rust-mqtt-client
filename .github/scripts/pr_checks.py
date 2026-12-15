@@ -17,17 +17,21 @@ ROUTING_INPUTS = {
     ".github/workflows/approved-fork-ai-validation.yaml",
 }
 AI_CHECKS = {"advisory_review", "release_preparation"}
+# These subjects also prefix the native job names checked by fork authorization.
 CHECKS = {
-    "static": "Static Checks",
+    "static": "Source static checks",
     "build": "Build",
     "interop": "Interop",
-    "infrastructure": "Infrastructure validation",
+    "workflow_lint": "Workflow and script static checks",
+    "workflow_components": "Workflow components",
+    "fixture_lifecycle": "Fixture lifecycle",
+    "generated_workflow_drift": "Generated workflows",
     "links": "Internal links",
-    "canary": "Canary Build self-validation",
+    "canary": "Canary build",
     "advisories": "Dependency advisories",
     "advisory_review": "Advisory risk review",
     "release_preparation": "Release preparation",
-    "fork_authorization": "Fork authorization self-validation",
+    "fork_authorization": "Fork authorization",
 }
 BUILD_INPUTS = {"Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".python-version", "Makefile"}
 PACKAGE_INPUTS = {".gitignore", ".gitattributes"}
@@ -53,12 +57,8 @@ AGENTIC_INPUTS = {
 }
 PR_INPUTS = {
     "build": {".github/workflows/standard-build-test.yaml", *FAILURE_REPORT_INPUTS},
+    "interop": {".github/workflows/interop.yaml", *FAILURE_REPORT_INPUTS},
     "links": {".github/workflows/internal-links.yaml"},
-    "infrastructure": {
-        ".github/workflows/infrastructure.yaml", ".github/workflows/interop.yaml",
-        ".github/workflows/internal-links.yaml", ".github/workflows/external-links.yaml",
-        ".python-version", "Makefile", *AGENTIC_INPUTS,
-    },
     "canary": {
         ".github/workflows/canary-build-test.yaml", "Cargo.toml", "Cargo.lock",
         "rust-toolchain.toml", ".python-version", "Makefile", *FAILURE_REPORT_INPUTS,
@@ -89,28 +89,54 @@ PR_INPUTS = {
     },
 }
 
-LINT_INPUTS = {
-    ".github/scripts/lint_infra.py", ".github/requirements-lint.txt",
-    ".github/workflows/infrastructure.yaml", *ROUTING_INPUTS,
+TESTED_INPUTS = {
+    "workflow_lint": {
+        ".github/workflows/workflow-and-script-lint.yaml", ".github/scripts/lint_workflows_and_scripts.py",
+        ".github/requirements-lint.txt", ".python-version", "Makefile",
+    },
+    "workflow_components": {
+        ".github/workflows/workflow-component-tests.yaml", ".github/workflows/external-links.yaml",
+        "Cargo.toml", ".python-version", "Makefile",
+    },
+    "fixture_lifecycle": {
+        ".github/workflows/fixture-lifecycle-tests.yaml", ".python-version", "Makefile",
+    },
+    "generated_workflow_drift": {
+        ".github/workflows/generated-workflow-drift-check.yaml", "Makefile", *AGENTIC_INPUTS,
+    },
 }
+PUSH_CHECKS = {"static", "build", "interop", *TESTED_INPUTS}
+FIXTURES = Path("tests/interop/fixtures")
 
 
-def lintable_path(path):
-    return (
-        path.endswith(".sh")
-        or path == ".azure_pipelines/release.yml"
-        or (
-            Path(path).parent == Path(".github/workflows")
-            and Path(path).suffix in {".yaml", ".yml"}
-            and path not in AGENTIC_INPUTS
-        )
-    )
+def workflow_definition(path):
+    file = Path(path)
+    return file.parent == Path(".github/workflows") and file.suffix in {".yaml", ".yml", ".md"}
 
 
-def select_lint_paths(event, base, head, revision=None):
-    revision = revision or head
+def is_fixture_test(path):
+    return path.parent == FIXTURES and path.match("test_*.py")
+
+
+def lint_tool(path):
+    if path.endswith(".py"):
+        return "ruff"
+    if path.endswith(".sh"):
+        return "shellcheck"
+    if path == ".azure_pipelines/release.yml":
+        return "yamllint"
+    if workflow_definition(path) and path.endswith((".yaml", ".yml")) and path not in AGENTIC_INPUTS:
+        return "actionlint"
+    return None
+
+
+def resolve_tested_revision(event, base, head, revision=None):
+    if revision is None:
+        revision = head
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
-        raise ValueError("The lint revision must be a full Git commit SHA")
+        raise ValueError("The tested revision must be a full Git commit SHA")
+    if event == "push" and revision != head:
+        raise ValueError("The tested revision must match the pushed head")
     diff_base = base
     if event == "pull_request" and revision != head:
         parents = subprocess.run(
@@ -118,37 +144,24 @@ def select_lint_paths(event, base, head, revision=None):
             check=True, capture_output=True, text=True,
         ).stdout.split()
         if len(parents) != 3 or parents[2] != head:
-            raise ValueError("The lint revision must be the tested PR merge")
+            raise ValueError("The tested revision must be the tested PR merge")
         diff_base = parents[1]
-    files = subprocess.run(
-        ["git", "ls-tree", "-r", "--name-only", "-z", revision], check=True, capture_output=True,
+    return revision, diff_base
+
+
+def changed_paths(comparison):
+    diff = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", comparison, "--"],
+        check=True, capture_output=True,
     )
-    tracked = {os.fsdecode(path) for path in files.stdout.split(b"\0") if path}
-    if base == "0" * 40:
-        changed = tracked
-    else:
-        separator = "..." if event == "pull_request" else ".."
-        diff = subprocess.run(
-            ["git", "diff", "--name-only", "--no-renames", "-z", f"{diff_base}{separator}{revision}"],
-            check=True, capture_output=True,
-        )
-        changed = {os.fsdecode(path) for path in diff.stdout.split(b"\0") if path}
-    if changed & LINT_INPUTS:
-        return None
-    candidates = changed & tracked
-    return sorted(path for path in candidates if lintable_path(path))
+    return {os.fsdecode(path) for path in diff.stdout.split(b"\0") if path}
 
 
 def verify_workflow_routes(paths):
     known = ROUTING_INPUTS | STATIC_INPUTS
-    for inputs in PR_INPUTS.values():
+    for inputs in (*PR_INPUTS.values(), *TESTED_INPUTS.values()):
         known.update(inputs)
-    unknown = sorted(
-        path for path in paths
-        if Path(path).parent == Path(".github/workflows")
-        and Path(path).suffix in {".yaml", ".yml", ".md"}
-        and path not in known
-    )
+    unknown = sorted(path for path in paths if workflow_definition(path) and path not in known)
     if unknown:
         raise ValueError(
             f"No PR validation route registered for: {', '.join(unknown)}. "
@@ -157,16 +170,23 @@ def verify_workflow_routes(paths):
 
 
 def select_checks(paths, event="pull_request", trusted_pr=True):
+    """Select from a file inventory without a separate test merge, e.g. fork authorization."""
+    selected, _ = select_plan(paths, event, trusted_pr)
+    return selected
+
+
+def select_plan(paths, event, trusted_pr, *, tested_paths=None, tracked=None):
     if event not in {"pull_request", "push"}:
         raise ValueError(f"Unsupported event: {event}")
-    # The scheduled fuzz workflow is planned for replacement by OneFuzz.
-    # PR fuzz validation stays limited to the compile guard; no smoke run.
-    selected = dict.fromkeys(CHECKS, False)
+    paths = set(paths)
+    if tested_paths is None:
+        tested_paths = paths
+
+    # Keep the original PR-file policy in sync with the protected fork controller.
+    all_pr_checks = bool(paths & ROUTING_INPUTS)
+    selected = dict.fromkeys(CHECKS, all_pr_checks)
     selected["links"] = event == "pull_request"
     for path in paths:
-        if path in ROUTING_INPUTS:
-            selected = dict.fromkeys(CHECKS, True)
-            break
         build_input = path in BUILD_INPUTS or path.startswith(".cargo/")
         source_input = (
             build_input
@@ -177,69 +197,70 @@ def select_checks(paths, event="pull_request", trusted_pr=True):
             selected["static"] = True
         if source_input:
             selected["build"] = True
-        if (
-            build_input
-            or path in FAILURE_REPORT_INPUTS
-            or path == ".github/workflows/interop.yaml"
-            or path.startswith(("src/", "tests/"))
-        ):
+        if build_input or (path.startswith(("src/", "tests/")) and not is_fixture_test(Path(path))):
             selected["interop"] = True
         for check, inputs in PR_INPUTS.items():
             if path in inputs:
                 selected[check] = True
-        if path.startswith((".github/scripts/", "tests/interop/fixtures/")):
-            selected["infrastructure"] = True
-        if lintable_path(path) or path in LINT_INPUTS:
-            selected["infrastructure"] = True
         if path.startswith(".cargo/"):
             selected["canary"] = True
             selected["advisories"] = True
+
+    # These checks consume files as they appear in the tested tree, including target-side moves.
+    for check, inputs in TESTED_INPUTS.items():
+        selected[check] = bool(tested_paths & (inputs | ROUTING_INPUTS))
+    for path in tested_paths:
+        if workflow_definition(path) or (path.startswith(".github/scripts/") and path.endswith(".py")):
+            selected["workflow_components"] = True
+        file = Path(path)
+        if file.is_relative_to(FIXTURES):
+            # The target can move a test-only edit into the live fixture runtime.
+            if not is_fixture_test(file):
+                selected["interop"] = True
+            if path.endswith((".py", ".sh")):
+                selected["fixture_lifecycle"] = True
+
+    # A change to the lint rules or runner requires full lint (None); [] means no work.
+    lint_paths = None
+    if not selected["workflow_lint"]:
+        existing = tested_paths if tracked is None else tested_paths & tracked
+        lint_paths = sorted(path for path in existing if lint_tool(path))
+        selected["workflow_lint"] = bool(lint_paths)
+
     if event == "push":
-        return {
-            check: enabled and check in {"static", "build", "interop"}
-            for check, enabled in selected.items()
-        }
-    if not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
+        selected = {check: enabled and check in PUSH_CHECKS for check, enabled in selected.items()}
+    elif not trusted_pr and (selected["advisory_review"] or selected["release_preparation"]):
         print(
-            "Fork PR: authenticated AI self-validation is required but cannot run with "
+            "Fork PR: required AI checks cannot run with "
             "the fork token. Required PR checks will fail until a maintainer obtains "
             "successful same-repository validation; reduced coverage is not sufficient."
         )
-    return selected
+    return selected, lint_paths
 
 
-def select_revisions(event, base, head, trusted_pr):
+def select_revisions(event, base, head, trusted_pr, tested_revision=None):
     if event not in {"pull_request", "push"}:
         raise ValueError(f"Unsupported event: {event}")
     if not all(re.fullmatch(r"[0-9a-f]{40}", revision) for revision in (base, head)):
         raise ValueError("Both base and head must be full Git commit SHAs")
     if head == "0" * 40:
         raise ValueError("The head commit must not be empty")
-    workflows = subprocess.run(
-        ["git", "ls-tree", "-r", "--name-only", "-z", f"{head}^{{commit}}", "--", ".github/workflows"],
+    revision, diff_base = resolve_tested_revision(event, base, head, tested_revision)
+    files = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "-z", f"{revision}^{{commit}}"],
         check=True, capture_output=True,
     )
-    verify_workflow_routes(
-        os.fsdecode(path) for path in workflows.stdout.split(b"\0") if path
-    )
+    tracked = {os.fsdecode(path) for path in files.stdout.split(b"\0") if path}
+    verify_workflow_routes(tracked)
     if base == "0" * 40:
         if event != "push":
             raise ValueError("A pull request must have a base commit")
-        subprocess.run(
-            ["git", "cat-file", "-e", f"{head}^{{commit}}"],
-            check=True, capture_output=True, text=True,
-        )
-        print("Initial branch push; selecting Static Checks, Build, and Interop.")
-        return {check: check in {"static", "build", "interop"} for check in CHECKS}
+        print("Initial branch push; selecting all push checks.")
+        return {check: check in PUSH_CHECKS for check in CHECKS}, None
     separator = "..." if event == "pull_request" else ".."
-    result = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}{separator}{head}", "--"],
-        check=True, capture_output=True,
-    )
-    return select_checks(
-        (os.fsdecode(path) for path in result.stdout.split(b"\0") if path),
-        event=event, trusted_pr=trusted_pr,
-    )
+    paths = changed_paths(f"{base}{separator}{head}")
+    tested_paths = paths if revision == head else changed_paths(f"{diff_base}..{revision}")
+    return select_plan(paths, event, trusted_pr, tested_paths=tested_paths, tracked=tracked)
 
 
 def verify_checks(selection_result, selected, results, authorized_checks=()):
@@ -263,7 +284,7 @@ def verify_checks(selection_result, selected, results, authorized_checks=()):
                 raise ValueError(
                     f"{label} is required but did not run. Authenticated AI validation "
                     "requires a same-repository branch or a maintainer-authorized run; "
-                    "limited infrastructure checks do not satisfy this requirement."
+                    "other PR checks do not satisfy this requirement."
                 )
             raise ValueError(
                 f"{label} did not match its selection: "
@@ -280,8 +301,7 @@ def main():
     select.add_argument("--head", required=True)
     select.add_argument("--trusted-pr", required=True, choices=["true", "false"])
     select.add_argument("--output", required=True, type=Path)
-    select.add_argument("--lint-output", type=Path)
-    select.add_argument("--lint-revision")
+    select.add_argument("--tested-revision")
     verify = operations.add_parser("verify")
     verify.add_argument("--selection-result", required=True)
     verify.add_argument("--authorized-checks", type=Path)
@@ -292,21 +312,20 @@ def main():
     args = parser.parse_args()
     try:
         if args.operation == "select":
-            selected = select_revisions(
-                args.event, args.base, args.head, args.trusted_pr == "true",
+            selected, lint_paths = select_revisions(
+                args.event, args.base, args.head, args.trusted_pr == "true", args.tested_revision,
             )
             with args.output.open("a") as output:
                 for check, enabled in selected.items():
                     output.write(f"{check}={str(enabled).lower()}\n")
-            if args.lint_output is not None:
-                with args.lint_output.open("a") as output:
-                    paths = select_lint_paths(args.event, args.base, args.head, args.lint_revision)
-                    output.write("lint_paths=" + (json.dumps(paths) if paths is not None else "") + "\n")
+                output.write("lint_paths=" + (json.dumps(lint_paths) if lint_paths is not None else "") + "\n")
             labels = [CHECKS[check] for check, enabled in selected.items() if enabled]
-            print(f"Selected workflows: {', '.join(labels) or 'none'}.")
+            print(f"Selected checks: {', '.join(labels) or 'none'}.")
             if os.environ.get("GITHUB_STEP_SUMMARY"):
                 with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-                    summary.write("## Selected PR validation\n\n")
+                    summary.write("## Selected checks\n\n")
+                    if args.event == "pull_request":
+                        summary.write("Pull request checks do not open issues or publish repository changes.\n\n")
                     summary.write("\n".join(f"- {label}" for label in labels) or "None.")
                     summary.write("\n")
                     if (
@@ -314,11 +333,10 @@ def main():
                         and (selected["advisory_review"] or selected["release_preparation"])
                     ):
                         summary.write(
-                            "\nFork PR: required authenticated AI dry runs cannot use the fork "
+                            "\nFork PR: required AI checks cannot use the fork "
                             "token. **Required PR checks will fail** until successful "
                             "maintainer-authorized same-repository validation is available. "
-                            "Infrastructure validation alone "
-                            "does not satisfy the gate. GitHub's normal workflow approval "
+                            "Other PR checks do not satisfy the gate. GitHub's normal workflow approval "
                             "does not grant the missing token permissions. A maintainer can "
                             f"authorize this exact snapshot with `/ok-to-test {args.head}`.\n"
                         )
@@ -338,9 +356,7 @@ def main():
                     raise ValueError("Authorized validation evidence has an invalid shape")
                 authorized = proof["checks"]
             verify_checks(args.selection_result, selected, results, authorized_checks=authorized)
-            print("All selected PR validation workflows passed.")
-            if all(selected[check] == "false" for check in ("static", "build", "interop")):
-                print("No static, build, or interop inputs changed; no build or broker was required.")
+            print("All selected checks passed.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
         if isinstance(detail, bytes):

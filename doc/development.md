@@ -20,9 +20,9 @@ reads the same pin. From the repository root, run:
 ```bash
 uv python install
 uv run --no-project python3 --version
-uv run --no-project python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 uv run --no-project make check-source
-uv run --no-project make test-infra
+uv run --no-project make test-workflow-components
+uv run --no-project make test-fixture-lifecycle
 ```
 
 `--no-project` is intentional: these scripts use only Python's standard library,
@@ -39,13 +39,18 @@ Alternatively, activate a Python 3.12 environment before running the existing
 `python3` and `make` commands. Do not replace Ubuntu's system Python or change
 the global `python3` symlink.
 
-`make test-infra` runs both the repository automation tests and the
-[fixture regression tests](../tests/interop/fixtures/test_fixtures.py), without
-provisioning a live broker. Fixture regressions require Linux and are explicitly
-skipped on other hosts; the portable automation tests still run.
+`make test-workflow-components` exercises helpers and individual workflow
+steps with controlled inputs. `make test-fixture-lifecycle` exercises the
+[fixture tooling](../tests/interop/fixtures/test_fixtures.py) without live
+brokers. The latter requires Linux and skips other hosts.
+
+For full lint, put actionlint and ShellCheck on `PATH`. For the drift check,
+use the `gh aw` compiler specified in the workflow sources, or set `GH_AW` to
+the verified binary's path. The drift check regenerates files in place.
 
 ```bash
-uv run --no-project --with-requirements .github/requirements-lint.txt make check-infra
+uv run --no-project --with-requirements .github/requirements-lint.txt make lint-workflows-and-scripts
+make check-generated-workflow-drift
 ```
 
 When changing the Python baseline, update the version file and validate both
@@ -65,7 +70,7 @@ use the same [session coordinator](../tests/interop/fixtures/run_interop.py).
 It owns startup, test or coverage execution, diagnostics, and teardown, including
 Ctrl-C and termination handling. Python owns session state and process
 supervision; shell hooks provide the broker commands.
-The fixture regressions exercise this tooling directly, not extracted workflow
+The fixture lifecycle tests exercise this tooling directly, not extracted workflow
 scripts.
 
 `BROKER` selects the fixture; `FEATURES` still adds features to ordinary Interop
@@ -174,31 +179,57 @@ revision's first parent rather than the reported PR target tip.
 ## PR validation routing
 
 [PR](../.github/workflows/pr.yaml) is the sole PR event coordinator.
-Its [selector](../.github/scripts/pr_checks.py) uses the complete PR diff from
-the merge base, including deleted paths and both sides of renames. Selections
-are additive; changing the coordinator or selector validates every target.
-Before selection, the tested head's top-level workflow YAML and agentic Markdown
-files must all have a known validation route. Adding or renaming a workflow
-without registering its inputs fails selection; removed files need no route.
-The inventory comes from Git, including for forks, without executing proposed code.
+Its [selector](../.github/scripts/pr_checks.py) checks the workflow inventory in
+Git at the tested revision, including for forks, without executing proposed code.
+Each top-level workflow YAML or agentic Markdown file needs an explicit route.
+Register new workflows with the checks that cover them; they do not necessarily
+need their own PR job. Unknown workflows fail selection.
 
-| Target | Relevant inputs |
+Selections are additive and include deletions and both sides of renames.
+Changing the coordinator, selector or fork routing policy selects every target.
+The checks below use the PR diff from the merge base to the head. This keeps
+authenticated AI requirements aligned with the fork controller's PR file list.
+
+| PR check | Relevant inputs |
 | --- | --- |
-| Static Checks | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Static Checks/Fuzz workflows |
-| Build | Rust files and Cargo manifests/lockfiles, shared build/package inputs, Standard Build workflow, shared failure-reporting helpers |
-| Interop | Any library or test file, shared build inputs, Interop workflow |
-| Infrastructure | Workflow YAML, automation Python/Bash, Interop fixtures, Azure pipeline YAML, Python/linter pins, Makefile, agentic sources/locks and action-pin cache |
+| Source static checks | Rust files and Cargo manifests/lockfiles, shared build inputs, formatting/Clippy/deny configuration, Source static checks and Fuzz workflows |
+| Build | Rust files and Cargo manifests/lockfiles, shared build/package inputs, Standard build workflow, shared failure-reporting helpers |
+| Interop | Library and test files (except fixture test modules), broker configuration and hooks, shared build inputs, Interop workflow, shared failure-reporting helpers |
 | Internal links | Every PR, regardless of changed paths |
-| Canary Build self-validation | Its workflow, shared failure reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
-| Advisory dry run | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
-| Advisory risk-review dry run | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
-| Release preparation dry run | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
-| Fork authorization self-validation | Its workflow/controller, protocol tests, PR coordinator/selector, shared reporter, Python pin |
+| Canary build | Its workflow, shared failure reporter, root Cargo files, Cargo configuration, Rust/Python pins, Makefile |
+| Dependency advisories | Its workflow/reporter, root Cargo files, Cargo configuration, deny policy, Rust/Python pins |
+| Advisory risk review | Its source/lock, action-pin cache, reviewer/reporter, Python pin |
+| Release preparation | Its source/lock, action-pin cache, preparation script/reporter, root manifest, Python pin |
+| Fork authorization | Its workflow/controller, protocol tests, PR coordinator/selector, shared reporter, Python pin |
 
-PR automation self-validation jobs use `_self` IDs for Canary, advisory AI
+PR workflow self-validation jobs use `_self` IDs for Canary, advisory AI
 review, release preparation, and fork authorization. Their selector/proof IDs
 remain canonical. Build, Interop, and dependency advisory scans are ordinary PR
 checks, not self-validation merely because reporting is disabled.
+
+The coordinator also selects four independent checks from the tested merge's
+diff against its actual first parent. This accounts for target-side moves and
+stacked PRs without adding merge-only paths to fork AI requirements. Each has
+its own result and manual entrypoint. Each runs for edits to its own workflow
+or the Makefile, as well as the inputs below.
+
+| PR check | Relevant inputs |
+| --- | --- |
+| [Workflow and script static checks](../.github/workflows/workflow-and-script-lint.yaml) | Handwritten Actions YAML, Azure release YAML, Bash (`.sh`) and Python (`.py`), including tests |
+| [Workflow components](../.github/workflows/workflow-component-tests.yaml) | Python in `.github/scripts/`, workflow definitions including agentic sources and locks, root `Cargo.toml` (MSRV matrix), Python pin |
+| [Fixture lifecycle](../.github/workflows/fixture-lifecycle-tests.yaml) | Python and Bash under `tests/interop/fixtures/`, including tests and broker hooks, Python pin |
+| [Generated workflows](../.github/workflows/generated-workflow-drift-check.yaml) | Agentic sources, generated locks and the action-pin cache |
+
+Lint checks only changed files still present in the tested tree. Changes to
+the lint workflow, driver, requirements, Python pin, Makefile or routing policy
+select full lint. Manual lint also checks all eligible tracked files.
+
+Live Interop also checks for runtime fixture paths in the tested merge's diff.
+Editing only `tests/interop/fixtures/test_*.py` selects Python lint and fixture
+lifecycle tests without live brokers, unless a target-side rename moves the
+edit into runtime code. Runtime fixture scripts select both suites. An Interop
+workflow or broker configuration edit selects live Interop, not fixture
+lifecycle tests. Other changed paths may still select both.
 
 [Internal links](../.github/workflows/internal-links.yaml) checks repository
 files and Markdown heading anchors offline on every PR, including forks, because
@@ -211,22 +242,22 @@ external URL availability.
 availability only on its daily 11:00 UTC schedule. It has no PR, push, reusable,
 or manual entrypoint and never joins the required PR gate, even when routing
 changes select every validator. Its configuration changes instead select
-Infrastructure syntax/action validation and workflow-boundary regressions,
+**Workflow and script static checks** and **Workflow components**,
 alongside the ordinary offline Internal links check. Scheduled failures open
 or update their own `workflow:external-links` tracking issue, independently of
-Standard Build and Canary Build failures.
+Standard build and Canary build failures.
 
-[Standard Build](../.github/workflows/standard-build-test.yaml) runs daily on MSRV and stable Rust,
-crossed with latest-compatible and minimum-direct dependency resolutions.
+[Standard build](../.github/workflows/standard-build-test.yaml) runs daily on MSRV and stable Rust,
+each with the latest compatible and minimum direct dependency resolutions.
 The PR coordinator calls this same reusable workflow as **Build** (`build`),
 with `dry_run: true`,
 requiring the complete matrix while disabling issue reporting. There is one
 implementation of the supported matrix, executing `make test` directly without
-a Python test wrapper. [Static Checks](../.github/workflows/static-checks.yaml)
-separately owns pinned formatting, lint, dependency-policy, and fuzz compile
-checks, so the scheduled build's test coverage is a strict
-subset of the PR gate. Changing Standard Build validates the proposed workflow
-itself rather than running a copy inside Static Checks.
+a Python test wrapper. The [Source static checks](../.github/workflows/static-checks.yaml)
+workflow separately owns pinned formatting, lint, dependency-policy, and fuzz
+compile checks, so the scheduled build's test coverage is a strict subset of
+the PR gate. Changing Standard build validates the proposed workflow itself
+rather than running a copy inside Source static checks.
 Scheduled repetition detects supported
 compiler/dependency drift even when no source PR is opened. The README Build
 badge tracks only this scheduled workflow. Failures are regressions in promised
@@ -235,13 +266,13 @@ configurations: the existing
 creates or updates one `workflow:standard`, `priority:high` tracking issue
 containing all failed matrix jobs and steps.
 
-[Canary Build](../.github/workflows/canary-build-test.yaml) runs `make test` on beta and nightly
-Rust with latest-compatible dependencies. It reports early warnings separately:
+[Canary build](../.github/workflows/canary-build-test.yaml) runs `make test` on beta and nightly
+Rust with the latest compatible dependencies. It reports early warnings separately:
 beta requires investigation before promotion (`priority:medium`), while nightly
 has lower urgency (`priority:low`). Its YAML supplies each channel's job
 selection, issue identity, title, and priority to the same
 [workflow failure reporter](../.github/scripts/report_workflow_failure.py)
-used by Standard Build. Canary keeps separate `workflow:canary` issues per
+used by Standard build. Canary keeps separate `workflow:canary` issues per
 channel and check/infrastructure category. A healthy channel produces no issue
 when another channel fails.
 
@@ -254,10 +285,10 @@ Reporting uses native failed-job/step metadata, not a custom diagnostic
 snapshot or artifact-validation protocol.
 
 Both build/test workflows verify the distributable crate with default and
-WebSocket features on each compiler's latest-compatible dependency leg:
-MSRV/stable in Standard Build and beta/nightly in Canary Build. Packaging uses
+WebSocket features on each compiler's latest compatible dependency leg:
+MSRV/stable in Standard build and beta/nightly in Canary build. Packaging uses
 the selected Cargo/rustc, so this catches package-only compiler regressions as
-well as validating the published file set. Standard Build's minimum-direct
+well as validating the published file set. Standard build's minimum direct
 dependency legs still run the full tests without duplicating package creation.
 
 Both schedules create native Bug issues with `ci-failure` and suppress repeated
@@ -265,22 +296,22 @@ unchanged reports using the same issue-publication helpers. They compare stable
 failed jobs/steps, not run URLs, compiler versions, or lock hashes.
 Only setup, runner, or evidence/reporting failures receive `infrastructure`;
 a test failure alone does not establish its cause. No compiler-channel or
-upstream-blame labels are applied. Neither schedule repeats pinned Static
-Checks, the fuzz guard, or broker tests.
+upstream-blame labels are applied. Neither schedule repeats Source static
+checks or live broker tests.
 
 PR validation executes the supported matrix through Build and, when selected,
-the prerelease matrix through Canary Build. All selected tests, package checks,
+the prerelease matrix through Canary build. All selected tests, package checks,
 setup, and artifact steps are required, including beta/nightly self-validation.
 `dry_run` disables issue publication only; it does not relax failure handling.
 Required PR checks enforces Build alongside every other selected workflow.
 
 Shared build inputs include the root Cargo manifest/lockfile, build script,
 Rust/Python pins, Cargo configuration, and Makefile. Interop Rust edits still
-select Static Checks for formatting/Clippy and the fuzz compile guard, plus Build
+select Source static checks for formatting/Clippy and the fuzz compile guard, plus Build
 for the library matrix; finer-grained selection is deferred.
 Library tests include doctests with default and WebSocket features. Package
 verification builds the local crate archive without publishing. Root Git
-ignore and attributes changes select Static Checks and Build because
+ignore and attributes changes select Source static checks and Build because
 they can affect the packaged files.
 
 The final **Required PR checks** result requires selection to succeed, every
@@ -291,8 +322,8 @@ output and successful validation, not just a successful preparation job.
 
 Fork PRs cannot perform authenticated AI dry runs with the fork token. When
 their changed inputs require either AI validator, it remains selected and
-**Required PR checks fails** while that validator is skipped. Infrastructure
-tests and deterministic regeneration do not substitute for the missing run.
+**Required PR checks fails** while that validator is skipped. Component tests
+and the drift check do not substitute for the missing run.
 GitHub's normal workflow-approval button does not grant the missing permission.
 A maintainer must obtain successful same-repository validation; a separate
 commit-scoped authorization flow provides that path below. Fork changes that do
@@ -402,17 +433,17 @@ Merge queues are not currently supported: `merge_group` handling must be added
 before this workflow can be required in a merge queue.
 
 **Fuzz is an explicit exception.** Its current scheduled implementation is
-planned for replacement by OneFuzz. PRs retain the existing Static Checks compile
-guard only; no fuzz smoke run or required fuzz execution is introduced.
+planned for replacement by OneFuzz. PRs only compile the targets in Source
+static checks; no fuzz smoke run or required fuzz execution is introduced.
 
 Scheduled and applicable manual operational triggers remain on their owning
 workflows.
-Standard Build, Interop, and Canary Build accept `dry_run` to suppress failure-issue creation
+Standard build, Interop, and Canary build accept `dry_run` to suppress failure-issue creation
 without shortening their Rust test workloads or tolerating failures.
 Shared failure-tracking issues are published only by runs on the repository's
 exact, case-sensitive default-branch ref. Checks on other branches, including
 release branches, still run without updating those issues.
-Canary Build does not check links;
+Canary build does not check links;
 External links has only a scheduled trigger, while Internal links always runs
 offline.
 PR events suppress writes even if a caller passes `false`.
@@ -420,8 +451,13 @@ Cancellable validation runs separate callers, triggers, targets, and applicable
 dry-run modes. Manual and scheduled build/test executions do not cancel one
 another. Failure reporters and per-issue AI reviews retain queued work; shared
 state writers remain serialized across entrypoints.
-Pushes to `main` and `release/**` retain coordinated Static Checks/Build/Interop
-checks and the independent Infrastructure/Internal links push checks.
+On pushes to `main` and `release/**`, the coordinator selects Source static checks,
+Build, Interop and the four workflow and fixture checks from the pushed range.
+An initial branch push selects all seven. The coordinator and its seven
+push validators use `github.run_id` to isolate pushes: a later push checks
+only its own range and cannot replace an earlier one. Updates to the same PR
+still supersede older runs because they cover the full PR diff. Internal links
+runs independently on every push to those branches.
 Azure Pipelines crate publication is separate;
 its configured YAML path is unchanged.
 
@@ -434,7 +470,7 @@ from production, including calls from those events. Deterministic advisory scans
 also isolate dry runs on the default branch. Each agentic call must
 pass a distinct `artifact_namespace`: pinned gh-aw hashes only invocation inputs
 and run attempt, not workflow identity, when choosing that prefix.
-Infrastructure validation also regenerates both workflows with the pinned gh-aw compiler
-and rejects stale locks.
+The Generated workflow drift check verifies the pinned gh-aw compiler's release
+attestation, regenerates both agentic workflows and compares the outputs to `HEAD`.
 Both lock workflows and the action-pin cache must exist in the committed tree;
 recreating a deleted artifact as an untracked compiler output does not pass.
