@@ -51,7 +51,7 @@ jobs:
     # Install cargo subcommands AFTER the cache restore: Swatinem/rust-cache
     # caches ~/.cargo/bin, so a warm cache makes this a no-op.
     - name: Install cargo-machete and cargo-deny
-      uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
       with:
         tool: cargo-machete@0.10.1,cargo-deny@0.22.2
 
