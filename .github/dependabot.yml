@@ -11,6 +11,9 @@
 #
 # Only tooling-hygiene ecosystems are watched here - those aren't exposed to consumers,
 # so pin-rot is pure downside.
+#
+# Every entry uses a 7-day cooldown so the community has time to catch a compromised
+# release before Dependabot proposes it.
 
 version: 2
 updates:
@@ -49,6 +52,8 @@ updates:
       broker-images:
         patterns:
           - "*"
+    cooldown:
+      default-days: 7
 
   # Java dependencies and build plugins for the HiveMQ test extension.
   - package-ecosystem: "maven"
@@ -59,3 +64,5 @@ updates:
       broker-test-java:
         patterns:
           - "*"
+    cooldown:
+      default-days: 7
