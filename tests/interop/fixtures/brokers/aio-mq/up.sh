@@ -26,8 +26,8 @@ source ../../lib.sh
 CLUSTER_NAME="${MQ_CLUSTER_NAME:-ms-mqtt-network-tests}"
 # Released bits from MCR; the mqbuilds build registry rebuilds version tags in place.
 MQ_CHART="${MQ_CHART:-oci://mcr.microsoft.com/azureiotoperations/helm/aio-broker}"
-# Bump by hand: Dependabot covers the other brokers' compose images, but not a chart
-# version in a shell variable pulled from an OCI registry.
+# The supplementary Renovate configuration tracks this chart version; Dependabot
+# covers the other brokers' Compose images.
 # ../aio-mq-1.6.1 reuses this script with its own pinned chart version.
 MQ_CHART_VERSION="${MQ_CHART_VERSION:-1.7.1}"
 PORT="${MQTT_PORT:-1883}"

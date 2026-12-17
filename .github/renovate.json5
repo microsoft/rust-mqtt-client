@@ -1,0 +1,68 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  // Supplement Dependabot; action references, Compose images, and Maven stay with it.
+  "enabledManagers": ["github-actions", "custom.regex"],
+  "includePaths": [
+    ".github/workflows/interop.yaml",
+    ".github/workflows/advisories.yaml",
+    ".github/workflows/static-checks.yaml",
+    "scripts/install-build-deps.sh",
+    "tests/interop/fixtures/brokers/aio-mq/up.sh"
+  ],
+  "schedule": ["before 6am on monday"],
+  "automerge": false,
+  "packageRules": [
+    {
+      "description": "Disable everything except the explicitly owned gaps below.",
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "description": "Update Helm itself, not the setup action that installs it.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["helm/helm"],
+      "enabled": true
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "enabled": true
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The k3d binary is downloaded directly from a versioned release URL.",
+      "managerFilePatterns": ["/^\\.github/workflows/interop\\.yaml$/"],
+      "matchStrings": [
+        "https://github\\.com/(?<depName>k3d-io/k3d)/releases/download/(?<currentValue>v[0-9][^/\\s]*)/k3d-linux-amd64"
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Track current AIO chart releases; the legacy fixture is deliberately excluded.",
+      "managerFilePatterns": ["/^tests/interop/fixtures/brokers/aio-mq/up\\.sh$/"],
+      "matchStrings": [
+        "MQ_CHART_VERSION=\"\\$\\{MQ_CHART_VERSION:-(?<currentValue>[0-9][^}\\s]*)\\}\""
+      ],
+      "depNameTemplate": "mcr.microsoft.com/azureiotoperations/helm/aio-broker",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Keep the scanner aligned across both CI users and the local installer.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/(advisories|static-checks)\\.yaml$/",
+        "/^scripts/install-build-deps\\.sh$/"
+      ],
+      "matchStrings": [
+        "\\b(?<depName>cargo-deny)@(?<currentValue>[0-9][^,\\s\"']*)",
+        "cargo \\+stable install\\s+\\\\\\s+--version '(?<currentValue>[0-9][^'\\s]*)'\\s+\\\\\\s+--locked\\s+\\\\\\s+(?<depName>cargo-deny)\\b"
+      ],
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "semver"
+    }
+  ]
+}
