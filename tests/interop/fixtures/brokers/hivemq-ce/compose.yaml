@@ -2,7 +2,7 @@
 # Brought up and torn down by `make interop-test BROKER=hivemq-ce`.
 services:
   hivemq:
-    image: hivemq/hivemq-ce:2026.5
+    image: hivemq/hivemq-ce:2026.6
     ports:
       - "${MQTT_PORT:-1883}:1883"
       - "${MQTT_TLS_PORT:-8883}:8883"
@@ -17,7 +17,7 @@ services:
       - custom-counter-extension:/opt/hivemq/extensions/custom-counter-extension:ro
 
   extension-builder:
-    image: maven:3-eclipse-temurin-26
+    image: maven:3-eclipse-temurin-27
     profiles: ["build"]
     entrypoint: ["sh", "-euc"]
     command:
